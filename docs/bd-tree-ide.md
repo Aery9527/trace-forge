@@ -1,0 +1,49 @@
+# Windows 整合開發環境
+
+- `parts`:
+    - [工作區啟動](../scripts/sd-leaf-launch.md) (planned): 在獨立的原生 Emacs 工作階段開啟指定專案。
+    - [工作台](../lisp/sd-leaf-workbench.md) (planned): 組合專案樹、工具列、工具視窗、編輯分頁與狀態列。
+    - [動作與快捷鍵](../lisp/sd-leaf-actions.md) (planned): 依操作情境提供鍵盤、滑鼠、選單和搜尋共用的動作。
+    - [外觀](../lisp/sd-leaf-appearance.md) (planned): 分開管理介面主題、編輯器配色與字型。
+    - [設定](../lisp/sd-leaf-settings.md) (planned): 讓使用者搜尋、調整、套用和復原個人設定。
+    - [擴充套件](../lisp/sd-leaf-plugins.md) (planned): 管理本機 Emacs 模組及套件的啟用與停用。
+    - [專案搜尋](../lisp/sd-leaf-search.md) (planned): 支援全域搜尋、檔案定位、文字搜尋與取代。
+    - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。
+    - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
+    - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
+    - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
+    - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
+- `depends`:
+- `tags`:
+
+## 交付目標
+
+在 Windows 原生 GNU Emacs GUI 內取代 IntelliJ IDEA、GoLand、PyCharm 與 DataGrip。
+同一個專案內的鍵盤、滑鼠、選單和工具視窗共用動作與選取範圍。
+切換產品設定時須保留對應的操作習慣。外掛可加入相同的操作流程，不提供外掛市集。
+
+依各產品的實際操作逐項對照畫面、焦點、選取、命令效果與取消後的狀態。
+沒有本機覆寫時，依該產品的 Windows 預設值驗證。缺少參照或功能的項目保留為未驗收。
+
+各產品的自訂檔分開比對。PyCharm 未找到自訂鍵位與配色檔，先採同版 Windows 預設作為基準，實際畫面待核對。基準變更時須重驗受影響的項目。
+
+| 產品 | 版本 | 快捷鍵 | 編輯器配色 | 介面主題 |
+| --- | --- | --- | --- | --- |
+| IntelliJ IDEA | 2026.3.2 | Windows copy | Darcula-Aery | 深色，名稱未確認 |
+| GoLand | 2026.3.2 | Windows copy | Darcula-Aery | 深色，名稱未確認 |
+| PyCharm | 2026.3.2 | 同版 Windows 預設 | 同版預設 | 未確認 |
+| DataGrip | 2026.3.2 | IntelliJ (Windows) | Islands Dark | Islands Dark |
+
+## 組合與資料流
+
+下圖表示預期的執行期資料流。各功能透過共同動作入口接收工作區情境，結果回到發起操作的工作區。
+
+```mermaid
+flowchart LR
+    Profile["profile.#lt;product#gt;"] -->|按鍵與外觀| UI["ui.#lt;surface#gt;"]
+    Project["workspace.#lt;project#gt;"] -->|檔案、焦點與選取| UI
+    UI -->|輸入| Action["action.#lt;context#gt;"]
+    Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
+    Action -->|要求| Service["service.#lt;capability#gt;"]
+    Service -->|結果或診斷| UI
+```

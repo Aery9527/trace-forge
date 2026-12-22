@@ -170,8 +170,8 @@ flowchart TD
 ```
 
 1. 使用者開啟 Source File，Emacs 識別 Major Mode。
-2. TraceForge 檢查是否存在適用的 Language Server。
-3. 專案已信任且開啟自動啟動時，按需連線。
+2. 先檢查專案是否已信任及是否開啟自動啟動。
+3. 兩項條件都符合才檢查是否有對應的語言服務，並按需連線。
 4. 同一 Project、相同語言模式的 Buffer 儘量共用 LSP Session；不同程式語言使用各自的 Session。
 5. Language Server 異常時，不影響其他語言與一般檔案閱讀。
 
@@ -464,11 +464,12 @@ Git Branch: feature/auth
 | marginalia | Completion Metadata |
 | markdown-mode | Markdown Support |
 
-### Windows 外部依賴
+### Windows 外部依賴（含後續規劃）
 
 | 工具 | 用途 | 必要性 |
 | --- | --- | --- |
 | GNU Emacs GUI | 主程式 | 必須 |
+| PowerShell 7.6+ | 啟動器 | 必須 |
 | Git for Windows | Git 操作 | 必須 |
 | ripgrep | 全文搜尋 | 必須 |
 | Pandoc | Markdown HTML Rendering | 文件預覽必要 |
@@ -485,50 +486,35 @@ Git Branch: feature/auth
 
 ## 安裝與啟動
 
-以下腳本皆為規劃內容，尚未提供。
+### 目前可用的啟動方式
 
-### 1. 安裝 GNU Emacs
+1. 在 Windows 11 x64 安裝 [PowerShell 7.6 以上](https://github.com/PowerShell/PowerShell/releases)。
+2. 從 [GNU Emacs for Windows](https://ftp.gnu.org/gnu/emacs/windows/) 取得 30 以上正式版。將 31.1 解壓至 `%LOCALAPPDATA%\TraceForge\emacs-31.1`，確認其下有 `bin\emacs.exe`。其他版本可使用 `-EmacsHome` 指定安裝目錄，或將包含原生 `emacs.exe` 的目錄加入 PATH。
+3. 在 TraceForge 儲存庫根目錄開啟 PowerShell 7。若要以 Git 取得專案，可先安裝 [Git for Windows](https://gitforwindows.org/)。
 
-- 官方下載：[GNU Emacs download](https://www.gnu.org/software/emacs/download.html)。
-- Windows GUI 啟動程式通常為 `runemacs.exe`；安裝腳本應自動搜尋 Windows 原生 Emacs 路徑。
+TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼頁表示。Emacs 安裝目錄超出字碼頁的情況尚未驗證，建議也遵循此限制。開啟的專案與檔案可包含字碼頁以外的字元。
 
-### 2. Clone Repository
-
-使用 PowerShell：
-
-```powershell
-git clone git@github.com:Aery9527/trace-forge.git
-cd trace-forge
-```
-
-### 3. 安裝 TraceForge
-
-```powershell
-.\scripts\install.ps1
-```
-
-腳本將完成：
-
-1. 檢查 Windows 版本。
-2. 檢查 Emacs GUI。
-3. 檢查必要 CLI 工具。
-4. 建立 Runtime Directory。
-5. 準備 Emacs Package Directory。
-6. 顯示可用的 Language Server。
-7. 提供缺失依賴的安裝說明。
-
-### 4. 啟動 TraceForge
+直接開啟目前目錄，或同時開啟專案內的檔案。
 
 ```powershell
 .\scripts\start.ps1
+.\scripts\start.ps1 -Project . -File README.md
 ```
 
-- 啟動後顯示 Windows 原生 Emacs GUI，不需要先開啟 WSL、Git Bash 或其他 Terminal Session。
+每次執行會開啟獨立視窗。現在使用 Emacs 內建的 Dired 或檔案編輯器。IDE 工作台、主題和快捷鍵仍待實作。
 
-### 設定隔離
+- `-Project` 接受既有目錄，預設為目前目錄。`-File` 接受既有檔案。專案外的檔案請用完整絕對路徑。
+- 指定 `-EmacsHome` 時只使用該安裝。省略時先找專用的 31.1，再找 PATH。啟動器檢查檔案主版本，請自行確認來源為正式版。
+- 結束碼 0 表示已建立行程。初始化錯誤會顯示在 Emacs 視窗。
+- 使用 `-Q` 與專用初始化目錄，不載入既有 Emacs 設定。啟動時停用專案目錄和檔案區域設定。這不提供執行不可信程式碼的沙箱。
 
-- 安裝與啟動不會覆寫使用者既有的 Emacs 設定（`~/.emacs`、`~/.emacs.d/`）。
-- TraceForge 以隔離的方式啟動 Emacs（例如 `runemacs.exe -Q` 搭配專用 Bootstrap），並自行設定 `user-emacs-directory`、`package-user-dir`、`custom-file`、Cache 與 Runtime Directory。
+### 驗證啟動
+
+在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
+
+```powershell
+pwsh -NoProfile -File .\tests\launch.ps1
+```
 
 [Back to top](#quick-navigation)
 
@@ -536,61 +522,10 @@ cd trace-forge
 
 ## 目錄結構
 
-### Repository（規劃）
-
-目錄會依實際需要精簡，不預先建立沒有用途的空模組。
-
-```text
-trace-forge/
-├── README.md
-├── LORE.md / LORE_ch.md
-├── AGENTS.md / CLAUDE.md / CODEX.md（含 _ch 版本）
-├── init.el
-├── early-init.el          # 僅在實際啟動機制需要時使用
-├── lisp/
-│   ├── traceforge-core.el
-│   ├── traceforge-ui.el
-│   ├── traceforge-project.el
-│   ├── traceforge-navigation.el
-│   ├── traceforge-lsp.el
-│   ├── traceforge-search.el
-│   ├── traceforge-git.el
-│   └── traceforge-markdown.el
-├── scripts/
-│   ├── install.ps1
-│   ├── start.ps1
-│   └── doctor.ps1
-├── preview/
-│   ├── package.json
-│   ├── package-lock.json
-│   └── src/
-├── tests/
-│   ├── elisp/
-│   ├── smoke/
-│   └── fixtures/
-│       ├── go/
-│       ├── java/
-│       ├── python/
-│       └── markdown/
-└── docs/
-    ├── architecture.md
-    ├── installation.md
-    └── troubleshooting.md
-```
-
-### Runtime Directory（建議）
-
-可變動資料建議放在：
-
-```text
-%LOCALAPPDATA%\TraceForge\
-├── packages/
-├── cache/
-├── lsp/
-│   └── jdtls/
-├── preview/
-└── state/
-```
+- [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
+- [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
+- [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
+- 本機設定、套件、備份與快取在 `%LOCALAPPDATA%\TraceForge\` 下。
 
 Git Repository 不儲存：
 
@@ -683,7 +618,7 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 設計中，效能待工作台可用後驗證 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 19 個案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 待實作 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 待實作 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |

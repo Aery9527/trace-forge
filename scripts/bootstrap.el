@@ -1,0 +1,50 @@
+;;; bootstrap.el --- 工作區初始化 -*- lexical-binding: t; -*-
+(defvar traceforge-project-root nil
+  "這個工作階段的專案根目錄，與目前檔案所在位置無關。")
+
+(defun traceforge-launch-path (variable)
+  "從環境變數 VARIABLE 取得啟動器傳入的 UTF-8 路徑。"
+  (decode-coding-string (base64-decode-string (or (getenv variable) "")) 'utf-8-unix))
+
+(defun traceforge-runtime-directory (name)
+  "取得本機 TraceForge 下名為 NAME 的資料目錄，首次使用時建立。"
+  (let ((directory (file-name-as-directory (expand-file-name name user-emacs-directory))))
+    (make-directory directory t)
+    directory))
+
+(defun traceforge-configure-storage ()
+  "在啟動器選定的獨立目錄中保存設定、套件、備份與復原資料。"
+  (let ((cache (traceforge-runtime-directory "cache")))
+    (setq package-user-dir (traceforge-runtime-directory "packages")
+          custom-file (expand-file-name "custom.el" user-emacs-directory)
+          backup-directory-alist `(("." . ,(traceforge-runtime-directory "backups")))
+          auto-save-file-name-transforms `((".*" ,cache sha256))
+          lock-file-name-transforms auto-save-file-name-transforms)
+    (startup-redirect-eln-cache (expand-file-name "eln-cache" cache))))
+
+(defun traceforge-open-workspace ()
+  "開啟初始檔案或專案目錄，避免將已消失的檔案視為新檔。"
+  (let ((title (file-name-nondirectory (directory-file-name traceforge-project-root))))
+    (setq frame-title-format (list "TraceForge — " title " — %b")))
+  (let ((file (traceforge-launch-path "TRACEFORGE_FILE")))
+    (cond
+     ((equal file "") (dired traceforge-project-root))
+     ((file-regular-p file) (find-file file))
+     (t (error "找不到檔案 %s" file)))))
+
+(setq inhibit-startup-screen t
+      enable-local-variables nil
+      enable-local-eval nil
+      enable-dir-local-variables nil)
+(prefer-coding-system 'utf-8)
+(condition-case failure
+    (progn
+      (setq traceforge-project-root
+            (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
+      (traceforge-configure-storage)
+      (traceforge-open-workspace))
+  (error
+   (switch-to-buffer (get-buffer-create "*TraceForge*"))
+   (insert "TraceForge 初始化失敗\n\n" (error-message-string failure))
+   (goto-char (point-min))
+   (special-mode)))

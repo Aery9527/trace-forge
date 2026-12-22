@@ -1,0 +1,189 @@
+﻿#requires -Version 7.6
+# code-mereology-leaf: scripts/sd-leaf-launch.md
+param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+
+$ErrorActionPreference = 'Stop'
+$engine = Join-Path $PSHOME 'pwsh.exe'
+$bin = Join-Path $EmacsHome 'bin'
+$exe = Join-Path $bin 'emacs.exe'
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "測試需要 GNU Emacs，找不到 $exe" }
+$temp = [IO.Directory]::CreateTempSubdirectory('TraceForge-').FullName
+$workspace = Join-Path $temp '範例 [A] & B'
+$inputName = '檔案 [1].txt'
+$inputFile = Join-Path $workspace $inputName
+$outside = Join-Path "$workspace-old" $inputName
+$suite = Join-Path $temp '啟動 [A]'
+$local = Join-Path $temp 'local'
+$privateDir = Join-Path $local 'TraceForge/emacs-31.1/bin'
+$privateExe = Join-Path $privateDir 'emacs.exe'
+$init = Join-Path $temp '.emacs'
+$failed = [Collections.Generic.List[string]]::new()
+
+# 建立與真實使用者設定分開的測試工作區。
+function Initialize-LaunchFixture {
+    foreach ($dir in @("$workspace/src", "$workspace-old", $suite, $privateDir)) {
+        [void][IO.Directory]::CreateDirectory($dir)
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
+    $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
+    $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
+    [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
+    [IO.File]::WriteAllText($init, '(setq tf-personal t)')
+    [IO.File]::WriteAllText("$workspace/.dir-locals.el", '((nil . ((eval . (setq tf-local t)))))')
+    [IO.File]::WriteAllLines($inputFile, @('繁體中文', 'Local Variables:', 'eval: (setq tf-local t)', 'End:'))
+    [IO.File]::WriteAllText($outside, '外部')
+}
+
+# 以獨立 PowerShell 執行 CLI。預設只在 PATH 提供測試指定的 Emacs。
+function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
+    $report = Join-Path $temp ([guid]::NewGuid().ToString() + '.json')
+    $info = [Diagnostics.ProcessStartInfo]::new($engine)
+    $info.WorkingDirectory = $workspace
+    $info.CreateNoWindow = $true
+    $info.UseShellExecute = $false
+    $info.RedirectStandardError = $true
+    $info.StandardErrorEncoding = [Text.Encoding]::GetEncoding([cultureinfo]::CurrentCulture.TextInfo.OEMCodePage)
+    $info.Environment['LOCALAPPDATA'] = $local
+    $info.Environment['HOME'] = $temp
+    $info.Environment['TF_PROBE'] = $report
+    $info.Environment['PATH'] = $SearchPath
+    foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
+        $info.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        if (!$proc.WaitForExit(15000)) { throw '啟動器未返回' }
+    } finally {
+        [IO.File]::WriteAllText("$report.go", '')
+    }
+    $code = $proc.ExitCode
+    $errorText = if ($code) { $proc.StandardError.ReadToEnd() }
+    $proc.Dispose()
+    return @{ Code=$code; Message=$errorText; Report=$report }
+}
+
+# 每個錯誤案例都必須回報對應原因及失敗結束碼。
+function Assert-LaunchRejected([string[]]$Options, [string]$Reason, [string]$SearchPath = $bin) {
+    $result = Invoke-LaunchFixture $Options $SearchPath
+    if ($result.Code -ne 1 -or $result.Message -notmatch $Reason) {
+        throw "預期拒絕 $Reason，收到 $($result.Code) $($result.Message)"
+    }
+}
+
+# 等待已離開父行程的原生視窗完成初始化。
+function Read-LaunchWindow([string[]]$Options) {
+    $result = Invoke-LaunchFixture $Options
+    if ($result.Code) { throw $result.Message }
+    $limit = [datetime]::UtcNow.AddSeconds(20)
+    while (![IO.File]::Exists($result.Report)) {
+        if ([datetime]::UtcNow -gt $limit) { throw 'GUI 未產生驗收結果' }
+        Start-Sleep -Milliseconds 100
+    }
+    $view = [IO.File]::ReadAllText($result.Report) | ConvertFrom-Json
+    # 報告寫完時行程仍可能占用測試目錄，須等它自行退出再清理。
+    $session = Get-Process -Id $view.pid -ErrorAction SilentlyContinue
+    if ($session -and !$session.WaitForExit(5000)) { throw "測試用 Emacs 未自行離開 $($view.pid)" }
+    if ($view.gui -ne 'w32') { throw "非原生 GUI $($view.gui)" }
+    return $view
+}
+
+# 比對 Windows 路徑，忽略大小寫及目錄尾端分隔符。
+function Assert-SamePath([string]$Actual, [string]$Expected) {
+    if (!$Actual -or [IO.Path]::GetFullPath($Actual).TrimEnd('\') -ne $Expected.TrimEnd('\')) {
+        throw "$Actual 與 $Expected 不符"
+    }
+}
+
+# 個別執行所有案例並彙整失敗。
+function Test-LaunchCase([string]$Name, [scriptblock]$Body) {
+    try {
+        & $Body
+        Write-Output "PASS $Name"
+    } catch {
+        $failed.Add($Name)
+        Write-Output "FAIL $Name $($_.Exception.Message)"
+    }
+}
+
+Initialize-LaunchFixture
+$fromFile = @('-File', $inputName)
+$missingVersion = '版本'
+Test-LaunchCase '錯誤的指定目錄不可回退到 PATH' { Assert-LaunchRejected @('-EmacsHome', $temp) 'emacs.exe' }
+Test-LaunchCase '缺少所有安裝來源' { Assert-LaunchRejected @() 'emacs.exe' $temp }
+[IO.File]::WriteAllText($privateExe, '無版本')
+Test-LaunchCase '專用版本缺少版本資訊，不改用 PATH' { Assert-LaunchRejected @() $missingVersion }
+Copy-Item -LiteralPath $engine -Destination $privateExe -Force
+Test-LaunchCase '檔案主版本低於 30 不回退' { Assert-LaunchRejected @() $missingVersion }
+Test-LaunchCase '明確指定優先於專用版本' {
+    $view = Read-LaunchWindow @('-EmacsHome', $EmacsHome)
+    Assert-SamePath $view.root $workspace
+}
+Remove-Item -LiteralPath $privateExe
+Test-LaunchCase '找不到專案' { Assert-LaunchRejected @('-Project', '不存在') '專案' }
+Test-LaunchCase '以檔案當目錄' { Assert-LaunchRejected @('-Project', $inputFile) '專案' }
+Test-LaunchCase '以目錄當檔案' { Assert-LaunchRejected @('-File', 'src') '檔案' }
+Test-LaunchCase '找不到初始檔' { Assert-LaunchRejected @('-File', 'missing') '檔案' }
+Test-LaunchCase '相對路徑超出同名前綴目錄' {
+    Assert-LaunchRejected @('-File', [IO.Path]::GetRelativePath($workspace, $outside)) '超出專案'
+}
+foreach ($incomplete in @('C:foo', '\foo', '/foo')) {
+    Test-LaunchCase "拒絕不完整路徑 $incomplete" { Assert-LaunchRejected @('-File', $incomplete) '不完整' }
+}
+Test-LaunchCase '目前目錄與獨立行程' {
+    $first = Read-LaunchWindow @()
+    $second = Read-LaunchWindow @()
+    if ($first.pid -eq $second.pid -or $first.mode -ne 'dired-mode') { throw '工作階段或目錄錯誤' }
+    Assert-SamePath $first.dir $workspace
+    Assert-SamePath $second.root $workspace
+}
+Test-LaunchCase '相對專案、尾端分隔符、大小寫與特殊字元' {
+    $view = Read-LaunchWindow @('-Project', '..\範例 [a] & B\', '-File', "src\..\$inputName")
+    Assert-SamePath $view.root $workspace
+    Assert-SamePath $view.file $inputFile
+    if (!$view.text.StartsWith('繁體中文') -or !$view.name.Contains('範例')) { throw '編碼或視窗標題錯誤' }
+}
+Test-LaunchCase '專案及檔案含本機字碼頁以外的字元' {
+    $folder = Join-Path $workspace '開發 🧩'
+    $name = '比較 𠮷.txt'
+    [void][IO.Directory]::CreateDirectory($folder)
+    $target = Join-Path $folder $name
+    [IO.File]::WriteAllText($target, '資料')
+    $view = Read-LaunchWindow @('-Project', $folder, '-File', $name)
+    Assert-SamePath $view.root $folder
+    Assert-SamePath $view.file $target
+    if ($view.text -ne '資料') { throw '讀取內容錯誤' }
+}
+Test-LaunchCase '絕對外部檔案不改變根目錄' {
+    $view = Read-LaunchWindow @('-Project', $workspace, '-File', $outside)
+    Assert-SamePath $view.file $outside
+    Assert-SamePath $view.root $workspace
+}
+Test-LaunchCase '隔離個人設定及專案區域變數' {
+    $before = (Get-FileHash -LiteralPath $init).Hash
+    $view = Read-LaunchWindow $fromFile
+    if ($view.personal -or $view.local -or (Get-FileHash -LiteralPath $init).Hash -ne $before) {
+        throw '設定被載入或修改'
+    }
+    $prefix = (Join-Path $local 'TraceForge') + '\'
+    foreach ($path in $view.paths) {
+        if (!$path -or ![IO.Path]::GetFullPath($path).StartsWith($prefix, 'OrdinalIgnoreCase')) {
+            throw "設定未隔離 $path"
+        }
+    }
+}
+
+Test-LaunchCase '檔案在建立行程後消失，GUI 顯示初始化錯誤' {
+    $lost = Join-Path $workspace 'lost.txt'
+    [IO.File]::WriteAllText($lost, '暫存')
+    $source = [IO.File]::ReadAllText("$suite/bootstrap.el")
+    $beforeOpen = '(delete-file ' + ($lost | ConvertTo-Json -Compress) + ')'
+    [IO.File]::WriteAllText("$suite/bootstrap.el", $beforeOpen + [Environment]::NewLine + $source)
+    $view = Read-LaunchWindow @('-File', $lost)
+    if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch 'lost.txt') { throw $view.text }
+}
+
+if ($failed.Count) { throw "$($failed.Count) 個案例失敗，測試目錄 $temp" }
+if ([IO.Path]::GetDirectoryName($temp) -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())) {
+    throw "暫存目錄不符 $temp"
+}
+Remove-Item -LiteralPath $temp -Recurse -Force

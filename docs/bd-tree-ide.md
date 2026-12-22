@@ -29,8 +29,8 @@
 
 | 產品 | 版本 | 快捷鍵 | 編輯器配色 | 介面主題 |
 | --- | --- | --- | --- | --- |
-| IntelliJ IDEA | 2026.3.2 | Windows copy | Darcula-Aery | 深色，名稱未確認 |
-| GoLand | 2026.3.2 | Windows copy | Darcula-Aery | 深色，名稱未確認 |
+| IntelliJ IDEA | 2026.3.2 | Windows copy | Darcula-Aery | Islands Dark |
+| GoLand | 2026.3.2 | Windows copy | Darcula-Aery | Islands Dark |
 | PyCharm | 2026.3.2 | 同版 Windows 預設 | 同版預設 | 未確認 |
 | DataGrip | 2026.3.2 | IntelliJ (Windows) | Islands Dark | Islands Dark |
 

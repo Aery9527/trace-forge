@@ -25,11 +25,12 @@ flowchart LR
 
 ## 介面與資料
 
-- [PowerShell 啟動入口](start.ps1) (planned) 接受字面路徑，含繁體中文、空白、方括號與目錄尾端分隔符。指定 Emacs 安裝目錄時只用該處的 `bin/emacs.exe`。未指定時依序尋找 TraceForge 專用的 `emacs-31.1` 與 PATH 中的 `emacs.exe`。
-- [Emacs 初始化](bootstrap.el) (planned) 以使用者本機的 TraceForge 目錄隔離設定、套件、快取、備份與自動儲存。顯示工作區名稱，使用 UTF-8 讀取繁體中文。
+- [PowerShell 啟動入口](start.ps1) 接受字面路徑，含繁體中文、空白、方括號與目錄尾端分隔符。指定 Emacs 安裝目錄時只用該處的 `bin/emacs.exe`。未指定時依序尋找 TraceForge 專用的 `emacs-31.1` 與 PATH 中的 `emacs.exe`。
+- [Emacs 初始化](bootstrap.el) 以使用者本機的 TraceForge 目錄隔離設定、套件、快取、備份與自動儲存。顯示工作區名稱，使用 UTF-8 讀取繁體中文。
 
 ## 限制與錯誤
 
+- TraceForge 安裝目錄與 LOCALAPPDATA 路徑須能以 Windows 系統字碼頁表示。Emacs 本身安裝在超出字碼頁的路徑尚未驗證，建議也遵循此限制。
 - 選定執行檔缺少版本資訊或檔案主版本低於 30 時，啟動前報錯，不改用其他版本。
 - 僅接受既有資料夾與一般檔案。無效路徑、找不到執行檔或無法建立行程時，啟動器回報錯誤，不會重試。成功僅表示行程已建立。
 - 開啟檔案前停用目錄與檔案區域設定，不載入或覆寫個人 Emacs 設定。初始化錯誤須顯示於 GUI。

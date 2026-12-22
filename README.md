@@ -1,12 +1,10 @@
 # TraceForge
 
-**Windows 原生 GUI Emacs 程式碼瀏覽與 Repository 探索環境**
+**以 Windows 原生 GNU Emacs GUI 取代 IntelliJ IDEA、GoLand、PyCharm 與 DataGrip**
 
-> **TraceForge — Explore Code. Trace Symbols. Understand Repositories.**
-
-- TraceForge 是一套基於 GNU Emacs 的輕量化程式碼閱讀環境，專為 Windows 開發者設計。
-- 目標不是取代 IntelliJ IDEA、GoLand 或 PyCharm，而是打造一套桌面工具：快速開啟 Repository、閱讀程式碼、追蹤 Symbol、檢視 Git 歷史，以及閱讀 Markdown 技術文件。
-- **狀態：規劃中，尚無實作。** 本文件描述目標規格；文中的指令、腳本、設定變數與目錄都是規劃內容，各 Phase 的進度見 [Roadmap](#roadmap)。
+- **首要驗收條件是 UI 操作完全一致。** 從開啟專案、補全程式碼、執行測試到查詢資料庫，都要比對鍵盤、滑鼠、焦點、選取、彈窗、畫面配置及結果。
+- [產品與版本基準](docs/bd-tree-ide.md) 分開列出各產品的介面主題、編輯器配色及鍵位。
+- **開發中，尚未可取代原 IDE。** 下文描述目標。可用範圍和未驗證項目見 [Roadmap](#roadmap)。
 - AI agent 的實作規則見 [LORE_ch.md](LORE_ch.md)（英文版 [LORE.md](LORE.md)）。
 
 ## Quick Navigation
@@ -26,11 +24,11 @@
 - [診斷](#診斷)
 - [安全與相容性](#安全與相容性)
 - [Roadmap](#roadmap)
-- [MVP 驗收標準](#mvp-驗收標準)
+- [驗收標準](#驗收標準)
 
 ## 專案定位
 
-### 核心目標
+### 開發與閱讀
 
 1. 快速瀏覽本機 Git Repository。
 2. 支援多種程式語言的原始碼閱讀。
@@ -43,28 +41,13 @@
 9. 提供 Windows 原生 GUI 操作體驗。
 10. 讓所有設定可透過 Git 管理、備份與還原。
 
-### 非目標
+### IDE 工作流程
 
-TraceForge 不追求完整 IDE 功能。MVP 不實作：
-
-- Debugger
-- 程式編譯與部署管理
-- 完整 Java Refactoring Engine
-- Spring / Hibernate 專用 IDE 功能
-- Database Client
-- AI Coding Agent
-- Email / Calendar / Org-mode
-- 複雜的 GUI Framework
-
-### 核心原則
-
-**Read-first, Lightweight, Language-Agnostic, Windows-Native.**
-
-### 成功標準
-
-TraceForge 不需要擁有最多的功能。開發者在 Windows 上開啟 TraceForge、開啟 Repository 後，能夠：
-
-**快速開啟程式碼、跨檔追蹤 Symbol、理解 Git 變更，以及閱讀完整的技術文件。**
+- 使用 Project、編輯分頁、搜尋、Run、Debug、Terminal、Git 和 Database 等工具視窗。依產品還原位置、收合、焦點轉移及鍵盤操作。
+- 支援 Java、Go、Python 的專案匯入、SDK、依賴、補全、診斷、重構、建置、測試、執行及偵錯，包含對應的框架與部署操作。
+- 在 Database Explorer 管理資料來源，查看結構、編輯 SQL、執行選取範圍、篩選與編輯結果、提交或回滾交易。
+- 在 Settings 搜尋設定、管理鍵位、選擇介面主題、編輯器色彩與字型。可預覽、套用、取消及還原預設。
+- 可在 Emacs 內安裝、啟停及診斷本機擴充套件。外掛能註冊動作、選單、設定與工具視窗。不提供 Plugin Marketplace。
 
 [Back to top](#quick-navigation)
 
@@ -80,7 +63,7 @@ TraceForge 不需要擁有最多的功能。開發者在 Windows 上開啟 Trace
 | 主程式 | GNU Emacs GUI |
 | Emacs 版本 | 30 以上正式版本 |
 | 設定語言 | Emacs Lisp |
-| 安裝腳本 | PowerShell |
+| 啟動腳本 | PowerShell 7.6 以上 |
 | Git | Git for Windows |
 | 搜尋工具 | ripgrep |
 | Markdown | Pandoc |
@@ -90,7 +73,7 @@ TraceForge 不需要擁有最多的功能。開發者在 Windows 上開啟 Trace
 ### 平台限制
 
 - 必須使用 Windows 原生 GNU Emacs GUI。
-- MVP 不支援：WSL / WSL2、Linux、macOS、Terminal-only Emacs、Docker-based Emacs。
+- 首版不支援：WSL / WSL2、Linux、macOS、Terminal-only Emacs、Docker-based Emacs。
 - 嚴禁以 WSL 作為核心功能的替代實作。
 
 [Back to top](#quick-navigation)
@@ -99,7 +82,7 @@ TraceForge 不需要擁有最多的功能。開發者在 Windows 上開啟 Trace
 
 ## 系統架構
 
-TraceForge 在 GNU Emacs GUI 內組合成熟套件，各功能模組獨立、避免互相耦合。
+完整的[工作台組合設計](docs/bd-tree-ide.md)涵蓋各開發流程。下圖只列出程式碼閱讀和文件預覽的規劃元件。
 
 ```mermaid
 flowchart TD
@@ -150,7 +133,7 @@ flowchart TD
     class Ondine optional
 ```
 
-- 虛線框為可選元件（Ondine，MVP 不依賴）。
+- 虛線框為可選元件（Ondine，首版不依賴）。
 
 [Back to top](#quick-navigation)
 
@@ -168,14 +151,16 @@ flowchart TD
 
 ### Language Server 啟動流程
 
-MVP 預設採用 **Lazy Initialization（按需啟動）**：開啟檔案不會自動連線，初次操作時可透過 `M-x eglot` 啟動。
+預設在已信任的專案開啟原始碼時自動啟動該語言服務。未信任或尚未決定時仍可閱讀，不自動啟動。
 
 ```mermaid
 flowchart TD
     OpenFile["Open source file"] -->|"detect"| MajorMode["Major mode identified"]
-    MajorMode -->|"check"| HasServer{"Matching language server installed?"}
+    MajorMode --> Trust{"Trusted and auto-start enabled?"}
+    Trust -->|"no"| Read["Read without auto-start"]
+    Trust -->|"yes"| HasServer{"Matching language server installed?"}
     HasServer -->|"no"| Hint["Show install hint, file stays readable"]
-    HasServer -->|"yes"| Start["User starts with M-x eglot"]
+    HasServer -->|"yes"| Start["Start on demand"]
     Start --> Session{"Same project and language session exists?"}
     Session -->|"yes"| Reuse["Reuse LSP session"]
     Session -->|"no"| NewSession["Start new LSP session"]
@@ -186,22 +171,17 @@ flowchart TD
 
 1. 使用者開啟 Source File，Emacs 識別 Major Mode。
 2. TraceForge 檢查是否存在適用的 Language Server。
-3. 初次操作時可透過 `M-x eglot` 啟動。
+3. 專案已信任且開啟自動啟動時，按需連線。
 4. 同一 Project、相同語言模式的 Buffer 儘量共用 LSP Session；不同程式語言使用各自的 Session。
 5. Language Server 異常時，不影響其他語言與一般檔案閱讀。
 
-MVP 穩定後，提供可選擇的自動啟動功能（規劃）：
-
-```elisp
-(setq traceforge-lsp-auto-start t)   ; 開啟自動啟動
-(setq traceforge-lsp-auto-start nil) ; 預設值
-```
+`traceforge-lsp-auto-start` 預設為 `t`，可設為 `nil` 停用自動啟動。
 
 - 自動啟動不會在 Emacs 啟動時立即載入所有 Language Server。
 
 ### 支援語言
 
-MVP 支援：
+首版支援：
 
 | 語言 | 檔案類型 | Language Server |
 | --- | --- | --- |
@@ -214,7 +194,7 @@ MVP 支援：
 
 ### Eglot 與相關元件
 
-以 Eglot 作為唯一 LSP Client，MVP 不同時引入 `lsp-mode`。
+以 Eglot 作為唯一 LSP Client，首版不同時引入 `lsp-mode`。
 
 | 元件 | 職責 |
 | --- | --- |
@@ -241,7 +221,7 @@ LSP Workspace Root 不一定等於 Git Repository Root。在 Monorepo 中，Trac
 
 ### 導航功能
 
-MVP 必須支援：
+首版必須支援：
 
 | 功能 | 說明 |
 | --- | --- |
@@ -259,7 +239,7 @@ MVP 必須支援：
 ### 跨語言限制
 
 - 標準 LSP 不保證支援跨語言呼叫追蹤。例如不能假設 `gopls` 可以直接找到 Go HTTP Client 呼叫的 Java REST Controller。
-- 跨語言 Call Graph、API Relationship 與 Distributed Service Trace 屬於未來功能，不納入 MVP。
+- 跨語言 Call Graph、API Relationship 與 Distributed Service Trace 屬於未來功能，不納入首版。
 
 [Back to top](#quick-navigation)
 
@@ -292,7 +272,7 @@ Java 使用 Eclipse JDT LS，在 Windows 上需要額外準備：
 - 在多個 Repository 間切換。
 - 支援 Windows 路徑與繁體中文路徑。
 
-MVP 不需要完整的 Visual Project Tree。
+Project 工具視窗須提供可展開的檔案樹、選取同步、鍵盤導覽與右鍵操作。
 
 ### 搜尋
 
@@ -354,7 +334,7 @@ Markdown Preview 是閱讀功能，不是完整的 Markdown 編輯平台。
 
 ### 預覽管線
 
-MVP 以 Pandoc 產生 HTML，再交給 Windows 預設瀏覽器（Edge / Chrome）渲染，不要求安裝特殊版本的 Emacs 或 WebKit。
+首版以 Pandoc 產生 HTML，再交給 Windows 預設瀏覽器（Edge / Chrome）渲染，不要求安裝特殊版本的 Emacs 或 WebKit。
 
 ```mermaid
 flowchart LR
@@ -382,7 +362,7 @@ flowchart LR
 6. 透過 Windows 預設瀏覽器顯示。
 7. 儲存 Markdown 後可刷新預覽。
 
-- MVP 不要求逐字即時同步。
+- 首版不要求逐字即時同步。
 - 應避免將 Repository 原始文件複製到公開伺服器。
 
 ### Emacs 內部預覽
@@ -394,7 +374,7 @@ Emacs 內部渲染是後續擴充方向，可研究 EWW、HTML-to-Text Rendering
 
 ### Mermaid
 
-MVP 使用 Mermaid.js 將 Mermaid Code Fence 渲染為 SVG，必要支援：
+首版使用 Mermaid.js 將 Mermaid Code Fence 渲染為 SVG，必要支援：
 
 - Flowchart。
 - Sequence Diagram。
@@ -412,7 +392,7 @@ MVP 使用 Mermaid.js 將 Mermaid Code Fence 渲染為 SVG，必要支援：
 (setq traceforge-mermaid-engine 'ondine)  ; Ondine
 ```
 
-- MVP 不強制依賴 Ondine。
+- 首版不強制依賴 Ondine。
 - 整合前應驗證其 Windows 可用性、Mermaid 語法相容性及所需 Runtime。
 
 [Back to top](#quick-navigation)
@@ -435,17 +415,19 @@ TraceForge 不應要求使用者熟悉大量 Emacs 指令才能完成基本操�
 
 ### 快捷鍵
 
-保留 Emacs 原生快捷鍵；其他功能優先透過命名命令與 Magit 操作。
+依各產品的 Windows 預設鍵位套用個人覆寫。移除綁定、第二組按鍵、滑鼠組合及情境衝突都要保留。Settings → Keymap 須能搜尋動作、依按鍵反查、複製方案、改鍵和重設。
 
-| 操作 | 快捷鍵 |
-| --- | --- |
-| 開啟檔案 | `C-x C-f` |
-| 儲存檔案 | `C-x C-s` |
-| 執行命令 | `M-x` |
-| Go to Definition | `M-.` |
-| Find References | `M-?` |
-| Jump Back | `M-,` |
-| Project File | `C-x p f` |
+| 操作 | Windows 基準 | IDEA 與 GoLand 的 Windows copy |
+| --- | --- | --- |
+| Search Everywhere | 連按兩次 Shift | 同預設 |
+| Settings | Ctrl+Alt+S | 同預設 |
+| Project | Alt+1 | 同預設 |
+| Save All | Ctrl+S | 同預設 |
+| Go to Declaration | Ctrl+B 或 Ctrl+左鍵 | 同預設 |
+| Find Usages | Alt+F7 | 同預設 |
+| Code Completion | Ctrl+Space | Alt+, |
+| Smart Type Completion | Ctrl+Shift+Space | Alt+Shift+, |
+| Run / Debug | Shift+F10 / Shift+F9 | 同預設 |
 
 ### 狀態顯示
 
@@ -697,32 +679,32 @@ C:\Users\User\Documents\程式專案\
 
 ## Roadmap
 
-依 Phase 1 至 Phase 6 順序實作；Phase 7 不阻塞 MVP。每個 Phase 完成時更新本表的狀態，並記錄未完成與未驗證項目。
+每一階段分別記錄能操作的項目、測試結果和未驗證差異。先交付共用操作，再按各產品的實際工作流程比對。
 
-| Phase | 目標 | 交付 | 狀態 |
-| --- | --- | --- | --- |
-| 1. Windows GUI Bootstrap | 在 Windows 原生啟動 TraceForge | Emacs 基礎設定、PowerShell Install / Start Scripts、設定隔離、UTF-8 / 繁體中文顯示、基本 GUI | 規劃中 |
-| 2. Repository Explorer | 快速瀏覽 Repository | project.el、Vertico / Consult、File Navigation、Repository Search、ripgrep Integration | 規劃中 |
-| 3. Multi-Language Navigation | Go / Java / Python 使用相同的 Symbol Navigation | Eglot Integration、Major Mode Detection、LSP Server Mapping、Workspace Root Detection、Lazy Initialization、Definition / References / Implementations、LSP Status | 規劃中 |
-| 4. Git Integration | 不離開 Emacs 查看 Git 歷史 | Magit、Status / Diff / Log、Blame、File History | 規劃中 |
-| 5. Markdown Preview | 直接從 Emacs 開啟渲染後的 Markdown | markdown-mode、Pandoc、HTML Preview、Windows Browser Integration、圖片與相對連結處理 | 規劃中 |
-| 6. Mermaid Rendering | 正常閱讀架構文件中的 Mermaid Diagram | Mermaid.js Integration、Flowchart / Sequence Diagram、Offline Rendering Assets、錯誤處理 | 規劃中 |
-| 7. Ondine Evaluation | 評估是否加入 Ondine SVG Compiler | Windows Compatibility Investigation、Mermaid.js / Ondine Comparison、可選 Backend 設計 | 規劃中 |
-
-### 優先級
-
-- **P0 — 必須完成：** Windows GUI Bootstrap、Repository Navigation、Go / Java / Python Symbol Navigation、Repository Search、Magit、Markdown Preview、Mermaid.js Rendering。
-- **P1 — 建議完成：** LSP 自動啟動選項、詳細的 LSP Status、Project-specific Language Server Settings、Preview Auto Refresh、更完善的 Windows Diagnostics。
-- **P2 — 未來擴充：** Ondine Integration、Emacs 內嵌完整 Markdown Preview、Call Hierarchy Visualization、Cross-language Symbol Graph、GitHub Pull Request Browsing、AI-assisted Code Explanation。
+| 階段 | 交付目標 | 狀態 |
+| --- | --- | --- |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 設計中，效能待工作台可用後驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 待實作 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 待實作 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
+| 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
+| 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
+| 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |
 
 [Back to top](#quick-navigation)
 
 ---
 
-## MVP 驗收標準
+## 驗收標準
+
+各階段需以相同輸入在對照產品和 TraceForge 操作。逐項檢查視窗位置與尺寸、圖示和文字、焦點、滑鼠與鍵盤效果、取消和重開後的結果。尚有差異或缺少證據時，保留未驗收狀態。
 
 | 項目 | 預期結果 |
 | --- | --- |
+| 操作與設定 | 各產品預設與個人鍵位、介面主題、配色及設定操作符合對照基準 |
+| 擴充 | 本機外掛可獨立安裝、啟用、停用和診斷 |
+| 開發 | 三種語言各自完成編輯、重構、建置、執行、測試與斷點偵錯 |
+| 資料庫 | 以隔離測試資料庫驗證連線、查詢、結果編輯、提交與回滾 |
 | Windows GUI | 可正常啟動 |
 | 設定隔離 | 不修改既有 Emacs 設定 |
 | Repository | 可開啟本機 Git Repository |

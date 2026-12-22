@@ -2,7 +2,7 @@
 
 ## Overview
 
-- TraceForge: a lightweight code-reading environment on Windows-native GNU Emacs GUI for browsing repositories, tracing symbols through LSP, reviewing Git history, and reading rendered Markdown with Mermaid.
+- TraceForge targets full replacement of IntelliJ IDEA, GoLand, PyCharm and DataGrip in Windows-native GNU Emacs GUI. Match UI operations to the [product baselines](docs/bd-tree-ide.md) first.
 - MUST read [README.md](README.md) before implementing; it defines the product scope, capability boundaries, roadmap, and acceptance criteria.
 
 ## Document Rules
@@ -14,9 +14,9 @@
 ## Scope and Platform
 
 - TraceForge MUST run on Windows-native GNU Emacs GUI and MUST be designed only for it.
-- MVP MUST NOT support WSL / WSL2, Linux, macOS, terminal-only Emacs, or Docker-based Emacs.
+- The first release MUST NOT support WSL / WSL2, Linux, macOS, terminal-only Emacs, or Docker-based Emacs.
 - WSL MUST NOT be used as an alternative implementation of a core feature.
-- MVP MUST NOT implement: a debugger, build and deployment management, a full Java refactoring engine, Spring / Hibernate-specific IDE features, a database client, an AI coding agent, Email / Calendar / Org-mode, or a complex GUI framework.
+- Include editing, refactoring, builds, execution, tests, debugging, framework and deployment workflows, and database tools. Support independent Emacs modules and local plugins. Do not build a plugin marketplace.
 
 ## Emacs Configuration
 
@@ -25,23 +25,23 @@
 - Prefer built-in Emacs packages; manage non-built-in packages with `package.el` and `use-package`.
 - MUST NOT rewrite mature Emacs packages; prefer mature packages over custom implementations, and MUST NOT implement a new search engine.
 - MUST NOT introduce unnecessary frameworks.
-- Keep native Emacs key bindings; expose other features preferably through named commands and Magit, and SHOULD NOT heavily modify the native keymap.
+- Match product-specific Windows defaults and personal overrides, including contexts, mouse gestures and unbindings. Keep changes isolated to TraceForge.
 - SHOULD NOT require users to know many Emacs commands to complete basic operations.
 - Status display (project, language, major mode, LSP state, Git branch) may use the mode line; a custom status bar framework is not needed.
-- MVP does not need a full visual project tree.
+- Match the product layout including project trees, tabs, tool windows, settings, focus, themes and editor color schemes.
 - Use `early-init.el` only when the actual startup mechanism needs it; MUST NOT assume that loading a bootstrap under `-Q` processes it automatically.
 - The directory layout may be trimmed to actual needs; avoid creating empty modules with no real use.
 
 ## Language Servers
 
-- Eglot is the only LSP client; MVP MUST NOT introduce `lsp-mode` alongside it.
+- Eglot is the only LSP client; the first release MUST NOT introduce `lsp-mode` alongside it.
 - Prefer Eglot's default language server mapping; modify `eglot-server-programs` only when the defaults are insufficient.
 - Adding a language SHOULD, in principle, only add the major mode and language server configuration, and SHOULD NOT modify the core navigation API.
 - Lifecycle:
-  - Lazy initialization is the default; the user can start a server with `M-x eglot` on first use.
+  - Start the matching server on demand when opening source files in trusted projects by default. Untrusted or undecided projects stay readable without auto-start.
   - Buffers of the same project and language mode SHOULD share an LSP session where possible; different languages use their own sessions.
   - A failing language server MUST NOT affect other languages or plain file reading.
-  - The auto-start option `traceforge-lsp-auto-start` defaults to `nil` and MUST NOT load every language server at Emacs startup.
+  - The auto-start option `traceforge-lsp-auto-start` defaults to `t` for trusted projects and MUST NOT load every language server at Emacs startup.
 - Different language servers SHOULD coexist in the same Emacs GUI session.
 - A missing language server MUST NOT break navigation for other languages; language servers MUST be installable separately.
 - If a language server does not support a feature, SHOULD show a reasonable hint instead of letting the whole navigation feature fail.
@@ -54,7 +54,7 @@
   - MUST account for the JDK runtime version, jdtls launch arguments, Windows-specific configuration, Maven / Gradle project import, the workspace cache, isolation between Java projects, and extra dependencies such as Lombok.
   - MUST NOT assume an executable `jdtls.exe` exists on every Windows environment; when needed, create a dedicated PowerShell launcher or Emacs Lisp startup configuration.
   - The JDT LS workspace cache SHOULD live in the TraceForge runtime directory, separated per project.
-- MUST NOT assume standard LSP traces calls across languages; a cross-language call graph, API relationships, and distributed service traces are out of MVP scope.
+- MUST NOT assume standard LSP traces calls across languages; a cross-language call graph, API relationships, and distributed service traces are outside the first release.
 
 ## Git
 
@@ -65,8 +65,8 @@
 - Prefer rendering through the Windows default browser; MUST NOT require a special Emacs build or WebKit.
 - SHOULD avoid copying repository documents to a public server.
 - MUST NOT assume EWW supports full browser JavaScript rendering; MUST clearly distinguish basic in-buffer rendering from full HTML / CSS / JavaScript rendering in a browser.
-- MVP uses Mermaid.js; rendering assets MUST work offline from installed resources, with pinned dependency versions.
-- Ondine MUST be an optional renderer backend; MVP MUST NOT require Ondine. Before integrating it, SHOULD verify its Windows availability, Mermaid syntax compatibility, and required runtime.
+- The first release uses Mermaid.js; rendering assets MUST work offline from installed resources, with pinned dependency versions.
+- Ondine MUST be an optional renderer backend; the first release MUST NOT require Ondine. Before integrating it, SHOULD verify its Windows availability, Mermaid syntax compatibility, and required runtime.
 
 ## Installation and Isolation
 
@@ -98,7 +98,7 @@
 
 ## Development Workflow
 
-- Implement Phase 1 through Phase 6 in order; Phase 7 MUST NOT block the MVP.
+- Follow the [README roadmap](README.md#roadmap). Verify each product against its baseline and leave differences unaccepted until resolved.
 - Every phase SHOULD have an executable way to verify acceptance.
 - When a phase is complete, MUST:
   1. Verify that the Emacs configuration loads.

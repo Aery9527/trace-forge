@@ -2,7 +2,7 @@
 
 ## 概觀
 
-- TraceForge：基於 Windows 原生 GNU Emacs GUI 的輕量化程式碼閱讀環境，用來瀏覽 Repository、透過 LSP 追蹤 Symbol、檢視 Git 歷史，以及閱讀含 Mermaid 的渲染後 Markdown。
+- TraceForge 的目標是在 Windows 原生 GNU Emacs GUI 中完整取代 IntelliJ IDEA、GoLand、PyCharm 與 DataGrip。以符合[各產品基準](docs/bd-tree-ide.md)的 UI 操作為首要要求。
 - 實作前必須閱讀 [README.md](README.md)；其中定義產品範圍、能力邊界、Roadmap 與驗收標準。
 
 ## 文件守則
@@ -14,9 +14,9 @@
 ## 範圍與平台
 
 - TraceForge 必須在 Windows 原生 GNU Emacs GUI 上執行，且必須只針對它設計。
-- MVP 嚴禁支援 WSL / WSL2、Linux、macOS、Terminal-only Emacs 或 Docker-based Emacs。
+- 首版嚴禁支援 WSL / WSL2、Linux、macOS、Terminal-only Emacs 或 Docker-based Emacs。
 - 嚴禁以 WSL 作為核心功能的替代實作。
-- MVP 嚴禁實作：Debugger、程式編譯與部署管理、完整 Java Refactoring Engine、Spring / Hibernate 專用 IDE 功能、Database Client、AI Coding Agent、Email / Calendar / Org-mode、複雜的 GUI Framework。
+- 涵蓋編輯、重構、建置、執行、測試、偵錯、框架與部署操作及資料庫工具。須支援獨立的 Emacs 模組和本機外掛。不得建置外掛市集。
 
 ## Emacs 設定
 
@@ -25,23 +25,23 @@
 - 優先使用 Emacs 內建套件；非內建套件透過 `package.el` 與 `use-package` 管理。
 - 嚴禁自行重寫成熟的 Emacs Package；優先使用成熟套件而非自行實作，且嚴禁自行實作新的搜尋引擎。
 - 嚴禁引入不必要的 Framework。
-- 保留 Emacs 原生快捷鍵；其他功能優先透過命名命令與 Magit 操作，不應過度修改原生 Keymap。
+- 符合各產品 Windows 預設與個人覆寫，包含操作情境、滑鼠手勢及解除綁定。變更只在 TraceForge 生效。
 - 不應要求使用者熟悉大量 Emacs 指令才能完成基本操作。
 - 狀態顯示 (Project、語言、Major Mode、LSP 狀態、Git Branch) 可利用 Mode Line；不需要建立自訂 Status Bar Framework。
-- MVP 不需要完整的 Visual Project Tree。
+- 比照各產品的配置，包含專案樹、分頁、工具視窗、設定、焦點、主題與編輯器配色。
 - `early-init.el` 僅在實際啟動機制需要時使用；嚴禁假設由 `-Q` 載入 Bootstrap 後會自動處理它。
 - 目錄可依實際需要精簡，避免建立沒有實際用途的空模組。
 
 ## Language Server
 
-- Eglot 是唯一的 LSP Client；MVP 嚴禁同時引入 `lsp-mode`。
+- Eglot 是唯一的 LSP Client；首版嚴禁同時引入 `lsp-mode`。
 - 優先使用 Eglot 預設的 Language Server Mapping；只有在預設設定不足時，才修改 `eglot-server-programs`。
 - 新增語言時，原則上應只增加對應的 Major Mode 與 Language Server 設定，不應修改核心 Navigation API。
 - 生命週期：
-  - 預設採用按需啟動 (Lazy Initialization)；初次操作時使用者可透過 `M-x eglot` 啟動。
+  - 預設在已信任專案開啟原始碼時按需啟動對應的語言服務。未信任或尚未決定時仍可閱讀，不自動啟動。
   - 同一 Project、相同語言模式的 Buffer 應儘量共用 LSP Session；不同語言使用各自的 Session。
   - Language Server 異常時，嚴禁影響其他語言與一般檔案閱讀。
-  - 自動啟動選項 `traceforge-lsp-auto-start` 預設為 `nil`，且嚴禁在 Emacs 啟動時載入所有 Language Server。
+  - 自動啟動選項 `traceforge-lsp-auto-start` 在已信任專案預設為 `t`，且嚴禁在 Emacs 啟動時載入所有 Language Server。
 - 不同 Language Server 應可在相同的 Emacs GUI Session 內共存。
 - 嚴禁因缺少某個 Language Server 而導致其他語言的導航無法使用；Language Server 必須可以分別安裝。
 - Language Server 不支援特定功能時，應提供合理的提示，而不是讓整個導航功能失敗。
@@ -54,7 +54,7 @@
   - 必須考慮 JDK Runtime 版本需求、jdtls 啟動參數、Windows 專用 Configuration、Maven / Gradle Project Import、Workspace Cache、多個 Java Project 的隔離，以及 Lombok 等額外相依設定。
   - 嚴禁假設所有 Windows 環境都有可直接執行的 `jdtls.exe`；必要時建立專用的 PowerShell Launcher 或 Emacs Lisp 啟動設定。
   - JDT LS Workspace Cache 應存放在 TraceForge Runtime Directory，並依 Project 區分。
-- 嚴禁假設標準 LSP 能追蹤跨語言呼叫；跨語言 Call Graph、API Relationship 與 Distributed Service Trace 不納入 MVP。
+- 嚴禁假設標準 LSP 能追蹤跨語言呼叫；跨語言 Call Graph、API Relationship 與 Distributed Service Trace 不納入 首版。
 
 ## Git
 
@@ -65,8 +65,8 @@
 - 優先使用 Windows 預設瀏覽器完成渲染；嚴禁要求使用者安裝特殊版本的 Emacs 或 WebKit。
 - 應避免將 Repository 原始文件複製到公開伺服器。
 - 嚴禁假設 EWW 支援完整瀏覽器的 JavaScript Rendering；必須明確區分 Emacs Buffer 內的基本渲染與瀏覽器中完整的 HTML / CSS / JavaScript 渲染。
-- MVP 使用 Mermaid.js；渲染資源必須能離線使用已安裝的資源，並固定依賴版本。
-- Ondine 必須是可選的 Renderer Backend；MVP 嚴禁強制依賴 Ondine。整合前應驗證其 Windows 可用性、Mermaid 語法相容性及所需 Runtime。
+- 首版使用 Mermaid.js；渲染資源必須能離線使用已安裝的資源，並固定依賴版本。
+- Ondine 必須是可選的 Renderer Backend；首版嚴禁強制依賴 Ondine。整合前應驗證其 Windows 可用性、Mermaid 語法相容性及所需 Runtime。
 
 ## 安裝與隔離
 
@@ -98,7 +98,7 @@
 
 ## 開發流程
 
-- 依照 Phase 1 至 Phase 6 順序實作；嚴禁讓 Phase 7 阻塞 MVP。
+- 依照 [README Roadmap](README.md#roadmap) 實作。按各產品基準驗證，差異未解決前不得通過驗收。
 - 每個 Phase 都應有可執行的驗收方式。
 - 每個 Phase 完成時，必須：
   1. 驗證 Emacs 設定可以載入。

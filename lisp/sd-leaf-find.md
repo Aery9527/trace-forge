@@ -31,7 +31,7 @@ flowchart LR
 
 ## 介面與資料
 
-[檔內尋找](traceforge-find.el) 提供動作啟停及尋找列操作。使用 Windows 方案的 Find、Replace、FindNext、FindPrevious、FindWordAtCaret 與 ToggleFindInSelection。
+[檔內尋找](traceforge-find.el) 提供動作啟停及尋找列操作。[長檔量測](sd-leaf-find-perf.md)記錄首批結果、完整計數與取代效能。使用 Windows 方案的 Find、Replace、FindNext、FindPrevious、FindWordAtCaret 與 ToggleFindInSelection。
 開啟尋找或取代時聚焦查詢欄，預填選取的單行文字，否則顯示上次查詢。多行選取預設用作範圍，單行選取也可手動限制範圍。取代模式顯示第二欄，Tab 與 Shift+Tab 切換欄位。
 可切換區分大小寫、完整單字、Emacs 正規表示式及選取範圍。完整單字將底線視為單字的一部分。顯示符合項目位置與總數，區分目前項目和其他項目。提供清空查詢、上一筆、下一筆、展開、收合及關閉按鈕。長查詢仍須保留巡覽、計數及關閉入口。輸入變更後從初始位置開始選取，後方無結果時從範圍開頭找。保留欄位焦點。
 查詢欄 Enter 找下一筆，Shift+Enter 找上一筆。前後巡覽抵達邊界先提示，再次同方向巡覽才循環。關閉後可用目前鍵位繼續尋找。Escape 或關閉按鈕回到編輯器並保留目前符合項目的選取，無符合項目時回到原位置。

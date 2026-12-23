@@ -634,10 +634,10 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
-驗證鍵位、文字編輯和本機擴充。這三組測試在批次模式執行。
+以批次模式驗證鍵位、文字編輯、本機擴充和文件符號。
 
 ```powershell
-& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -f ert-run-tests-batch-and-exit
+& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/symbols.el -f ert-run-tests-batch-and-exit
 ```
 
 若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、檔內尋找、全域導覽和設定測試。導覽測試需要 PATH 中的 rg.exe。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
@@ -661,6 +661,7 @@ foreach ($suite in 'appearance', 'workbench', 'find', 'search', 'settings') {
 - [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
+- [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
 - [全域導覽](lisp/sd-leaf-search.md) 管理 Search Everywhere 和 Recent Files。[導覽測試](tests/search.el) 在原生視窗執行。
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。

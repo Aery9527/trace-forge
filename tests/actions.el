@@ -517,6 +517,10 @@
   (should (equal (traceforge-actions-key-name "C-M-<down>") "Ctrl+Alt+Down"))
   (should (equal (traceforge-actions-name "NextOccurence") "Next Occurrence")))
 
+(ert-deftest tf-actions-trust-label ()
+  "專案信任動作採用 Windows 版 IDEA 的名稱。"
+  (should (equal (traceforge-actions-name "ShowTrustProjectDialog") "Trust Project…")))
+
 (ert-deftest tf-actions-label-names ()
   "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
   (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")

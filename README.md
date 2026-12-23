@@ -510,6 +510,20 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 TraceForge 目前停用 Emacs 內建版本控制後端，開檔時不會透過它自動查詢 Git 狀態。日後整合 Git 時會依專案信任狀態開放。這項設定不限制使用者自行啟用的外掛。
 
+### 專案信任與安全模式
+
+目前需在工作台手動啟用提示，只在本次工作階段生效。按 `Alt+X` 執行 Emacs 命令，依序完成下列三步。請選擇本儲存庫的 `.el` 原始碼，以免載入舊的 `.elc`。
+
+1. 執行 `load-file`，選取 [traceforge-trust.el](lisp/traceforge-trust.el)。
+2. 再執行 `load-file`，選取 [traceforge-trust-ui.el](lisp/traceforge-trust-ui.el)。
+3. 執行 `traceforge-trust-ui-mode`。
+
+未信任時，Project 根節點會顯示 `[untrusted]`，文件分頁下方有安全模式提示。按 Read more 可查看本機說明。按 Trust project… 或用 `Ctrl+Shift+A` 搜尋 Trust Project… 可開啟確認窗。此動作沒有預設快捷鍵，可在 Keymap 設定。小緩衝區等待輸入時不開啟確認窗或說明，須先完成或取消輸入。
+
+- 左右鍵切換 Trust Project 與 Stay in Safe Mode，Tab 也會移到說明。按 Esc 取消，從說明頁按 Esc 回上一頁。取消不改變記錄。
+- 從鍵盤開窗後，請停按 Enter 和空白鍵一秒，再以其中一鍵確認信任。每次按這兩鍵都會重新計時，滑鼠與取消不受影響。只有確認後才會記錄當前專案。長訊息可用上下鍵、Page Up、Page Down、Home 或 End 捲動，尚不支援滾輪。
+- 安全模式仍可編輯檔案。已啟用的本機外掛另行授權。信任選擇會保留，目前尚未自動啟動語言服務，也未提供撤銷介面。若要重設，請關閉所有 TraceForge 工作階段，再移走 `%LOCALAPPDATA%\TraceForge\trust.json`。此操作會清除**全部專案**的選擇。
+
 ### 瀏覽專案與分頁
 
 - 按 `Alt+1` 聚焦 Project，再按一次收合。也可以點左側資料夾圖示切換顯示。
@@ -668,10 +682,10 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/trust.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-foreach ($suite in 'appearance', 'workbench', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -688,15 +702,16 @@ foreach ($suite in 'appearance', 'workbench', 'find-window', 'find', 'popup', 's
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
 - [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
-- [專案信任選擇](lisp/sd-leaf-trust.md) 已通過 [28 項測試](tests/trust.el)，包含可記錄的目錄範圍、兩個 Emacs 行程同時保存、唯讀檔案、撤銷後中止及損壞記錄。模組在專用目錄的 `trust.json` 記錄目錄選擇，子目錄的選擇優先。尚未接入啟動器、介面與語言服務。記錄只表示使用者的選擇，執行程式前仍需檢查實際路徑。已啟用的本機外掛另行授權，可使用目前的使用者權限。
+- [專案信任選擇](lisp/sd-leaf-trust.md) 已通過 [28 項測試](tests/trust.el)，包含可記錄的目錄範圍、兩個 Emacs 行程同時保存、唯讀檔案、撤銷後中止及損壞記錄。模組在專用目錄的 `trust.json` 記錄目錄選擇，子目錄的選擇優先。已接上可手動啟用的提示，尚未接入啟動器和語言服務。記錄只表示使用者的選擇，執行程式前仍需檢查實際路徑。已啟用的本機外掛另行授權，可使用目前的使用者權限。
   - 上次解鎖失敗時，同一工作階段仍可再保存或撤銷。Windows 改名覆寫時不保證原子性，其他工作階段可能短暫讀不到記錄。若改名失敗且舊檔已消失，會提示含未套用變更的完整暫存檔路徑。行程中斷時可能只留下暫存檔而沒有提示。模組不會自動載入暫存檔，手動復原前請先比對後續保存的內容，以免覆蓋新記錄。
+- [專案信任提示](lisp/sd-leaf-trust-ui.md) 已通過 [23 項 GUI 測試](tests/trust-ui.el)。在 Windows 獨立工作台以滑鼠和鍵盤驗證兩種主題、窄窗、最小化還原、說明與模擬的長錯誤。從取代欄開窗，取消或成功保存後都能繼續輸入。從動作搜尋連續送出六次 Enter，確認窗仍在且沒有寫入選擇，未做實體長按驗收。圖示、按鈕形狀、焦點框和內文仍與 IDEA 有差異，尚未提供首次開啟的三個選項。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
-  模組可用 `traceforge-workbench-set-notice` 設定專案根後綴與文件提示列，傳入兩個 `nil` 即清除。已在隔離的 IDEA 2026.3.2 安全模式與 Windows Emacs 測試視窗核對順序，從上到下依序為分頁、提示、尋找或取代欄、正文。已實測拖曳提示空白處不會改變欄高，點擊測試按鈕可清除提示。自動測試核對重繪前的空間、最終欄高與捲動位置。另以桌面實測在切離文件期間新增或調整提示，切回後無需按鍵，取代欄沒有重疊或殘影。視窗過小時收合輸入列並保留提示。尚未接上專案信任記錄或量測提示列對啟動的影響。
+  模組可用 `traceforge-workbench-set-notice` 設定專案根後綴與文件提示列，傳入兩個 `nil` 即清除。已在隔離的 IDEA 2026.3.2 安全模式與 Windows Emacs 測試視窗核對順序，從上到下依序為分頁、提示、尋找或取代欄、正文。已實測拖曳提示空白處不會改變欄高，點擊測試按鈕可清除提示。自動測試核對重繪前的空間、最終欄高與捲動位置。另以桌面實測在切離文件期間新增或調整提示，切回後無需按鍵，取代欄沒有重疊或殘影。視窗過小時收合輸入列並保留提示。尚未量測信任提示列對啟動的影響。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
 - [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
 - [命中預覽](lisp/sd-leaf-text-preview.md) 顯示唯讀原文或摘要，開檔前後核對命中位置。[預覽測試](tests/text-preview.el) 驗證獨立快取、檔案編碼、大小限制與未儲存修改。
 - [共用彈窗](lisp/sd-leaf-popup.md) 管理導覽與跨檔搜尋彈窗的大小、焦點和按鍵攔截。[彈窗測試](tests/popup.el) 驗證開關、按鍵轉送、替換、縮放及錯誤清理。
-  需要明確回應時，可在顯示時提供專用鍵位表。此時同一 Emacs 終端的其他視窗暫停一般操作，仍可回應存檔詢問。已在 Windows 以測試命令確認背景點擊無效，最小化後還原可立即按 Enter，取消退出會保留彈窗和未存內容。尚未接上信任詢問，也未驗證長按 Enter 的自動重複。一般模式下，兩種搜尋彈窗仍能快速輸入、互相取代、點外關閉及最小化收合。
+  需要明確回應時，可在顯示時提供專用鍵位表。此時同一 Emacs 終端的其他視窗暫停一般操作，仍可回應存檔詢問。已在 Windows 以測試命令確認背景點擊無效，最小化後還原可立即按 Enter，取消退出會保留彈窗和未存內容。信任確認窗已使用此模式。一般模式下，兩種搜尋彈窗仍能快速輸入、互相取代、點外關閉及最小化收合。
 - [Find 工具窗](lisp/sd-leaf-find-window.md) 提供 Alt+3、空白頁的搜尋連結、結果樹、工具列、重查與唯讀預覽。由啟動器在 Find in Files 之前啟用，使用 `-NoPlugins` 時仍可使用。[工具窗測試](tests/find-window.el) 驗證入口、焦點、按鍵、欄位對齊、縮放、非同步回覆、跳轉及資源清理。
 - [跨檔搜尋](lisp/sd-leaf-find-in-path.md) 提供 Find in Files 視窗。按 `Ctrl+Shift+F` 可在專案或指定目錄搜尋、預覽與跳轉。[跨檔搜尋測試](tests/find-in-path.el) 驗證查詢歷史、篩選、取消、部分結果、鍵鼠操作與開檔前後的文字核對。
 - [全域導覽](lisp/sd-leaf-search.md) 管理 Search Everywhere 和 Recent Files。[導覽測試](tests/search.el) 在原生視窗執行。
@@ -798,7 +813,7 @@ C:\Users\User\Documents\程式專案\
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
 | 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 72 個啟動案例。版本 `1338fc7` 的[小型專案啟動量測](scripts/sd-leaf-launch-perf.md)涵蓋 14 個核心模組，分預設、個人及啟用一個外掛三組。已有快取時 P95 為 1,539 至 1,650 毫秒，首次編譯為 2,237 至 2,281 毫秒。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 18 個 GUI 外觀、47 個動作與 21 個文字編輯測試。兩種介面主題與三種編輯器配色的六種搭配皆已確認目前行只設底色。在淺色介面搭配 Darcula-Aery 的 Java 檔實測移動游標，關鍵字、字串和註解保留原色，跨檔搜尋預覽仍可讀。已用桌面工具送出 Alt+F4，確認主視窗取消關閉會保留修改、無修改時可退出、Settings 關閉會撤銷未套用的主題預覽。實體鍵盤操作尚未驗證。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 18 個 GUI 外觀、48 個動作與 21 個文字編輯測試。兩種介面主題與三種編輯器配色的六種搭配皆已確認目前行只設底色。在淺色介面搭配 Darcula-Aery 的 Java 檔實測移動游標，關鍵字、字串和註解保留原色，跨檔搜尋預覽仍可讀。已用桌面工具送出 Alt+F4，確認主視窗取消關閉會保留修改、無修改時可退出、Settings 關閉會撤銷未套用的主題預覽。實體鍵盤操作尚未驗證。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 107 個工作台、38 個設定與 21 個本機擴充測試。在獨立的 Windows Emacs 視窗實測停用工作台，一個模組清理失敗後，另一個仍能在工具窗卸下前收到通知並註銷入口。重開後聚焦原文件，測試入口未殘留。底部工具窗已用暫存工具測試兩欄顯示、深淺主題、入口聚焦與收合、最大化與還原、拖曳調高、退出搜尋後恢復焦點，以及與雙列取代欄和 Project 共用畫面。重開時高度回到主區約 35%，尚未比對 IDEA 是否記住手動高度。狀態列仍在編輯區下方。已確認預覽淺色介面及取消時，失焦的入口底色跟著介面變化。Find 的測試結果與差異列在[工具窗比對](#find-工具窗比對)。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 34 個共用彈窗、93 個全域導覽、46 個文字搜尋、21 個文件符號和 50 個檔內尋找與取代測試。在 IDEA 2026.3.2 的安全模式暫存專案，用桌面工具確認 Alt+F4 在 All、Classes、Files、Symbols、Actions 和 Recent Files 都會關閉專案視窗，在 Find in Files 和 Settings 則只關閉各自的視窗。TraceForge 已實測在空白 Files、點擊結果區空白處、滑鼠切到 Actions 和開啟 Recent Files 後按 Alt+F4，取消退出均保留未儲存文字。左鍵點擊 Files 底部路徑後可繼續輸入，在 Files 與 Recent Files 點擊路徑後也能按 Alt+F4 叫出儲存提示。用桌面工具拖曳 Files 結果後可繼續輸入，拖曳結果或兩種導覽的標頭後也能用 Alt+F4 關窗並取消。在 Windows Emacs 31.1 以桌面工具測試跨檔搜尋，快速按 Esc、Ctrl+Shift+F 重開 40 輪、用 Alt+Tab 返回 20 輪，接著輸入的 `he` 全部進入查詢欄，原文件未變動。以實體滑鼠直接點擊背景查詢欄尚未驗證。跨檔搜尋視窗已通過 92 項測試，共用命中預覽已通過 16 項。檔案消失時標頭仍顯示所選檔名與目錄，檔案恢復後重新選取即可預覽。已用桌面工具在查詢欄及歷史清單展開時按 Alt+F4，確認原分頁選取和未儲存內容均保留。預覽與開檔前核對支援 UTF-8 及帶 BOM 的 UTF-16LE、UTF-16BE。在暫存專案另行載入模組後，實測 Ctrl+Shift+F、從 Project 帶入目錄、遮罩、大小寫、正規式錯誤、Windows 目錄選擇、清單與預覽各自捲動、雙擊跳到 Python 檔第 2 行，以及 Enter 跳到文字檔第 1,501 行。已接入啟動器。用 `start.ps1` 開啟 Java 檔後實測 Ctrl+Shift+F 搜尋 `greet`，更新完成後按 Enter 跳到 Python 檔第 1 行第 5 欄。共用預覽接入後，以啟動器另開隔離專案，在相同查詢按向下鍵切到第二筆，預覽移到第 4 行，按 Enter 跳到 `問候.py` 第 4 行第 7 欄。只查磁碟內容，預覽無語法上色。在 Windows 桌面實測用鍵盤及滑鼠套用查詢歷史、切換四個篩選及一次清除。以注音輸入「中」時亦確認歷史清單收起。Find 工具窗另設 10,000 處命中和 16 MiB 的原文與路徑上限，超限時會標明截斷。尚未支援逐批顯示、繼續搜尋確認、按註解、字串與方法分類。未儲存的內容、進階篩選及跨檔取代待實作。查詢框與圖示間距、歷史清單位置、空查詢啟用正規式時的提示與 IDEA 不同。版本 `a13cfa4` 的[跨檔搜尋量測](lisp/sd-leaf-find-in-path-perf.md)在五萬個小檔查常見文字與唯一文字，首筆預覽 P95 分別為 284 和 1,383 毫秒。連續選取 99 步，每步重繪 P95 為 17.547 毫秒。跨檔搜尋的輸入法候選與取消、極長路徑、跨螢幕縮放與實際大型專案效能尚未驗收。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |

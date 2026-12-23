@@ -56,6 +56,8 @@
     ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
     ("GotoClass" . "Go to Class…") ("GotoFile" . "Go to File…")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
+    ("ShowTrustProjectDialog" . "Trust Project…")
+
     ("HideActiveWindow" . "Hide Active Tool Window")
     ("MainMenuButton.ShowMenu" . "Show Main Menu") ("ActivateProjectToolWindow" . "Project"))
   "已對照的動作名稱，沒有對應項目時顯示識別碼。")

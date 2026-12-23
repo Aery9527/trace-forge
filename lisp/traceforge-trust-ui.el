@@ -132,8 +132,20 @@
                (not (eq traceforge-trust-ui--layout (traceforge-trust-ui--choice (traceforge-trust-ui--width)))))
       (setq traceforge-trust-ui--timer (run-at-time 0 nil #'traceforge-trust-ui--display)))))
 
+(defvar traceforge-trust-ui--session nil "本視窗持續信任目前專案期間共用的識別子。")
+(defvar traceforge-trust-ui--saving nil "確認信任的保存流程是否仍在進行。")
+
+(defun traceforge-trust-ui-session ()
+  "回傳目前工作台最近確認的信任識別子。"
+  (and traceforge-trust-ui--session
+       (equal traceforge-trust-ui--root (traceforge-workbench-root))
+       traceforge-trust-ui--session))
+
 (defun traceforge-trust-ui--notice (trusted)
   "依 TRUSTED 清除提示或重建可用內容。"
+  (setq traceforge-trust-ui--session
+        (and trusted traceforge-trust-ui--root (not traceforge-trust-ui--saving)
+             (or traceforge-trust-ui--session (make-symbol "trust"))))
   (when traceforge-trust-ui--timer (cancel-timer traceforge-trust-ui--timer))
   (setq traceforge-trust-ui--timer nil traceforge-trust-ui--layout nil
         traceforge-trust-ui--widths (unless trusted (traceforge-trust-ui--options)))
@@ -426,6 +438,7 @@
      ((eq choice 'trusted) 'trusted)
      ((and traceforge-trust-ui--first (eq choice 'preview)) 'preview)
      (t
+      (traceforge-trust-ui--notice nil)
       (traceforge-trust-update (list (cons (if traceforge-trust-ui--checked traceforge-trust-ui--parent traceforge-trust-ui--origin) 'trusted)))
       (let ((after (traceforge-trust-ui--read)))
         (cond (traceforge-trust-ui--issue traceforge-trust-ui--issue)
@@ -449,16 +462,21 @@
 (defun traceforge-trust-ui--save ()
   "核對專案，保存信任並依重新查詢的結果決定是否關窗。"
   (let ((result (condition-case err
-                    (traceforge-trust-ui--trust-choice)
+                    ;; 保存通知先於最後確認，期間不可發出識別子。
+                    (let ((traceforge-trust-ui--saving t))
+                      (traceforge-trust-ui--trust-choice))
                   (error (error-message-string err))
                   (quit "確認中止，請重新檢查信任選擇"))))
     (discard-input)
-    (when traceforge-trust-ui--frame (traceforge-trust-ui--result result))))
+    (cond (traceforge-trust-ui--frame (traceforge-trust-ui--result result))
+          ((eq result 'trusted) (traceforge-trust-ui--refresh)))))
 
 (defun traceforge-trust-ui--preview ()
   "只保存目前專案為預覽，即使保存失敗仍維持安全模式。"
   (let ((failure (condition-case err
-                     (progn (traceforge-trust-update (list (cons traceforge-trust-ui--origin 'preview))) nil)
+                     (progn
+                       (traceforge-trust-ui--notice nil)
+                       (traceforge-trust-update (list (cons traceforge-trust-ui--origin 'preview))) nil)
                    (error (error-message-string err))
                    (quit "保存中止"))))
     (discard-input)

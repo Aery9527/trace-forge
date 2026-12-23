@@ -1037,6 +1037,195 @@
       (execute-kbd-macro [escape escape])
       (traceforge-trust-update (list (cons root nil))))))
 
+(ert-deftest tf-trust-ui-session-safe ()
+  "尚未選擇、預覽或取消確認時均無識別子。"
+  (tf-tc
+    (should-not (traceforge-trust-ui-session))
+    (traceforge-trust-update (list (cons root 'preview)))
+    (should-not (traceforge-trust-ui-session))
+    (tf-tu-open)
+    (execute-kbd-macro [escape])
+    (should-not (traceforge-trust-ui-session))))
+
+(ert-deftest tf-trust-ui-session-stable ()
+  "明確信任後，重新確認與無關的變更不會換發識別子。"
+  (tf-tu
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (traceforge-trust-ui-mode 1)
+    (let ((id (traceforge-trust-ui-session)))
+      (should id)
+      (tf-tu-open)
+      (should (eq id (traceforge-trust-ui-session)))
+      (traceforge-trust-update (list tf-tc-other))
+      (should (eq id (traceforge-trust-ui-session))))))
+
+(ert-deftest tf-trust-ui-session-revoke ()
+  "繼承信任後改成預覽，再次繼承時須換發識別子。"
+  (tf-tu
+    (traceforge-trust-update (list (cons base 'trusted)))
+    (traceforge-trust-ui-mode 1)
+    (let ((id (traceforge-trust-ui-session)))
+      (should id)
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should-not (traceforge-trust-ui-session))
+      (traceforge-trust-update (list (cons root nil)))
+      (should (traceforge-trust-ui-session))
+      (should-not (eq id (traceforge-trust-ui-session))))))
+
+(ert-deftest tf-trust-ui-session-stop ()
+  "停用模式及重開工作台都會結束原本的信任識別子。"
+  (tf-tc
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (let ((before (traceforge-trust-ui-session)))
+      (should before)
+      (traceforge-trust-ui-mode -1)
+      (should-not (traceforge-trust-ui-session))
+      (traceforge-trust-ui-mode 1)
+      (let ((after (traceforge-trust-ui-session)))
+        (should after)
+        (should-not (eq before after))
+        (traceforge-workbench-stop)
+        (should-not (traceforge-trust-ui-session))
+        (traceforge-workbench-start root (get-file-buffer first))
+        (traceforge-trust-ui-mode 1)
+        (should (traceforge-trust-ui-session))
+        (should-not (eq after (traceforge-trust-ui-session)))))))
+
+(ert-deftest tf-trust-ui-session-root ()
+  "根目錄不同時不提供原專案的識別子。"
+  (tf-tc
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (let ((id (traceforge-trust-ui-session)))
+      (should id)
+      (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () base)))
+        (should-not (traceforge-trust-ui-session)))
+      (should (eq id (traceforge-trust-ui-session))))))
+
+(ert-deftest tf-trust-ui-session-disk ()
+  "查詢識別子不讀檔，其他視窗保存的信任須經本視窗重新確認。"
+  (tf-tc
+    (let ((traceforge-trust-changed-hook nil))
+      (traceforge-trust-update (list (cons root 'trusted))))
+    (let ((reject (lambda (&rest _) (ert-fail "讀取記錄"))))
+      (cl-letf (((symbol-function 'traceforge-trust-choice) reject)
+                ((symbol-function 'traceforge-trust-locations) reject))
+        (should-not (traceforge-trust-ui-session))))
+    (traceforge-trust-ui-prompt)
+    (should (traceforge-trust-ui-session))))
+
+(ert-deftest tf-trust-ui-session-corrupt ()
+  "重新查詢失敗時立即撤回原識別子。"
+  (tf-tc
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (should (traceforge-trust-ui-session))
+    (with-temp-file store (insert "[bad"))
+    (traceforge-trust-ui-prompt)
+    (should-not (traceforge-trust-ui-session))
+    (should (equal tf-tu-tag (tf-tu-tag)))))
+
+(defconst tf-tu-after-notice 90 "在信任提示更新之後讀取通知當下的狀態。")
+
+(ert-deftest tf-trust-ui-session-confirm ()
+  "從確認窗信任時，保存通知期間仍然沒有識別子。"
+  (tf-tc
+    (should-not (traceforge-trust-ui-session))
+    (let (calls)
+      (add-hook 'traceforge-trust-changed-hook
+                (lambda () (push (traceforge-trust-ui-session) calls)) tf-tu-after-notice)
+      (tf-tu-open)
+      (tf-tu-click 'trust)
+      (should (equal '(nil) calls))
+      (should (traceforge-trust-ui-session))
+      (should-not (tf-tu-tag)))))
+
+(ert-deftest tf-trust-ui-session-preview ()
+  "選擇預覽時，保存通知與完成後都沒有識別子。"
+  (tf-tc
+    (should-not (traceforge-trust-ui-session))
+    (let (calls)
+      (add-hook 'traceforge-trust-changed-hook
+                (lambda () (push (traceforge-trust-ui-session) calls)) tf-tu-after-notice)
+      (tf-tc-ask)
+      (tf-tu-click 'preview)
+      (should (equal '(nil) calls))
+      (should-not (traceforge-trust-ui-session))
+      (should (equal tf-tu-tag (tf-tu-tag))))))
+
+(ert-deftest tf-trust-ui-session-retry ()
+  "保存後報錯不能短暫授予信任，重試確認才提供識別子。"
+  (tf-tc
+    (should-not (traceforge-trust-ui-session))
+    (let ((save (symbol-function 'traceforge-trust-update)) calls (writes 0))
+      (add-hook 'traceforge-trust-changed-hook
+                (lambda () (push (traceforge-trust-ui-session) calls)) tf-tu-after-notice)
+      (tf-tu-open)
+      (cl-letf (((symbol-function 'traceforge-trust-update)
+                 (lambda (changes)
+                   (cl-incf writes)
+                   (funcall save changes)
+                   (error "保存中斷"))))
+        (tf-tu-click 'trust)
+        (should (equal '(nil) calls))
+        (should-not (traceforge-trust-ui-session))
+        (should (tf-tu-dialog-p))
+        (tf-tu-click 'trust)
+        (should (= 1 writes))
+        (should (traceforge-trust-ui-session))))))
+
+(ert-deftest tf-trust-ui-session-close ()
+  "保存中確認窗消失，成功後仍重新查詢並提供識別子。"
+  (tf-tc
+    (should-not (traceforge-trust-ui-session))
+    (let (calls)
+      (add-hook 'traceforge-trust-changed-hook
+                (lambda ()
+                  (push (traceforge-trust-ui-session) calls)
+                  (traceforge-popup-close (selected-frame)))
+                tf-tu-after-notice)
+      (tf-tu-open)
+      (tf-tu-click 'trust)
+      (should (equal '(nil) calls))
+      (should-not traceforge-trust-ui--frame)
+      (should-not (tf-tu-tag))
+      (should (traceforge-trust-ui-session)))))
+
+(defun tf-tu-failed-session (button)
+  "點擊 BUTTON，模擬等待保存時確認窗消失，隨後寫入失敗。"
+  (let (calls)
+    (cl-letf (((symbol-function 'traceforge-trust-update)
+               (lambda (_)
+                 (push (list (traceforge-trust-ui-session) (tf-tu-tag)
+                             (and traceforge-trust-ui--frame
+                                  (frame-live-p traceforge-trust-ui--frame) t)) calls)
+                 (traceforge-popup-close (selected-frame))
+                 (error "保存失敗"))))
+      (tf-tu-click button))
+    (should-not traceforge-trust-ui--frame)
+    (should (equal (list (list nil tf-tu-tag t) nil tf-tu-tag)
+                   (list (car calls) (traceforge-trust-ui-session) (tf-tu-tag))))
+    (should (= 1 (length calls)))))
+
+(ert-deftest tf-trust-ui-session-failed-trust ()
+  "本機授予信任後外部撤銷，再確認時不可沿用舊識別子。"
+  (tf-tc
+    (tf-tu-open)
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (should (traceforge-trust-ui-session))
+    (let ((traceforge-trust-changed-hook nil))
+      (traceforge-trust-update (list (cons root nil))))
+    (should (traceforge-trust-ui-session))
+    (should-not (tf-tu-tag))
+    (tf-tu-failed-session 'trust)))
+
+(ert-deftest tf-trust-ui-session-failed-preview ()
+  "首次詢問期間本機授予信任，選擇預覽後即使保存失敗也須清除識別子。"
+  (tf-tc
+    (tf-tc-ask)
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (should (traceforge-trust-ui-session))
+    (should-not (tf-tu-tag))
+    (tf-tu-failed-session 'preview)))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

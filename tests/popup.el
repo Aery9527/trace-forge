@@ -644,6 +644,304 @@
       (should-not (frame-live-p frame))
       (tf-popup-released home origin))))
 
+(defmacro tf-popup-keep (&rest body)
+  "在保留編輯的彈窗內執行 BODY。"
+  (declare (indent 0))
+  `(tf-popup
+     (let ((frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+       (traceforge-popup-size frame tf-popup-size)
+       (traceforge-popup-show frame nil t)
+       ,@body)))
+
+(defun tf-popup-pre (event command)
+  "傳入 EVENT 並傳回執行前的 COMMAND。"
+  (let ((last-input-event event) (this-command command))
+    (run-hooks 'pre-command-hook)
+    this-command))
+
+(ert-deftest tf-popup-keep-invalid ()
+  "拒絕非布林開關及保留與強制回應並用。"
+  (tf-popup
+    (let ((frame (tf-popup-create #'ignore #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (should-error (traceforge-popup-show frame nil 1) :type 'user-error)
+      (should-error (traceforge-popup-show frame (tf-popup-response) t) :type 'user-error)
+      (should-not (frame-visible-p frame))
+      (should-not (tf-popup-monitors))
+      (traceforge-popup-show frame)
+      (should-error (traceforge-popup-show frame nil t) :type 'user-error))))
+
+(ert-deftest tf-popup-keep-reentry ()
+  "重顯不改變現有模式。"
+  (tf-popup-keep
+    (traceforge-popup-show frame nil t)
+    (should-error (traceforge-popup-show frame) :type 'user-error)
+    (should-error (traceforge-popup-show frame (tf-popup-response)) :type 'user-error)
+    (should (zerop calls))
+    (should (eq frame (selected-frame)))))
+
+(ert-deftest tf-popup-keep-exclusive ()
+  "保留期間拒絕開另一彈窗，不呼叫清理函式。"
+  (tf-popup-keep
+    (should-error (tf-popup-create #'ignore #'ignore) :type 'user-error)
+    (should (zerop calls))
+    (should (eq origin (traceforge-popup-origin frame)))))
+
+(ert-deftest tf-popup-keep-parent ()
+  "切換事件不移除攔截，父視窗內容及各列操作皆無作用。"
+  (tf-popup-keep
+    (let ((outside (tf-popup-pos origin)) (inside (tf-popup-pos (selected-window))))
+      (should (eq #'handle-switch-frame (tf-popup-pre (list 'switch-frame home) #'handle-switch-frame)))
+      (should (eq #'mouse-set-point (tf-popup-pre (list 'mouse-movement outside) #'mouse-set-point)))
+      (dolist (area '(1 header-line mode-line tab-bar))
+        (let ((pos (list (if (eq area 'tab-bar) home origin) area '(0 . 0) 0)))
+          (dolist (kind '(down-mouse-1 mouse-1 double-mouse-1 mouse-3))
+            (should (eq #'ignore (tf-popup-pre (list kind pos) #'tf-popup-click))))))
+      (should (eq #'ignore (tf-popup-pre (list 'drag-mouse-1 outside inside) #'mouse-set-region)))
+      (should (eq frame (selected-frame)))
+      (should (zerop calls)))))
+
+(ert-deftest tf-popup-keep-wheel ()
+  "阻擋父視窗的滾輪、縮放及檔案拖放。"
+  (tf-popup-keep
+    (dolist (kind '(wheel-up wheel-down wheel-left wheel-right C-wheel-up C-wheel-down drag-n-drop))
+      (should (eq #'ignore (tf-popup-pre (list kind (tf-popup-pos origin)) #'tf-popup-click))))
+    (should (eq frame (selected-frame)))))
+
+(ert-deftest tf-popup-keep-field ()
+  "點過父視窗不執行背景命令，保留游標、選取與文字並接收下一鍵。"
+  (tf-popup-keep
+    (let ((query (generate-new-buffer " *Test field*")) (tf-popup-pointer nil)
+          (overriding-local-map (define-keymap "<down-mouse-1>" #'tf-popup-click)))
+      (unwind-protect
+          (progn
+            (switch-to-buffer query)
+            (execute-kbd-macro "xyz")
+            (goto-char 2)
+            (push-mark (point-max) t t)
+            (execute-kbd-macro (vector (list 'down-mouse-1 (tf-popup-pos origin))))
+            (should-not tf-popup-pointer)
+            (should (eq frame (selected-frame)))
+            (should (eq query (current-buffer)))
+            (should (equal "xyz" (buffer-string)))
+            (should (= 2 (point)))
+            (should (and mark-active (= 4 (mark))))
+            (deactivate-mark)
+            (execute-kbd-macro "h")
+            (should (equal "xhyz" (buffer-string))))
+        (kill-buffer query)))))
+
+(ert-deftest tf-popup-keep-inside ()
+  "保留開窗前按鍵及內容區點擊，從欄位拖至父視窗仍允許選取。"
+  (let ((unread-command-events '(return)))
+    (tf-popup-keep
+      (should (memq 'return unread-command-events))
+      (setq unread-command-events nil)
+      (let* ((inside (tf-popup-pos (selected-window))) (outside (tf-popup-pos origin))
+             (other (make-frame '((visibility . nil))))
+             (click (list 'mouse-1 inside)) (tf-popup-pointer nil)
+             (overriding-local-map (define-keymap "<mouse-1>" #'tf-popup-click)))
+        (unwind-protect
+            (progn
+              (execute-kbd-macro (vector click))
+              (should (equal click tf-popup-pointer))
+              (push-mark (point) t t)
+              (should (eq #'mouse-set-region
+                          (tf-popup-pre (list 'drag-mouse-1 inside outside) #'mouse-set-region)))
+              (should mark-active)
+              (should (eq #'tf-popup-click
+                          (tf-popup-pre (list 'mouse-1 (tf-popup-pos (frame-selected-window other)))
+                                        #'tf-popup-click)))
+              (should (eq frame (selected-frame))))
+          (deactivate-mark)
+          (delete-frame other t))))))
+
+(ert-deftest tf-popup-keep-minimize ()
+  "主視窗最小化及還原時保留內容，第一鍵可以接續輸入。"
+  (tf-popup-keep
+    (let ((query (generate-new-buffer " *Test field*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer query)
+            (execute-kbd-macro "ab")
+            (iconify-frame home)
+            (tf-popup-wait (lambda () (not (eq t (frame-visible-p home)))))
+            (traceforge-popup--check frame)
+            (should (frame-live-p frame))
+            (should (zerop calls))
+            (make-frame-visible home)
+            (tf-popup-wait (lambda () (eq t (frame-visible-p home))))
+            (tf-popup-switch home)
+            (should (eq frame (frame-focus home)))
+            (execute-kbd-macro "c")
+            (should (equal "abc" (buffer-string))))
+        (kill-buffer query)))))
+
+(defmacro tf-popup-check-normal ()
+  "確認下一個一般彈窗在父視窗按下時關閉。"
+  `(let ((next (tf-popup-ready)))
+     (should (eq #'tf-popup-click (tf-popup-pre (list 'down-mouse-1 (tf-popup-pos origin)) #'tf-popup-click)))
+     (should-not (frame-live-p next))
+     (should (= 2 calls))
+     (tf-popup-released home origin)))
+
+(ert-deftest tf-popup-keep-close ()
+  "正常關閉後不殘留保留模式。"
+  (tf-popup-keep
+    (traceforge-popup-close frame)
+    (tf-popup-check-normal)))
+
+(ert-deftest tf-popup-keep-external ()
+  "遭外部刪窗後可以立即開一般彈窗。"
+  (tf-popup-keep
+    (delete-frame frame t)
+    (tf-popup-check-normal)))
+
+(ert-deftest tf-popup-keep-lost-origin ()
+  "來源消失時保留模式也清理。"
+  (tf-popup
+    (let ((remaining (split-window-right))
+          (frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame nil t)
+      (delete-window origin)
+      (tf-popup-wait (lambda () (= calls 1)))
+      (should-not (frame-live-p frame))
+      (tf-popup-released home remaining))))
+
+(ert-deftest tf-popup-keep-show-failure ()
+  "顯示出錯後也可再開一般彈窗。"
+  (tf-popup
+    (let ((frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (cl-letf (((symbol-function 'make-frame-visible) (lambda (&rest _) (tf-popup-fail))))
+        (should (equal tf-popup-failure
+                       (error-message-string (should-error (traceforge-popup-show frame nil t))))))
+      (should-not (frame-live-p frame))
+      (tf-popup-check-normal))))
+
+(defmacro tf-popup-selection (&rest body)
+  "以滑鼠在輸入欄選取 bc 後執行 BODY。"
+  (declare (indent 0))
+  `(let ((field (generate-new-buffer " *Test selection*"))
+         (replace delete-selection-mode) (cleared 0))
+     (unwind-protect
+         (progn
+           (delete-selection-mode 1)
+           (switch-to-buffer field)
+           (insert "abcde")
+           (mouse-set-region (list 'drag-mouse-1
+                                   (list (selected-window) 2 '(10 . 0) 0)
+                                   (list (selected-window) 4 '(30 . 0) 0)))
+           (should (and (region-active-p) (= 4 (point)) (= 2 (mark))))
+           (add-hook 'deactivate-mark-hook (lambda () (cl-incf cleared)) nil t)
+           ,@body)
+       (delete-selection-mode (if replace 1 -1))
+       (kill-buffer field))))
+
+(defun tf-popup-switch-command (parent)
+  "透過互動命令切換至 PARENT。"
+  (execute-kbd-macro (vector (list 'switch-frame parent))))
+
+(ert-deftest tf-popup-keep-selection ()
+  "切換到主視窗仍保留滑鼠反白、游標與焦點。"
+  (tf-popup-keep
+    (tf-popup-selection
+      (tf-popup-switch-command home)
+      (should (eq frame (selected-frame)))
+      (should (eq field (current-buffer)))
+      (should (and (region-active-p) (= 4 (point)) (= 2 (mark))))
+      (should (zerop cleared)))))
+
+(ert-deftest tf-popup-keep-replace ()
+  "切換後第一鍵取代滑鼠反白。"
+  (tf-popup-keep
+    (tf-popup-selection
+      (tf-popup-switch-command home)
+      (execute-kbd-macro "x")
+      (should (equal "axde" (buffer-string))))))
+
+(ert-deftest tf-popup-keep-tab-click ()
+  "切到主視窗後按下、放開分頁列都不執行背景命令，按鍵可取代反白。"
+  (tf-popup-keep
+    (tf-popup-selection
+      (tf-popup-switch-command home)
+      (dolist (kind '(down-mouse-1 mouse-1))
+        (let ((event (list kind (list home 'tab-bar '(2 . 2) 0))))
+          (should (eq #'ignore (tf-popup-pre event #'tf-popup-click)))))
+      (execute-kbd-macro "x")
+      (should (equal "axde" (buffer-string))))))
+
+(ert-deftest tf-popup-keep-switch-scope ()
+  "其他視窗及一般模式都沿用原本的切換命令。"
+  (tf-popup-keep
+    (tf-popup-selection
+      (let ((other (make-frame '((visibility . nil)))))
+        (unwind-protect
+            (should (eq #'handle-switch-frame
+                        (tf-popup-pre (list 'switch-frame other) #'handle-switch-frame)))
+          (delete-frame other t)))))
+  (tf-popup
+    (tf-popup-ready)
+    (tf-popup-selection
+      (should (eq #'handle-switch-frame (tf-popup-pre (list 'switch-frame home) #'handle-switch-frame))))))
+
+(defconst tf-popup-menu-keys
+  '([C-down-mouse-2] [C-down-mouse-3] [mode-line down-mouse-1] [mode-line down-mouse-3])
+  "原生讀鍵階段會展開選單的按下事件。")
+
+(defun tf-popup-menu-binding (window key)
+  "在 WINDOW 的內容或原生主模式文字上查詢 KEY。"
+  (let* ((label (propertize "Lisp" 'local-map mode-line-major-mode-keymap))
+         (pos (if (eq 'mode-line (aref key 0))
+                  (list window 'mode-line '(2 . 2) 0 (cons label 0))
+                (tf-popup-pos window)))
+         (last-input-event (list (aref key (1- (length key))) pos)))
+    (key-binding key nil nil pos)))
+
+(defun tf-popup-menu-native (window)
+  "確認 WINDOW 的四種原生選單仍可用。"
+  (dolist (key tf-popup-menu-keys)
+    (should (keymapp (tf-popup-menu-binding window key)))))
+
+(ert-deftest tf-popup-keep-menus ()
+  "在讀鍵時攔截主視窗原生選單。"
+  (tf-popup-keep
+    (should (equal (make-list 4 #'ignore)
+                   (mapcar (lambda (key)
+                             (let ((binding (tf-popup-menu-binding origin key)))
+                               (if (keymapp binding) 'menu binding)))
+                           tf-popup-menu-keys)))))
+
+(ert-deftest tf-popup-keep-menus-scope ()
+  "保留子視窗及其他頂層視窗的選單，關閉後主視窗也恢復。"
+  (tf-popup-keep
+    (let ((other (make-frame '((visibility . nil)))))
+      (unwind-protect
+          (progn
+            (tf-popup-menu-native (selected-window))
+            (tf-popup-menu-native (frame-selected-window other)))
+        (delete-frame other t)))
+    (traceforge-popup-close frame)
+    (tf-popup-menu-native origin)))
+
+(ert-deftest tf-popup-keep-menus-failure ()
+  "顯示失敗後可用主視窗原生選單。"
+  (tf-popup
+    (let ((frame (tf-popup-create #'ignore #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (cl-letf (((symbol-function 'make-frame-visible) (lambda (&rest _) (tf-popup-fail))))
+        (should (equal tf-popup-failure
+                       (error-message-string (should-error (traceforge-popup-show frame nil t))))))
+      (tf-popup-menu-native origin))))
+
+(ert-deftest tf-popup-keep-menus-external ()
+  "外部關閉後監看清理也會還原原生選單。"
+  (tf-popup-keep
+    (delete-frame frame t)
+    (tf-popup-wait (lambda () (= calls 1)))
+    (tf-popup-menu-native origin)))
+
 (defun tf-popup-run ()
   "在原生視窗中執行共用彈窗測試。"
   (prefer-coding-system 'utf-8)

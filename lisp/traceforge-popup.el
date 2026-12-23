@@ -10,6 +10,7 @@
 (defvar traceforge-popup--parent-size nil "上次配置時的主視窗尺寸。")
 (defvar traceforge-popup--watch nil "偵測主視窗最小化與外部關閉的計時器。")
 
+(defvar traceforge-popup--keep nil "保留編輯中的彈窗，忽略主視窗的滑鼠操作。")
 (defvar traceforge-popup--response nil "強制回應時由內容端指定的鍵位表。")
 (defvar traceforge-popup--release nil "解除本次暫時鍵位攔截的函式。")
 
@@ -29,8 +30,8 @@
   "以 TITLE 建立隱藏子視窗，關閉時執行 CLEANUP，主視窗變更尺寸時執行 RESIZE。"
   (unless (and (stringp title) (not (string-blank-p title)) (functionp cleanup) (functionp resize))
     (user-error "請提供彈窗標題、清理及重排函式"))
-  (when (and traceforge-popup--response (frame-live-p traceforge-popup--frame))
-    (user-error "請先回應目前的彈窗"))
+  (when (and (or traceforge-popup--response traceforge-popup--keep) (frame-live-p traceforge-popup--frame))
+    (user-error "請先關閉目前的彈窗"))
   (when traceforge-popup--frame (traceforge-popup-close traceforge-popup--frame))
   (let* ((origin (selected-window))
          (parent (window-frame origin))
@@ -80,7 +81,7 @@
   "當 FRAME 或來源窗格消失時關閉。僅一般模式在主視窗最小化時關閉。"
   (when (and (eq frame traceforge-popup--frame)
              (or (not (frame-live-p frame)) (not (window-live-p traceforge-popup--origin))
-                 (and (not traceforge-popup--response)
+                 (and (not (or traceforge-popup--response traceforge-popup--keep))
                       (not (eq (frame-visible-p traceforge-popup--parent) t)))))
     (traceforge-popup-close frame)))
 
@@ -92,8 +93,8 @@
                          traceforge-popup--parent-size)))
     (funcall traceforge-popup--resize)))
 
-(defun traceforge-popup--outside ()
-  "點擊主視窗先關閉彈窗，仍由原命令處理點擊。"
+(defun traceforge-popup--dismiss ()
+  "點擊主視窗先關閉一般彈窗，仍由原命令處理點擊。"
   (when (mouse-event-p last-input-event)
     ;; 頂欄按下時就能開窗，放開同一按鍵時不可立即關閉。
     (let* ((target (posn-window (event-start last-input-event)))
@@ -103,6 +104,44 @@
                  (eq frame (window-frame traceforge-popup--origin)))
         (traceforge-popup-close traceforge-popup--frame)
         (redisplay t)))))
+
+(defun traceforge-popup--switch (event)
+  "處理切換至主視窗的 EVENT，保留欄位選取。"
+  ;; 原命令的互動宣告 ^ 會在執行前取消滑鼠反白。
+  (interactive "e")
+  (handle-switch-frame event))
+
+(defun traceforge-popup--parent-event-p (event)
+  "檢查 EVENT 是否為起點在主視窗的滑鼠操作。"
+  ;; Emacs 31.1 也會將 drag-n-drop 拆成 drag 修飾鍵與 n-drop。
+  (and (consp event) (consp (cadr event))
+       (memq (event-basic-type event)
+             '(mouse-1 mouse-2 mouse-3 mouse-4 mouse-5
+               wheel-up wheel-down wheel-left wheel-right drag-n-drop n-drop))
+       (let ((target (posn-window (event-start event))))
+         (eq traceforge-popup--parent (if (windowp target) (window-frame target) target)))))
+
+(defun traceforge-popup--menu-filter (command)
+  "只在主視窗收到滑鼠事件時用 COMMAND 取代讀鍵階段的選單。"
+  (when (traceforge-popup--parent-event-p last-input-event) command))
+
+(defconst traceforge-popup--menus
+  (let ((map (make-sparse-keymap)))
+    (dolist (key '([C-down-mouse-2] [C-down-mouse-3] [mode-line down-mouse-1] [mode-line down-mouse-3]))
+      (define-key map key '(menu-item "" ignore :filter traceforge-popup--menu-filter)))
+    (list (cons 'traceforge-popup--keep map)))
+  "保留編輯時，先於命令執行階段攔截會直接開啟選單的按鍵。")
+
+(defun traceforge-popup--outside ()
+  "依顯示模式保留欄位輸入或關閉彈窗。"
+  (let ((event last-input-event))
+    (cond
+     ((not traceforge-popup--keep) (traceforge-popup--dismiss))
+     ((and (eq this-command #'handle-switch-frame) (eq (car-safe event) 'switch-frame)
+           (eq (cadr event) traceforge-popup--parent) (eq (selected-frame) traceforge-popup--frame)
+           (region-active-p))
+      (setq this-command #'traceforge-popup--switch))
+     ((traceforge-popup--parent-event-p event) (setq this-command #'ignore)))))
 
 (defun traceforge-popup--refocus ()
   "從主視窗切回仍然開啟的彈窗，保留使用者對其他視窗及小緩衝區的操作。"
@@ -157,19 +196,24 @@
           traceforge-popup--release (set-transient-map guard #'always))
     (discard-input)))
 
-(defun traceforge-popup-show (frame &optional response-map)
-  "顯示已配置尺寸的 FRAME 並移入焦點，提供 RESPONSE-MAP 時須明確回應。"
+(defun traceforge-popup-show (frame &optional response-map keep)
+  "顯示已配置尺寸的 FRAME 並移入焦點，可指定 RESPONSE-MAP 強制回應或 KEEP 保留編輯。"
   (traceforge-popup-origin frame)
+  (unless (and (booleanp keep) (not (and response-map keep)))
+    (user-error "保留編輯須使用布林值且不可與回應表並用"))
   (when (and response-map (not (and (keymapp response-map)
                                     (commandp (lookup-key response-map [escape])))))
     (user-error "回應鍵位表須指定 Escape 命令"))
-  (when (and traceforge-popup--watch (not (eq response-map traceforge-popup--response)))
+  (when (and traceforge-popup--watch
+             (or (not (eq keep traceforge-popup--keep)) (not (eq response-map traceforge-popup--response))))
     (user-error "已顯示的彈窗不可更換回應模式"))
   (unless traceforge-popup--parent-size (user-error "請先設定彈窗大小"))
   (unless traceforge-popup--watch
     (let (ready)
       (unwind-protect
           (progn
+            (setq traceforge-popup--keep keep)
+            (when keep (add-to-list 'emulation-mode-map-alists 'traceforge-popup--menus))
             (if response-map (traceforge-popup--require-response response-map)
               (add-hook 'pre-command-hook #'traceforge-popup--outside))
             (add-hook 'window-size-change-functions #'traceforge-popup--resized)
@@ -185,7 +229,9 @@
 (defun traceforge-popup--detach ()
   "解除監看，先使彈窗識別失效，防止關閉期間重入。"
   (when traceforge-popup--release (funcall traceforge-popup--release))
-  (setq traceforge-popup--release nil traceforge-popup--response nil)
+  (when traceforge-popup--keep
+    (setq emulation-mode-map-alists (remq 'traceforge-popup--menus emulation-mode-map-alists)))
+  (setq traceforge-popup--release nil traceforge-popup--response nil traceforge-popup--keep nil)
   (remove-hook 'pre-command-hook #'traceforge-popup--outside)
   (remove-hook 'post-command-hook #'traceforge-popup--refocus)
   (remove-hook 'window-size-change-functions #'traceforge-popup--resized)

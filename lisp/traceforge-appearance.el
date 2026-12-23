@@ -77,7 +77,7 @@
         (fringe :background ,(e :paper) :foreground ,(e :line))
         (line-number :background ,(e :paper) :foreground ,(e :line))
         (line-number-current-line :background ,(e :current) :foreground ,(e :ink))
-        (hl-line :background ,(e :current))
+        (hl-line :background ,(e :current) :inherit nil)
         (region :background ,(e :selection) :foreground ,(e :selected-text))
         (font-lock-keyword-face :foreground ,(e :keyword))
         (font-lock-string-face :foreground ,(e :string))

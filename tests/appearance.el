@@ -146,6 +146,75 @@
       (delete-frame existing)
       (when added (delete-frame added)))))
 
+(defconst tf-test-current-line
+  '(("Darcula-Aery" . "#2f2f2f") ("Islands Dark" . "#1f2024") ("Light" . "#f5f8fe"))
+  "各編輯器配色的目前行底色。")
+
+(defun tf-test-line-face (scheme &optional frame)
+  "核對 FRAME 的目前行使用 SCHEME 底色並保留文字原色。"
+  (should (equal (downcase (face-background 'hl-line frame t))
+                 (cdr (assoc scheme tf-test-current-line))))
+  (should (eq t (face-attribute 'hl-line :extend frame t)))
+  (should-not (face-foreground 'hl-line frame t)))
+
+(ert-deftest tf-appearance-line-colors ()
+  "六組配色中，工具選取跟隨介面，編輯器目前行只改背景。"
+  (pcase-dolist (`(,theme ,background ,ink)
+                 '(("Islands Dark" "#2a4371" "#d1d3d9")
+                   ("Islands Light" "#d0dffe" "#000000")))
+    (dolist (scheme (mapcar #'car tf-test-current-line))
+      (traceforge-appearance-apply (list :theme theme :scheme scheme))
+      (should (equal background (downcase (face-background 'highlight nil t))))
+      (should (equal ink (downcase (face-foreground 'highlight nil t))))
+      (tf-test-line-face scheme))))
+
+(ert-deftest tf-appearance-line-preview ()
+  "先預覽介面再預覽編輯器，取消時目前行的配色回到起點。"
+  (traceforge-appearance-apply tf-test-dark)
+  (unwind-protect
+      (progn
+        (traceforge-appearance-preview '(:theme "Islands Light"))
+        (tf-test-line-face "Darcula-Aery")
+        (traceforge-appearance-preview '(:scheme "Light"))
+        (tf-test-line-face "Light"))
+    (traceforge-appearance-cancel))
+  (tf-test-line-face "Darcula-Aery"))
+
+(ert-deftest tf-appearance-line-frames ()
+  "在套用混合配色前後建立視窗，均保留目前行原有文字色。"
+  (traceforge-appearance-apply tf-test-dark)
+  (let ((existing (make-frame '((visibility . nil)))) added)
+    (unwind-protect
+        (progn
+          (traceforge-appearance-apply '(:theme "Islands Light"))
+          (setq added (make-frame '((visibility . nil))))
+          (dolist (frame (list existing added))
+            (tf-test-line-face "Darcula-Aery" frame)))
+      (delete-frame existing)
+      (when added (delete-frame added)))))
+
+(ert-deftest tf-appearance-line-retry ()
+  "在目前行繪製後失敗，還原先前繼承和背景，再試時套用新的目前行色。"
+  (traceforge-appearance-apply tf-test-dark)
+  (let ((frame (selected-frame)) (paint (symbol-function 'set-face-attribute))
+        (original (face-attribute 'hl-line :inherit)) failed)
+    (unwind-protect
+        (progn
+          (set-face-attribute 'hl-line frame :inherit 'highlight)
+          (cl-letf (((symbol-function 'set-face-attribute)
+                     (lambda (face target &rest attrs)
+                       (prog1 (apply paint face target attrs)
+                         (when (and (eq face 'hl-line) (not failed))
+                           (setq failed t)
+                           (error "目前行繪製中斷"))))))
+            (should-error (traceforge-appearance-apply tf-test-light)))
+          (should failed)
+          (should (eq 'highlight (face-attribute 'hl-line :inherit)))
+          (should (equal "#2f2f2f" (downcase (face-background 'hl-line))))
+          (traceforge-appearance-apply tf-test-light)
+          (tf-test-line-face "Light"))
+      (set-face-attribute 'hl-line frame :inherit original))))
+
 (defun tf-test-appearance-run ()
   "在 GUI 執行 ERT，將結果寫到指定的測試紀錄並回傳程序結束碼。"
   (let ((stats (ert-run-tests-batch "^tf-appearance-"))

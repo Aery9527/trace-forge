@@ -215,6 +215,55 @@
           (tf-test-line-face "Light"))
       (set-face-attribute 'hl-line frame :inherit original))))
 
+(defconst tf-test-warning-dark '("#44321d" "#d1d3d9" "#71a1fe")
+  "Islands Dark 警告底色、文字與連結。")
+(defconst tf-test-warning-light '("#fff6e9" "#000000" "#2f5eb9")
+  "Islands Light 警告底色、文字與連結。")
+
+(defun tf-test-warning-colors (expected &optional frame)
+  "確認 FRAME 的警告文字與連結共用 EXPECTED 的底色，並分別使用指定前景色。"
+  (cl-loop for face in '(traceforge-appearance-warning-banner traceforge-appearance-warning-link)
+           for ink in (cdr expected) do
+           (should (facep face))
+           (should (equal (car expected) (downcase (or (face-background face frame) ""))))
+           (should (equal ink (downcase (or (face-foreground face frame) ""))))))
+
+(ert-deftest tf-appearance-warning-colors ()
+  "警告色只跟隨介面主題，與編輯器配色無關。"
+  (dolist (scheme (mapcar #'car tf-test-current-line))
+    (traceforge-appearance-apply (list :theme "Islands Dark" :scheme scheme))
+    (tf-test-warning-colors tf-test-warning-dark)
+    (traceforge-appearance-apply '(:theme "Islands Light"))
+    (tf-test-warning-colors tf-test-warning-light)))
+
+(ert-deftest tf-appearance-warning-frames ()
+  "預覽期間建立的子視窗也跟著預覽、復原失敗的更新並取消預覽。"
+  (traceforge-appearance-apply tf-test-dark)
+  (let ((parent (selected-frame))
+        (paint (symbol-function 'set-face-attribute))
+        child failed)
+    (unwind-protect
+        (progn
+          (traceforge-appearance-preview '(:theme "Islands Light"))
+          (setq child (make-frame `((visibility . nil) (parent-frame . ,parent))))
+          (dolist (frame (list parent child t))
+            (tf-test-warning-colors tf-test-warning-light frame))
+          (cl-letf (((symbol-function 'set-face-attribute)
+                     (lambda (face target &rest attrs)
+                       (prog1 (apply paint face target attrs)
+                         (when (and (eq face 'traceforge-appearance-warning-link) (not failed))
+                           (setq failed t)
+                           (error "警告連結繪製中斷"))))))
+            (should-error (traceforge-appearance-preview tf-test-dark)))
+          (should failed)
+          (dolist (frame (list parent child t))
+            (tf-test-warning-colors tf-test-warning-light frame))
+          (traceforge-appearance-cancel)
+          (dolist (frame (list parent child t))
+            (tf-test-warning-colors tf-test-warning-dark frame)))
+      (traceforge-appearance-cancel)
+      (when (frame-live-p child) (delete-frame child)))))
+
 (defun tf-test-appearance-run ()
   "在 GUI 執行 ERT，將結果寫到指定的測試紀錄並回傳程序結束碼。"
   (let ((stats (ert-run-tests-batch "^tf-appearance-"))

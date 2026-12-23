@@ -501,7 +501,24 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 .\scripts\start.ps1 -Project . -File README.md
 ```
 
-每次執行會開啟獨立視窗。目前以 Emacs 的 Dired 或檔案編輯器開啟，預設為 Islands Dark 介面配色和 Darcula-Aery 編輯器配色。IDE 工作台、Settings 視窗及 IDE 鍵位尚未完成。
+每次執行會開啟獨立視窗。目前以 Emacs 的 Dired 或檔案編輯器開啟，預設為 Islands Dark 介面配色和 Darcula-Aery 編輯器配色。已載入基本文字編輯快捷鍵。IDE 工作台、Settings 視窗及完整的 IDE 鍵位尚未完成。
+
+### 使用與調整快捷鍵
+
+編輯檔案時，`Ctrl+C/X/V` 複製、剪下、貼上，`Ctrl+A` 全選，`Ctrl+Z` 復原，`Ctrl+Shift+Z` 重做，`Ctrl+D` 複製行或選取，`Ctrl+Y` 刪除行。
+`Shift+Enter` 和 `Ctrl+Alt+Enter` 在目前行下方或上方插入新行，`Ctrl+Shift+J` 合併下一行，`Ctrl+/` 切換行註解。Java 採第一欄註解，其他語言依 Emacs 主模式處理。
+`Ctrl+S` 會儲存這個工作階段所有已修改的檔案，包含專案外開啟的檔案。
+
+預設使用 IDEA · Windows copy。以 `M-x traceforge-actions-select` 切換方案。也可以用 `M-:` 逐行執行以下範例。Emacs 的 `M` 對應 Alt，`C` 對應 Ctrl。修改只在本次工作階段有效。
+
+```elisp
+(traceforge-actions-copy "我的方案")
+(traceforge-actions-bind "EditorDuplicate" '("C-d" "C-k C-d"))
+(traceforge-actions-find "C-k C-d")
+(traceforge-actions-reset "EditorDuplicate")
+```
+
+已註冊的動作才會套用方案。補全、Git 等功能的個人覆寫會在相應命令註冊後生效。編輯區內原生 `C-x`、`C-c` 前綴會被取代。用 `M-x traceforge-actions-mode` 暫時關閉或重新開啟整個鍵位層。
 
 ### 預覽外觀
 
@@ -531,6 +548,12 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
+驗證鍵位和文字編輯。這兩組測試在批次模式執行。
+
+```powershell
+& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -f ert-run-tests-batch-and-exit
+```
+
 若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
@@ -547,6 +570,7 @@ Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
 
 - [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
+- [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
 - 本機設定、套件、備份與快取在 `%LOCALAPPDATA%\TraceForge\` 下。
@@ -642,8 +666,8 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 21 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 10 個 GUI 外觀測試。動作、鍵位、滑鼠、設定保存與完整視覺比對尚未完成 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 23 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 10 個 GUI 外觀、14 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位、設定保存與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 待實作 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |

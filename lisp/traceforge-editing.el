@@ -1,0 +1,225 @@
+;;; traceforge-editing.el --- 文字編輯 -*- lexical-binding: t; -*-
+(require 'traceforge-actions)
+
+(defun traceforge-editing--select (start end)
+  "選取 START 至 END，延續到下一個命令。"
+  (goto-char start)
+  (push-mark (point) t t)
+  (goto-char end)
+  (setq deactivate-mark nil))
+
+(defun traceforge-editing-copy ()
+  "複製選取，無選取時選取整行並保留整行貼上語意。"
+  (interactive)
+  (if (use-region-p)
+      (kill-new (buffer-substring-no-properties (region-beginning) (region-end)))
+    (let* ((begin (line-beginning-position))
+           (end (line-beginning-position 2))
+           (text (buffer-substring-no-properties begin end)))
+      (unless (string-suffix-p "\n" text) (setq text (concat text "\n")))
+      (kill-new (propertize text 'traceforge-whole-line t))
+      (traceforge-editing--select begin end))))
+
+(defun traceforge-editing-cut ()
+  "剪下選取或目前行，游標移到範圍開頭。"
+  (interactive "*")
+  (traceforge-editing-copy)
+  (delete-region (region-beginning) (region-end))
+  (deactivate-mark))
+
+(defun traceforge-editing-paste ()
+  "以最新剪貼文字取代選取，整行內容插在目前行之前。"
+  (interactive "*")
+  (let* ((text (current-kill 0))
+         (whole (get-text-property 0 'traceforge-whole-line text)))
+    (atomic-change-group
+      (cond
+       ((use-region-p) (delete-region (region-beginning) (region-end)))
+       (whole (beginning-of-line)))
+      (insert (substring-no-properties text)))
+    (deactivate-mark)))
+
+(defun traceforge-editing-select-all ()
+  "選取整份文件，游標放在最後。"
+  (interactive)
+  (traceforge-editing--select (point-min) (point-max)))
+
+(defun traceforge-editing-undo ()
+  "復原最近一次編輯，忽略目前選取範圍。"
+  (interactive "*")
+  (deactivate-mark)
+  (undo-only 1))
+
+(defun traceforge-editing-duplicate ()
+  "複製並選取副本，沒有選取就複製目前行並移到相同位置。"
+  (interactive "*")
+  (if (use-region-p)
+      (let ((end (region-end))
+            (text (buffer-substring-no-properties (region-beginning) (region-end))))
+        (goto-char end)
+        (insert text)
+        (traceforge-editing--select end (point)))
+    (let* ((start (line-beginning-position))
+           (offset (- (point) start))
+           (text (buffer-substring-no-properties start (line-end-position))))
+      (end-of-line)
+      (insert "\n" text)
+      (goto-char (+ (line-beginning-position) offset)))))
+
+(defun traceforge-editing--lines ()
+  "取得所選各行的起點和末行的行尾，不計入只碰到行首的下一行。"
+  (let ((first (if (use-region-p) (region-beginning) (point)))
+        (last (if (use-region-p) (1- (region-end)) (point))))
+    (cons (save-excursion (goto-char first) (line-beginning-position))
+          (save-excursion (goto-char last) (line-end-position)))))
+
+(defun traceforge-editing-delete-line ()
+  "刪除選取範圍觸及的行，不影響剪貼簿。"
+  (interactive "*")
+  (let* ((bounds (traceforge-editing--lines))
+         (start (car bounds)) (end (cdr bounds)))
+    (if (< end (point-max))
+        (delete-region start (1+ end))
+      (delete-region (max (point-min) (1- start)) end))
+    (deactivate-mark)))
+
+(defun traceforge-editing-newline ()
+  "在本行後建立新行並依主模式縮排。"
+  (interactive "*")
+  (end-of-line)
+  (newline-and-indent))
+
+(defun traceforge-editing-before ()
+  "在本行之前加入空行。"
+  (interactive "*")
+  (beginning-of-line)
+  (open-line 1)
+  (indent-according-to-mode))
+
+(defun traceforge-editing-join ()
+  "合併目前行與下一行。"
+  (interactive "*")
+  (unless (save-excursion (end-of-line) (eobp)) (delete-indentation t)))
+
+(defun traceforge-editing--java-comment (begin end)
+  "在 BEGIN 至 END 的各行第一欄增加或移除一層 Java 註解。"
+  (let ((prefix "//") starts)
+    (save-excursion
+      (goto-char begin)
+      (push begin starts)
+      (while (< (line-end-position) end)
+        (forward-line 1)
+        (push (point) starts))
+      (let* ((nonblank (seq-remove (lambda (start)
+                                     (goto-char start)
+                                     (back-to-indentation)
+                                     (eolp))
+                                   starts))
+             (remove (and nonblank
+                          (seq-every-p (lambda (start)
+                                         (goto-char start)
+                                         (back-to-indentation)
+                                         (looking-at-p prefix))
+                                       nonblank))))
+        ;; 由下往上修改，避免先前的編輯改變下一個位置。
+        (dolist (start (if remove nonblank starts))
+          (goto-char start)
+          (if remove
+              (progn (back-to-indentation) (delete-char (length prefix)))
+            (insert prefix)))))))
+
+(defun traceforge-editing-comment ()
+  "切換行註解。保留既有選取，沒有選取時移動至下一行。"
+  (interactive "*")
+  (unless (and comment-start (not (string-blank-p comment-start)))
+    (user-error "目前的語言模式未提供註解語法"))
+  (let* ((bounds (traceforge-editing--lines))
+         (begin (car bounds)) (end (cdr bounds)) (selected (use-region-p))
+         (caret (point-marker)))
+    (atomic-change-group
+      (if (derived-mode-p 'java-mode 'java-ts-mode)
+          (traceforge-editing--java-comment begin end)
+        (comment-or-uncomment-region begin end)))
+    (goto-char caret)
+    (set-marker caret nil)
+    (if selected (setq deactivate-mark nil)
+      (let ((column (current-column)))
+        (unless (save-excursion (end-of-line) (eobp))
+          (forward-line 1)
+          (move-to-column column))))))
+
+(defun traceforge-editing--save ()
+  "儲存目前的檔案。失敗時回傳檔名與原因，成功或無變更時回傳 nil。"
+  (when (and buffer-file-name (buffer-modified-p))
+    (condition-case failure
+        (progn
+          (save-buffer)
+          (when (buffer-modified-p) buffer-file-name))
+      (error (format "%s (%s)" buffer-file-name (error-message-string failure))))))
+
+(defun traceforge-editing-save-all ()
+  "儲存已修改的檔案，最後彙報所有錯誤。"
+  (interactive)
+  (let (failed)
+    (dolist (buffer (buffer-list))
+      (when-let* ((_ (buffer-live-p buffer))
+                  (failure (with-current-buffer buffer (traceforge-editing--save))))
+        (push failure failed)))
+    (when failed (user-error "以下檔案未能儲存：%s" (string-join (nreverse failed) "、")))))
+
+(defconst traceforge-editing--commands
+  '(("$Copy" traceforge-editing-copy "C-c" "C-<insert>")
+    ("$Cut" traceforge-editing-cut "C-x" "S-<delete>")
+    ("$Paste" traceforge-editing-paste "C-v" "S-<insert>")
+    ("$SelectAll" traceforge-editing-select-all "C-a")
+    ("$Undo" traceforge-editing-undo "C-z" "M-<backspace>")
+    ("$Redo" undo-redo "C-S-z" "M-S-<backspace>")
+    ("EditorDuplicate" traceforge-editing-duplicate "C-d")
+    ("EditorDeleteLine" traceforge-editing-delete-line "C-y")
+    ("EditorStartNewLine" traceforge-editing-newline "S-<return>")
+    ("EditorStartNewLineBefore" traceforge-editing-before "C-M-<return>")
+    ("EditorJoinLines" traceforge-editing-join "C-S-j")
+    ("CommentByLineComment" traceforge-editing-comment "C-/" "C-<kp-divide>"))
+  "編輯區命令與 Windows 預設快捷鍵。")
+
+(defvar traceforge-editing--installed nil "由此模組註冊的動作。")
+(defvar traceforge-editing--selection nil "啟用之前的選取替換設定。")
+
+(defun traceforge-editing--disable ()
+  "僅移除自己安裝的鍵位和選取替換設定。"
+  (when traceforge-editing--installed
+    (dolist (id traceforge-editing--installed)
+      (traceforge-actions-unregister id))
+    (setq traceforge-editing--installed nil)
+    (delete-selection-mode (if traceforge-editing--selection 1 -1))))
+
+(defun traceforge-editing--enable ()
+  "註冊編輯動作，途中失敗時恢復原狀。"
+  (unless traceforge-editing--installed
+    (setq traceforge-editing--selection delete-selection-mode)
+    (let (complete)
+      (unwind-protect
+          (progn
+            (traceforge-actions-register "SaveAll" #'traceforge-editing-save-all '(:keys ("C-s")))
+            (push "SaveAll" traceforge-editing--installed)
+            (dolist (entry traceforge-editing--commands)
+              (traceforge-actions-register (car entry) (cadr entry)
+                                           (list :context 'editor :keys (cddr entry)))
+              (push (car entry) traceforge-editing--installed))
+            (delete-selection-mode 1)
+            (setq complete t))
+        (unless complete (traceforge-editing--disable))))))
+
+(define-minor-mode traceforge-editing-mode
+  "開關這個工作階段的文字編輯動作。"
+  :global t :group 'editing
+  (if traceforge-editing-mode
+      (condition-case failure
+          (traceforge-editing--enable)
+        (error
+         (setq traceforge-editing-mode nil)
+         (signal (car failure) (cdr failure))))
+    (traceforge-editing--disable)))
+
+(provide 'traceforge-editing)
+;;; traceforge-editing.el ends here

@@ -1,0 +1,243 @@
+;;; code-mereology-leaf: lisp/sd-leaf-actions.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-actions)
+
+(defconst tf-action-base "IntelliJ (Windows)" "內建 Windows 鍵位。")
+(defconst tf-action-idea "IDEA · Windows copy" "IDEA 個人方案。")
+(defconst tf-action-go "GoLand · Windows copy" "GoLand 個人方案。")
+(defconst tf-action-copy "測試方案" "在工作階段建立的複製品。")
+(defconst tf-action-complete "CodeCompletion" "標準補全識別碼。")
+(defconst tf-action-alt '("M-,") "個人補全鍵。")
+(defconst tf-action-standard '("C-SPC") "Windows 標準補全鍵。")
+(defconst tf-action-mouse "C-<mouse-1>" "按住 Ctrl 並按滑鼠左鍵。")
+
+(defmacro tf-with-actions (&rest body)
+  "在新的鍵位方案集合與文字編輯區內執行 BODY。"
+  (declare (indent 0))
+  `(with-temp-buffer
+     (text-mode)
+     (let ((traceforge-actions--registry nil)
+           (traceforge-actions--copies nil)
+           (traceforge-actions--profile tf-action-idea))
+       (unwind-protect
+           (progn (traceforge-actions-mode 1) ,@body)
+         (traceforge-actions-mode -1)))))
+
+(defun tf-register-completion ()
+  "建立 Windows 版預設補全動作。"
+  (traceforge-actions-register tf-action-complete #'completion-at-point
+                               (list :context 'editor :keys tf-action-standard)))
+
+(ert-deftest tf-actions-windows ()
+  "切換方案要同時影響查詢和實際按鍵。"
+  (tf-with-actions
+    (tf-register-completion)
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))
+    (should (eq (key-binding (kbd "M-,")) #'completion-at-point))
+    (should (eq (key-binding (kbd "C-SPC")) #'ignore))
+    (traceforge-actions-select tf-action-base)
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-standard))
+    (should (eq (key-binding (kbd "C-SPC")) #'completion-at-point))))
+
+(ert-deftest tf-actions-product-differences ()
+  "分開處理兩套同名方案、額外按鍵及明確移除。"
+  (tf-with-actions
+    (let ((chat "ActivateGitHubCopilotChatToolWindow")
+          (sync "Synchronize") (bookmarks "ActivateBookmarksToolWindow"))
+      (traceforge-actions-register chat #'ignore nil)
+      (traceforge-actions-register sync #'ignore '(:keys ("C-M-y")))
+      (traceforge-actions-register bookmarks #'beginning-of-buffer '(:keys ("M-2")))
+      (traceforge-actions-select tf-action-base)
+      (should (eq (key-binding (kbd "M-2")) #'beginning-of-buffer))
+      (traceforge-actions-select tf-action-idea)
+      (should (equal (traceforge-actions-keys chat) '("M-c")))
+      (traceforge-actions-select tf-action-go)
+      (should-not (traceforge-actions-keys chat))
+      (should (equal (traceforge-actions-keys sync) '("C-M-y" "M-d")))
+      (should-not (traceforge-actions-keys bookmarks))
+      (should (eq (key-binding (kbd "M-2")) #'ignore)))))
+
+(ert-deftest tf-actions-mouse-and-chord ()
+  "滑鼠和連續鍵都能反查並指向同一命令。"
+  (tf-with-actions
+    (let* ((id "GotoDeclaration") (chord "C-k C-b")
+           (down (kbd "C-<down-mouse-1>")) (original (key-binding down)))
+      (traceforge-actions-register id #'xref-find-definitions
+                                   (list :keys (list tf-action-mouse chord)))
+      (dolist (key (list tf-action-mouse chord))
+        (should (equal (traceforge-actions-find key) (list id)))
+        (should (eq (key-binding (kbd key)) #'xref-find-definitions)))
+      (should-not (eq (key-binding down) #'mouse-buffer-menu))
+      (traceforge-actions-mode -1)
+      (should (eq (key-binding down) original)))))
+
+(ert-deftest tf-actions-edit-copy ()
+  "複製後改綁與重設互不污染，移除後不回到原生命令。"
+  (tf-with-actions
+    (tf-register-completion)
+    (should-error (traceforge-actions-bind tf-action-complete nil) :type 'user-error)
+    (traceforge-actions-copy tf-action-copy)
+    (should (member tf-action-copy (traceforge-actions-profiles)))
+    (traceforge-actions-bind tf-action-complete '("C-j"))
+    (should (eq (key-binding (kbd "C-j")) #'completion-at-point))
+    (traceforge-actions-copy "第二份")
+    (traceforge-actions-bind tf-action-complete nil)
+    (should (eq (key-binding (kbd "C-j")) #'ignore))
+    (traceforge-actions-reset tf-action-complete)
+    (should (equal (traceforge-actions-keys tf-action-complete) '("C-j")))
+    (traceforge-actions-select tf-action-copy)
+    (traceforge-actions-reset tf-action-complete)
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))))
+
+(ert-deftest tf-actions-context ()
+  "編輯區優先，移除其綁定後可回到全域。"
+  (tf-with-actions
+    (traceforge-actions-register "Global" #'beginning-of-buffer '(:keys ("M-,")))
+    (tf-register-completion)
+    (should (eq (key-binding (kbd "M-,")) #'completion-at-point))
+    (should (equal (traceforge-actions-find "M-,") (list tf-action-complete "Global")))
+    (special-mode)
+    (should (eq (key-binding (kbd "M-,")) #'beginning-of-buffer))
+    (should-error (traceforge-actions-execute tf-action-complete) :type 'user-error)
+    (text-mode)
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete nil)
+    (should (eq (key-binding (kbd "M-,")) #'beginning-of-buffer))))
+
+(ert-deftest tf-actions-extensions ()
+  "外掛停用後釋放按鍵，再次註冊仍沿用個人設定。"
+  (tf-with-actions
+    (let ((native (key-binding (kbd "C-j"))))
+      (tf-register-completion)
+      (traceforge-actions-copy tf-action-copy)
+      (traceforge-actions-bind tf-action-complete '("C-j"))
+      (traceforge-actions-unregister tf-action-complete)
+      (should (equal (key-binding (kbd "C-j")) native))
+      (should-error (traceforge-actions-execute tf-action-complete) :type 'user-error)
+      (tf-register-completion)
+      (should (equal (traceforge-actions-keys tf-action-complete) '("C-j"))))))
+
+(ert-deftest tf-actions-atomic-conflict ()
+  "拒絕同情境重複鍵或有歧義的前綴，舊方案仍可用。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register "First" #'undo '(:keys ("C-k C-u")))
+    (traceforge-actions-copy tf-action-copy)
+    (dolist (bad '(("C-k") ("C-k C-u C-s")))
+      (should-error (traceforge-actions-bind tf-action-complete bad) :type 'user-error))
+    (should-error (traceforge-actions-register "Other" #'ignore '(:context editor :keys ("M-,")))
+                  :type 'user-error)
+    (should-not (traceforge-actions-find "C-k"))
+    (should (eq (key-binding (kbd "C-k C-u")) #'undo))
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))))
+
+(ert-deftest tf-actions-hidden-conflict ()
+  "註冊時也檢查非使用中的內建方案。"
+  (tf-with-actions
+    (tf-register-completion)
+    (let ((failure (should-error
+                    (traceforge-actions-register "Other" #'undo '(:context editor :keys ("C-SPC")))
+                    :type 'user-error)))
+      (dolist (name (list tf-action-base tf-action-complete "Other"))
+        (should (string-search name (error-message-string failure)))))
+    (traceforge-actions-select tf-action-base)
+    (should (equal (traceforge-actions-find "C-SPC") (list tf-action-complete)))))
+
+(ert-deftest tf-actions-restore-conflict ()
+  "外掛重啟須檢查已保存但未使用的個人方案。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete '("C-j"))
+    (traceforge-actions-unregister tf-action-complete)
+    (traceforge-actions-select tf-action-idea)
+    (traceforge-actions-register "Other" #'undo '(:context editor :keys ("C-j")))
+    (should-error (tf-register-completion) :type 'user-error)
+    (should-error (traceforge-actions-keys tf-action-complete) :type 'user-error)
+    (traceforge-actions-select tf-action-copy)
+    (should (eq (key-binding (kbd "C-j")) #'undo))))
+
+(ert-deftest tf-actions-minibuffer ()
+  "全域和編輯區的鍵位均不可干擾小緩衝區。"
+  (let ((mini (window-buffer (minibuffer-window)))
+        (keys (mapcar #'kbd '("C-j" "C-i" "<tab>"))))
+    (with-current-buffer mini
+      (should (minibufferp))
+      (let ((original (mapcar #'key-binding keys)))
+        (tf-with-actions
+          (traceforge-actions-register "Global" #'undo '(:keys ("C-j")))
+          (traceforge-actions-register "Editor" #'undo '(:context editor :keys ("C-i")))
+          (with-current-buffer mini
+            (should (equal original (mapcar #'key-binding keys)))))))))
+
+(ert-deftest tf-actions-validate ()
+  "錯誤資料不可註冊或覆蓋現有方案。"
+  (tf-with-actions
+    (tf-register-completion)
+    (dolist (args '((" " ignore nil) ("Bad" car nil) ("Bad" ignore (:context missing))
+                    ("Bad" ignore (:keys ("not-a-key"))) ("Bad" ignore (:keys ("C-[")))
+                    ("Bad" ignore (:keys ("C-s" "C-s")))))
+      (should-error (apply #'traceforge-actions-register args) :type 'user-error))
+    (should-error (tf-register-completion) :type 'user-error)
+    (should-error (traceforge-actions-copy " ") :type 'user-error)
+    (should-error (traceforge-actions-copy tf-action-base) :type 'user-error)
+    (should-error (traceforge-actions-select "未註冊") :type 'user-error)
+    (should-error (traceforge-actions-keys "未註冊") :type 'user-error)))
+
+(ert-deftest tf-actions-physical-keys ()
+  "控制字元綁定保留實體 Tab 和 Enter 的原功能。"
+  (tf-with-actions
+    (traceforge-actions-register "Implement" #'ignore '(:context editor :keys ("C-i" "C-m")))
+    (should (eq (key-binding (kbd "C-i")) #'ignore))
+    (should (eq (key-binding (kbd "C-m")) #'ignore))
+    (dolist (key '("<tab>" "<return>"))
+      (should (commandp (key-binding (kbd key))))
+      (should-not (eq (key-binding (kbd key)) #'ignore)))))
+
+(ert-deftest tf-actions-physical-command ()
+  "實體 Tab 應交回 Python 原命令，實體 Enter 應取代選取。"
+  (tf-with-actions
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (traceforge-actions-register "Control" #'ignore '(:context editor :keys ("C-m" "C-i")))
+      (let ((transient-mark-mode t)
+            (was-enabled delete-selection-mode))
+        (unwind-protect
+            (progn
+              (delete-selection-mode 1)
+              (insert "abc")
+              (goto-char 1)
+              (push-mark 3 t t)
+              (execute-kbd-macro [return])
+              (should (equal (buffer-string) "\nc"))
+              (should (eq last-command #'newline))
+              (erase-buffer)
+              (python-mode)
+              (insert "if True:\n    if True:\n        x = 1\n")
+              (execute-kbd-macro [tab])
+              (should (eq last-command #'indent-for-tab-command))
+              (should (= (current-column) 8))
+              ;; 連續按鍵須在同一巨集，分次執行會清除 last-command。
+              (execute-kbd-macro [tab tab])
+              (should (eq last-command #'indent-for-tab-command))
+              (should (= (current-column) 4))
+              (use-local-map (make-sparse-keymap))
+              (local-set-key [tab] #'forward-char)
+              (local-set-key [return] #'backward-char)
+              (should (eq (key-binding [tab]) #'forward-char))
+              (should (eq (key-binding [return]) #'backward-char))
+              (should (eq (key-binding (kbd "C-m")) #'ignore)))
+          (delete-selection-mode (if was-enabled 1 -1)))))))
+
+(ert-deftest tf-actions-toggle ()
+  "重複啟停可還原原生快捷鍵，按名稱執行會呼叫命令。"
+  (tf-with-actions
+    (let ((native (key-binding (kbd "C-d"))))
+      (traceforge-actions-register "Mark" #'mark-whole-buffer '(:keys ("C-d")))
+      (traceforge-actions-mode 1)
+      (insert "文字")
+      (traceforge-actions-execute "Mark")
+      (should (equal (buffer-substring (region-beginning) (region-end)) "文字"))
+      (traceforge-actions-mode -1)
+      (traceforge-actions-mode -1)
+      (should (equal native (key-binding (kbd "C-d")))))))

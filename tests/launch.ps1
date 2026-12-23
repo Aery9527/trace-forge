@@ -27,6 +27,8 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
     [void][IO.Directory]::CreateDirectory("$temp/lisp")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-appearance.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -181,6 +183,24 @@ Test-LaunchCase '新視窗自動套用參照外觀' {
         $view.font.height -ne $view.font.reference -or $view.font.preset -ne 100 -or
         $view.appearance.size -ne 10 -or $view.font.family -ne $view.appearance.font) {
         throw '啟動時未套用參照外觀'
+    }
+}
+Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
+    $editor = Read-LaunchWindow $fromFile
+    $tree = Read-LaunchWindow @()
+    if (!$editor.duplicate -or !$editor.save -or $tree.duplicate -or !$tree.save) {
+        throw '編輯區與目錄的快捷鍵不符'
+    }
+}
+Test-LaunchCase '文字編輯模組失敗時顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-editing.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::WriteAllText($module, '(error "編輯測試失敗")')
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '編輯測試失敗') { throw $view.text }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
     }
 }
 Test-LaunchCase '外觀模組失敗時顯示原因' {

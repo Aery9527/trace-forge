@@ -43,9 +43,12 @@
       (setq traceforge-project-root
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
-      (load (expand-file-name "../lisp/traceforge-appearance.el"
-                              (file-name-directory load-file-name)) nil t t)
+      (let ((modules (expand-file-name "../lisp/" (file-name-directory load-file-name))))
+        (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"))
+          (load (expand-file-name module modules) nil t t)))
       (traceforge-appearance-apply (traceforge-appearance-defaults))
+      (traceforge-actions-mode 1)
+      (traceforge-editing-mode 1)
       (traceforge-open-workspace))
   (error
    (switch-to-buffer (get-buffer-create "*TraceForge*"))

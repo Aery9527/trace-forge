@@ -1,0 +1,270 @@
+;;; traceforge-actions.el --- 動作與快捷鍵 -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(require 'subr-x)
+
+(defconst traceforge-actions--windows-copy
+  '(("ActivateBookmarksToolWindow") ("RunAnything")
+    ("CodeCompletion" "M-,") ("SmartTypeCompletion" "M-<")
+    ("Git.Fetch" "M-f") ("OpenInlineChatAction" "C-S-g")
+    ("Synchronize" "C-M-y" "M-d"))
+  "IDEA 與 GoLand 共用的 Windows copy 覆寫，空清單代表解除綁定。")
+
+(defconst traceforge-actions--builtins
+  `(("IntelliJ (Windows)" nil nil)
+    ("IDEA · Windows copy" (("ActivateGitHubCopilotChatToolWindow" "M-c")
+                            ,@traceforge-actions--windows-copy) nil)
+    ("GoLand · Windows copy" ,traceforge-actions--windows-copy nil))
+  "唯讀方案，每筆依序包含名稱、初始覆寫及個人修改。")
+
+(defvar traceforge-actions--profile (car (cadr traceforge-actions--builtins))
+  "目前鍵位方案名稱。")
+(defvar traceforge-actions--copies nil "本工作階段內建立的方案。")
+(defvar traceforge-actions--registry nil "已註冊動作的識別碼、命令、情境及預設鍵。")
+(defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
+(defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
+(defvar-local traceforge-actions--global nil "目前緩衝區是否適用全域動作。")
+
+(defun traceforge-actions--name (name)
+  "檢查識別碼或方案 NAME。"
+  (unless (and (stringp name) (not (string-blank-p name)))
+    (user-error "名稱不可留白"))
+  (substring-no-properties name))
+
+(defun traceforge-actions--events (key)
+  "將 KEY 轉成可比較的事件向量，保留 Escape 與實體輸入鍵。"
+  (unless (and (stringp key) (not (string-blank-p key)) (key-valid-p key))
+    (user-error "無效按鍵 %S" key))
+  (let ((events (vconcat (kbd key))))
+    (when (seq-some (lambda (event) (memq event '(27 escape tab return))) events)
+      (user-error "保留的實體鍵 %s" key))
+    events))
+
+(defun traceforge-actions--validated (keys)
+  "檢查 KEYS，拒絕重複的事件序列。"
+  (unless (proper-list-p keys) (user-error "快捷鍵須為清單"))
+  (let ((events (mapcar #'traceforge-actions--events keys)))
+    (unless (= (length keys) (length (delete-dups events)))
+      (user-error "快捷鍵不可重複")))
+  (mapcar #'substring-no-properties keys))
+
+(defun traceforge-actions--action (id)
+  "取得 ID 對應的註冊項目。"
+  (or (assoc id traceforge-actions--registry)
+      (user-error "找不到動作 %s" id)))
+
+(defun traceforge-actions--scheme (name)
+  "查詢名為 NAME 的方案，找不到時提示錯誤。"
+  (or (assoc name traceforge-actions--builtins)
+      (assoc name traceforge-actions--copies)
+      (user-error "找不到鍵位方案 %s" name)))
+
+(defun traceforge-actions-profiles ()
+  "列出所有鍵位方案名稱。"
+  (mapcar (lambda (scheme) (copy-sequence (car scheme)))
+          (append traceforge-actions--builtins traceforge-actions--copies)))
+
+(defun traceforge-actions--bindings (action scheme)
+  "依 SCHEME 解析 ACTION，保留明確的空綁定。"
+  (let ((id (car action)))
+    (if-let* ((entry (or (assoc id (nth 2 scheme)) (assoc id (nth 1 scheme)))))
+        (cdr entry)
+      (nth 3 action))))
+
+(defun traceforge-actions-keys (id)
+  "取得動作 ID 在目前方案中的所有按鍵。"
+  (mapcar #'copy-sequence
+          (traceforge-actions--bindings (traceforge-actions--action id)
+                                        (traceforge-actions--scheme traceforge-actions--profile))))
+
+(defun traceforge-actions-execute (id)
+  "在目前情境以互動方式執行動作 ID。"
+  (pcase-let ((`(,_ ,command ,context ,_) (traceforge-actions--action id)))
+    (unless (and traceforge-actions--global
+                 (or (eq context 'global) traceforge-actions--editor))
+      (user-error "目前無法使用動作 %s" id))
+    (call-interactively command)))
+
+(defun traceforge-actions--install (registry copies profile)
+  "先檢查候選 REGISTRY、COPIES 和 PROFILE，再一次更新。"
+  (let ((maps (let ((traceforge-actions--registry registry)
+                    (traceforge-actions--copies copies))
+                (traceforge-actions--build profile))))
+    (setq traceforge-actions--registry registry
+          traceforge-actions--copies copies
+          traceforge-actions--profile profile
+          traceforge-actions--maps maps)))
+
+(defun traceforge-actions-register (id command properties)
+  "註冊動作 ID 與 COMMAND。PROPERTIES 接受 :keys 與 :context。"
+  (setq id (traceforge-actions--name id))
+  (when (assoc id traceforge-actions--registry) (user-error "動作已存在 %s" id))
+  (unless (commandp command) (user-error "動作 %s 需要互動命令" id))
+  (unless (and (proper-list-p properties) (plistp properties))
+    (user-error "無效的動作屬性"))
+  (let ((context (if (plist-member properties :context) (plist-get properties :context) 'global))
+        (keys (traceforge-actions--validated (plist-get properties :keys))))
+    (unless (memq context '(global editor)) (user-error "未知的動作情境 %s" context))
+    (traceforge-actions--install (cons (list id command context keys) traceforge-actions--registry)
+                                 traceforge-actions--copies traceforge-actions--profile)))
+
+(defun traceforge-actions-unregister (id)
+  "移除 ID 的命令，保留個人方案。"
+  (traceforge-actions--action id)
+  (traceforge-actions--install (assoc-delete-all id (copy-sequence traceforge-actions--registry))
+                               traceforge-actions--copies traceforge-actions--profile))
+
+(defun traceforge-actions-select (name)
+  "切換至方案 NAME。"
+  (interactive (list (completing-read "鍵位方案 " (traceforge-actions-profiles) nil t)))
+  (setq traceforge-actions--maps (traceforge-actions--build (car (traceforge-actions--scheme name)))
+        traceforge-actions--profile (copy-sequence name)))
+
+(defun traceforge-actions-copy (name)
+  "以新名稱 NAME 複製目前的覆寫，並切換至複製品。"
+  (interactive "s新鍵位方案 ")
+  (setq name (traceforge-actions--name name))
+  (when (member name (traceforge-actions-profiles)) (user-error "方案已存在 %s" name))
+  (let* ((source (traceforge-actions--scheme traceforge-actions--profile))
+         (base (append (nth 2 source) (nth 1 source))))
+    (push (list name base nil) traceforge-actions--copies)
+    (setq traceforge-actions--profile name)))
+
+(defun traceforge-actions--edit (id replacement)
+  "用 REPLACEMENT 取代目前方案內 ID 的個人修改。"
+  (traceforge-actions--action id)
+  (let* ((name traceforge-actions--profile)
+         (current (or (assoc name traceforge-actions--copies) (user-error "請先複製唯讀方案")))
+         (others (assoc-delete-all id (copy-sequence (nth 2 current))))
+         (edits (if replacement (cons replacement others) others))
+         (next (list name (nth 1 current) edits)))
+    (traceforge-actions--install traceforge-actions--registry
+                                 (cons next (remq current traceforge-actions--copies)) name)))
+
+(defun traceforge-actions-bind (id keys)
+  "替動作 ID 設定 KEYS，空清單表示解除所有按鍵。"
+  (traceforge-actions--edit id (cons (traceforge-actions--name id)
+                                    (traceforge-actions--validated keys))))
+
+(defun traceforge-actions-reset (id)
+  "還原動作 ID 在複製當時的鍵位。"
+  (traceforge-actions--edit id nil))
+
+(defun traceforge-actions--entries (scheme)
+  "產生 SCHEME 的事件與動作對照，編輯區優先。"
+  (let (editor global)
+    (dolist (action traceforge-actions--registry)
+      (dolist (key (traceforge-actions--bindings action scheme))
+        (let ((entry (cons (traceforge-actions--events key) action)))
+          (if (eq 'editor (nth 2 action)) (push entry editor) (push entry global)))))
+    (append editor global)))
+
+(defun traceforge-actions-find (key)
+  "依 KEY 反查目前方案的動作識別碼，編輯區優先。"
+  (let ((events (traceforge-actions--events key))
+        (scheme (traceforge-actions--scheme traceforge-actions--profile)))
+    (cl-loop for (input id) in (traceforge-actions--entries scheme)
+             when (equal input events) collect (copy-sequence id))))
+
+(defun traceforge-actions--check (name entries)
+  "檢查方案 NAME 的 ENTRIES 是否共用同一鍵或有前綴衝突。"
+  (let ((complete (make-hash-table :test #'equal))
+        (prefixes (make-hash-table :test #'equal)))
+    (pcase-dolist (`(,input ,id ,_ ,context ,_) entries)
+      (let ((conflict (or (gethash input prefixes)
+                          (alist-get context (gethash input complete)))))
+        (dotimes (i (1- (length input)))
+          (let ((prefix (seq-take input (1+ i))))
+            (setq conflict (or conflict (cdar (gethash prefix complete))))
+            (puthash prefix id prefixes)))
+        (when conflict
+          (user-error "方案 %s 中的 %s 與 %s 快捷鍵衝突：%s"
+                      name id conflict (key-description input)))
+        (push (cons context id) (gethash input complete))))))
+
+(defun traceforge-actions--bind-if-free (map input command)
+  "在 MAP 內僅為未使用的 INPUT 安裝 COMMAND。"
+  (let ((existing (lookup-key map input)))
+    (when (or (null existing)
+              (and (integerp existing) (not (lookup-key map (seq-take input existing)))))
+      (define-key map input command))))
+
+(defun traceforge-actions--mouse-down (map input)
+  "為 INPUT 的點擊事件攔截 MAP 內的按下事件，避免先彈出選單。"
+  (let* ((event (aref input (1- (length input))))
+         (base (event-basic-type event)))
+    (when (and (symbolp base) (string-match-p "^mouse-[0-9]+$" (symbol-name base)))
+      (let ((down (copy-sequence input)))
+        (aset down (1- (length down))
+              (event-convert-list (append '(down) (event-modifiers event) (list base))))
+        (traceforge-actions--bind-if-free map down #'ignore)))))
+
+(defun traceforge-actions--physical (physical fallback)
+  "保留實體鍵 PHYSICAL 的原生命令，未單獨設定時使用 FALLBACK。"
+  (let ((traceforge-actions--maps nil))
+    (or (key-binding physical) (key-binding fallback))))
+
+(defun traceforge-actions--protect (map)
+  "在查詢 MAP 時解析實體輸入鍵，讓命令迴圈得知實際命令。"
+  (dolist (pair '(([tab] . "TAB") ([return] . "RET")))
+    (let ((physical (car pair)) (fallback (kbd (cdr pair))))
+      (when (lookup-key map fallback)
+        (define-key map physical
+                    (list 'menu-item "" nil :filter
+                          (lambda (_) (traceforge-actions--physical physical fallback))))))))
+
+(defun traceforge-actions--removed (action scheme)
+  "取得 ACTION 在 SCHEME 中需要阻止回落至原生命令的舊按鍵。"
+  (let ((known (append (nth 3 action) (cdr (assoc (car action) (nth 1 scheme))))))
+    (seq-difference known (traceforge-actions--bindings action scheme) #'equal)))
+
+(defun traceforge-actions--map (scheme entries editor)
+  "以 SCHEME 和 ENTRIES 建立鍵位表，EDITOR 指定是否包含編輯動作。"
+  (let ((map (make-sparse-keymap)) inputs)
+    (pcase-dolist (`(,input ,_ ,command ,context ,_) entries)
+      (when (or editor (eq context 'global))
+        (traceforge-actions--bind-if-free map input command)
+        (push input inputs)))
+    (dolist (action traceforge-actions--registry)
+      (when (or editor (eq (nth 2 action) 'global))
+        (dolist (key (traceforge-actions--removed action scheme))
+          (let ((input (traceforge-actions--events key)))
+            (traceforge-actions--bind-if-free map input #'ignore)
+            (push input inputs)))))
+    (dolist (input inputs) (traceforge-actions--mouse-down map input))
+    (traceforge-actions--protect map)
+    map))
+
+(defun traceforge-actions--build (profile)
+  "檢查所有方案，再建立 PROFILE 對應的鍵位表。"
+  (let (maps)
+    (dolist (scheme (append traceforge-actions--builtins traceforge-actions--copies))
+      (let ((entries (traceforge-actions--entries scheme)))
+        (traceforge-actions--check (car scheme) entries)
+        (when (equal profile (car scheme))
+          (setq maps `((traceforge-actions--editor . ,(traceforge-actions--map scheme entries t))
+                       (traceforge-actions--global . ,(traceforge-actions--map scheme entries nil)))))))
+    maps))
+
+(defun traceforge-actions--context ()
+  "根據緩衝區用途更新適用的動作情境。"
+  (setq traceforge-actions--global (not (minibufferp))
+        traceforge-actions--editor
+        (and traceforge-actions--global
+             (not (derived-mode-p 'special-mode 'dired-mode))
+             (or buffer-file-name (derived-mode-p 'text-mode 'prog-mode)))))
+
+(define-minor-mode traceforge-actions-mode
+  "啟用或卸下 TraceForge 的快捷鍵層。"
+  :global t :group 'editing
+  (let ((hooks '(after-change-major-mode-hook find-file-hook minibuffer-setup-hook)))
+    (if traceforge-actions-mode
+        (progn
+          (setq traceforge-actions--maps (traceforge-actions--build traceforge-actions--profile))
+          (add-to-list 'emulation-mode-map-alists 'traceforge-actions--maps)
+          (dolist (hook hooks) (add-hook hook #'traceforge-actions--context))
+          (dolist (buf (buffer-list)) (with-current-buffer buf (traceforge-actions--context))))
+      (setq emulation-mode-map-alists (remq 'traceforge-actions--maps emulation-mode-map-alists))
+      (dolist (hook hooks) (remove-hook hook #'traceforge-actions--context)))))
+
+(provide 'traceforge-actions)
+;;; traceforge-actions.el ends here

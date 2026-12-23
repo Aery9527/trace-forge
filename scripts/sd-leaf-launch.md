@@ -2,6 +2,8 @@
 
 - `parts`:
 - `depends`:
+    - [動作與快捷鍵](../lisp/sd-leaf-actions.md): 啟用工作階段的鍵位方案。
+    - [文字編輯](../lisp/sd-leaf-editing.md): 安裝編輯動作。
     - [外觀](../lisp/sd-leaf-appearance.md): 為新工作階段套用初始介面主題和編輯器配色。
 - `tags`:
 
@@ -21,8 +23,10 @@ flowchart LR
     Launcher -->|啟動前失敗| Error[診斷與非零結束碼]
     Launcher -->|建立行程| Session[獨立 GUI]
     Session -->|要求預設值| Appearance[外觀]
-    Appearance -->|初始化成功| Project[專案目錄或檔案]
+    Appearance --> Keys[啟用快捷鍵與文字編輯]
+    Keys -->|初始化成功| Project[專案目錄或檔案]
     Appearance -->|套用失敗| Alert
+    Keys -->|啟用失敗| Alert
     Session -->|初始化失敗| Alert[顯示錯誤]
 ```
 

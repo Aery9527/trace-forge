@@ -448,6 +448,21 @@
   (should (equal (traceforge-actions-name "GotoSymbol") "Go to Symbol…"))
   (should (equal (traceforge-actions-key-name "C-M-S-n") "Ctrl+Alt+Shift+N")))
 
+(ert-deftest tf-actions-label-find-in-path ()
+  "跨檔尋找動作沿用 Windows 版名稱和快捷鍵標籤。"
+  (should (equal (traceforge-actions-name "FindInPath") "Find in Files…"))
+  (should (equal (traceforge-actions-key-name "C-S-f") "Ctrl+Shift+F")))
+
+(ert-deftest tf-actions-label-replace-in-path ()
+  "跨檔取代動作沿用 Windows 版名稱和快捷鍵標籤。"
+  (should (equal (traceforge-actions-name "ReplaceInPath") "Replace in Files…"))
+  (should (equal (traceforge-actions-key-name "C-S-r") "Ctrl+Shift+R")))
+
+(ert-deftest tf-actions-label-find-tool ()
+  "搜尋結果工具視窗的名稱不含省略號。"
+  (should (equal (traceforge-actions-name "ActivateFindToolWindow") "Find"))
+  (should (equal (traceforge-actions-key-name "M-3") "Alt+3")))
+
 (ert-deftest tf-actions-label-names ()
   "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
   (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")

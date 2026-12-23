@@ -46,10 +46,10 @@
 
 (defconst traceforge-launch--modules
   '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
-    "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-trust.el"
-    "traceforge-settings.el"
+    "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-popup.el"
+    "traceforge-trust.el" "traceforge-settings.el"
     "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
-    "traceforge-popup.el" "traceforge-search.el" "traceforge-text-preview.el"
+    "traceforge-search.el" "traceforge-text-preview.el"
     "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 

@@ -858,8 +858,8 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 }
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
-$coreNames = @('appearance','actions','editing','plugins','workbench','trust','settings','find','symbols',
-               'text-search','popup','search','text-preview','find-window','trust-ui','find-in-path')
+$coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','settings','find','symbols',
+               'text-search','search','text-preview','find-window','trust-ui','find-in-path')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
 $lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'

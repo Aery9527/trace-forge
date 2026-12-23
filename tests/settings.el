@@ -772,7 +772,7 @@
                         "/測試套件.el？\n版本 1.0，將以目前使用者權限執行程式。"))
         actual)
     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (message) (setq actual message) t)))
-      (should (traceforge-settings--confirm-plugin prompt)))
+      (should (traceforge-settings--confirm prompt)))
     (should (equal (string-replace "\n" "" actual) (string-replace "\n" "" prompt)))
     (dolist (line (split-string actual "\n")) (should (<= (string-width line) 30)))))
 
@@ -1089,6 +1089,593 @@
         (traceforge-trust-ui-mode -1)
         (traceforge-workbench-stop)
         (when-let* ((buffer (get-file-buffer sample))) (kill-buffer buffer))))))
+
+(require 'traceforge-editing)
+
+(defconst tf-settings-loc-dialog "New Trusted Location" "新增窗標題。")
+(defconst tf-settings-loc-add "+" "新增位置按鈕。")
+(defconst tf-settings-loc-example "C:\\試用 目錄" "輸入法及單行測試文字。")
+
+(defun tf-settings-loc-new (&optional shortcut)
+  "用加號開啟新增窗。SHORTCUT 非空時改用清單的 Alt+Insert。"
+  (if shortcut
+      (progn (select-window traceforge-settings--locations) (execute-kbd-macro (kbd "M-<insert>")))
+    (tf-settings-press traceforge-settings--pane tf-settings-loc-add))
+  (let ((child (selected-frame)))
+    (should (eq traceforge-settings--frame (frame-parent child)))
+    (should (eq child traceforge-settings--dialog))
+    (should (eq 'ok traceforge-settings--target))
+    child))
+
+(defun tf-settings-loc-input (value)
+  "從預設按鈕按兩次 Tab 並輸入 VALUE。"
+  (execute-kbd-macro [tab tab])
+  (should (eq 'path traceforge-settings--target))
+  (should (eq traceforge-settings--path (selected-window)))
+  (execute-kbd-macro value)
+  (should (equal (buffer-string) value)))
+
+(defun tf-settings-loc-submit (dir)
+  "以鍵盤開啟新增窗並提交 DIR。"
+  (let ((child (tf-settings-loc-new t)))
+    (tf-settings-loc-input dir)
+    (execute-kbd-macro [return])
+    (should-not (frame-live-p child))
+    (should (eq traceforge-settings--locations (selected-window)))))
+
+(defun tf-settings-loc-dir (base name)
+  "在 BASE 建立 NAME 並回傳目錄鍵。"
+  (let ((dir (expand-file-name name base)))
+    (make-directory dir t)
+    (traceforge-trust-directory dir)))
+
+(ert-deftest tf-settings-loc-new-focus ()
+  "加號開啟的新增窗以 OK 為預設，按鈕一般字元不改搜尋或路徑，焦點可循環。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (let ((child (tf-settings-loc-new)) (query traceforge-settings--query))
+      (redisplay t)
+      (should (string-search tf-settings-loc-dialog (tf-settings-view traceforge-settings--title)))
+      (should (< (abs (- (frame-outer-width child) (traceforge-settings--px 361))) 12))
+      (should (< (abs (- (frame-outer-height child) (traceforge-settings--px 117))) 12))
+      (execute-kbd-macro "abc")
+      (should (equal traceforge-settings--query query))
+      (should (string-empty-p (tf-settings-view traceforge-settings--path)))
+      (dolist (target '(cancel path browse ok))
+        (execute-kbd-macro [tab])
+        (should (eq target traceforge-settings--target)))
+      (dolist (target '(browse path cancel ok))
+        (execute-kbd-macro [backtab])
+        (should (eq target traceforge-settings--target)))
+      (execute-kbd-macro [tab return])
+      (should-not (frame-live-p child))
+      (should (eq traceforge-settings--locations (selected-window))))))
+
+(ert-deftest tf-settings-loc-new-close ()
+  "取消、×、Esc、Alt+F4、Ctrl+G 只放棄輸入，不關設定或清除草稿。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (let ((dir (tf-settings-loc-dir root "先前")))
+      (tf-settings-loc-submit dir)
+      (dolist (how (list 'cancel 'cross [escape] (kbd "M-<f4>") (kbd "C-g")))
+        (let ((child (tf-settings-loc-new t)))
+          (tf-settings-loc-input tf-settings-loc-example)
+          (pcase how
+            ('cancel (tf-settings-press traceforge-settings--buttons "Cancel"))
+            ('cross (tf-settings-press traceforge-settings--title "×"))
+            (_ (execute-kbd-macro how)))
+          (should-not (frame-live-p child))
+          (should (eq traceforge-settings--locations (selected-window)))
+          (should (equal (traceforge-settings--trusted) (list dir)))))
+      (traceforge-settings-cancel)
+      (should-not (traceforge-trust-locations)))))
+
+(ert-deftest tf-settings-loc-new-parent ()
+  "直接關閉設定視窗時清除新增窗、專用緩衝區和按鍵攔截。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (let* ((child (tf-settings-loc-new t)) (buffers (mapcar #'window-buffer (window-list child 'no-minibuffer))))
+      (tf-settings-loc-input tf-settings-loc-example)
+      (delete-frame traceforge-settings--frame t)
+      (should-not (frame-live-p child))
+      (should-not traceforge-settings--dialog)
+      (should-not (seq-some #'buffer-live-p buffers))
+      (should (eq origin (selected-window)))
+      (should-not (frame-focus home))
+      (should-not (traceforge-trust-locations)))))
+
+(ert-deftest tf-settings-loc-new-order ()
+  "連續新增兩個位置，不預選，新列在前，按 Apply 才保存，重開順序不變。"
+  (tf-settings
+    (let ((a (tf-settings-loc-dir root "新增 a")) (b (tf-settings-loc-dir root "新增 b")))
+      (tf-settings-loc-open)
+      (tf-settings-loc-new)
+      (tf-settings-loc-input a)
+      (tf-settings-press traceforge-settings--buttons "OK")
+      (should-not traceforge-settings--selected)
+      (tf-settings-loc-submit b)
+      (should-not traceforge-settings--selected)
+      (should (equal (traceforge-settings--trusted) (list b a)))
+      (should (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+      (should-not (traceforge-trust-locations))
+      (tf-settings-press traceforge-settings--footer "Apply")
+      (should-not (file-exists-p file))
+      (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+      (traceforge-settings-cancel)
+      (tf-settings-loc-open)
+      (should (< (string-search "新增 b" (tf-settings-loc-rows)) (string-search "新增 a" (tf-settings-loc-rows))))
+      (should (equal (traceforge-trust-locations) (list (cons b 'trusted) (cons a 'trusted)))))))
+
+(ert-deftest tf-settings-loc-new-repeated ()
+  "忽略斜線、大小寫與尾斜線差異，重複時定位原列，重加撤銷移除。"
+  (tf-settings
+    (let* ((a (tf-settings-loc-dir root "First")) (b (tf-settings-loc-dir root "Second"))
+           (other (upcase (subst-char-in-string ?/ ?\\ (directory-file-name a)))))
+      (traceforge-trust-update (list (cons a 'trusted) (cons b 'trusted)))
+      (tf-settings-loc-open)
+      (tf-settings-loc-submit other)
+      (should (equal traceforge-settings--selected a))
+      (should-not traceforge-settings--changes)
+      (execute-kbd-macro (kbd "M-<delete>"))
+      (should (equal (traceforge-settings--trusted) (list b)))
+      (tf-settings-loc-submit other)
+      (should (equal (traceforge-settings--trusted) (list b a)))
+      (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+      (should-not traceforge-settings--changes))))
+
+(ert-deftest tf-settings-loc-new-undo ()
+  "移除新增位置後草稿恢復乾淨，新增後 Revert 也不寫入。"
+  (tf-settings
+    (let ((a (tf-settings-loc-dir root "新增")))
+      (tf-settings-loc-open)
+      (tf-settings-loc-submit a)
+      (execute-kbd-macro (kbd "<down> M-<delete>"))
+      (should-not (traceforge-settings--trusted))
+      (should-not traceforge-settings--changes)
+      (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+      (tf-settings-loc-submit a)
+      (tf-settings-press traceforge-settings--pane tf-settings-loc-revert)
+      (should-not (traceforge-settings--trusted))
+      (should-not (traceforge-trust-locations)))))
+
+(defun tf-settings-loc-invalid (path hint)
+  "送出 PATH 後新增窗保留文字並顯示 HINT，未變更草稿。"
+  (let ((child (tf-settings-loc-new)))
+    (tf-settings-loc-input path)
+    (execute-kbd-macro [return])
+    (redisplay t)
+    (should (eq child (selected-frame)))
+    (should (eq traceforge-settings--path (selected-window)))
+    (should (equal path (buffer-string)))
+    (should (string-search hint (tf-settings-view traceforge-settings--buttons)))
+    (should (string-search "Cancel" (tf-settings-view traceforge-settings--buttons)))
+    (with-selected-window traceforge-settings--buttons
+      (should (pos-visible-in-window-p (1- (point-max)))))
+    (should-not traceforge-settings--changes)
+    (execute-kbd-macro [escape])))
+
+(ert-deftest tf-settings-loc-new-invalid ()
+  "空白、相對、過大範圍、網路、雙向控制字元、不存在和檔案都有具體錯誤。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (with-temp-file file (insert "sample"))
+    (tf-settings-loc-invalid "" "輸入")
+    (tf-settings-loc-invalid "   " "輸入")
+    (tf-settings-loc-invalid "relative" "完整")
+    (tf-settings-loc-invalid "C:\\" "範圍")
+    (tf-settings-loc-invalid "//server/share" "網路")
+    (tf-settings-loc-invalid "C:/bad\u202eexe" "雙向")
+    (tf-settings-loc-invalid (expand-file-name "不存在" root) "目錄")
+    (tf-settings-loc-invalid file "目錄")
+    (should-not (traceforge-trust-locations))))
+
+(ert-deftest tf-settings-loc-new-io ()
+  "鍵入路徑不查目錄，禁止範圍和網路共用不交給磁碟檢查。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (let ((native (symbol-function 'file-directory-p)) inspected
+          (forbidden '("C:\\" "//server/share/")))
+      (dolist (path (cons root forbidden))
+        (tf-settings-loc-new)
+        (setq inspected nil)
+        (cl-letf (((symbol-function 'file-directory-p)
+                   (lambda (name)
+                     (if (or (string-prefix-p "//server" name)
+                             (string-prefix-p "\\\\server" name)
+                             (equal (subst-char-in-string ?\\ ?/ name) "C:/")
+                             (string-prefix-p root name t))
+                         (progn (push name inspected) nil)
+                       (funcall native name)))))
+          (tf-settings-loc-input path)
+          (when (member path forbidden) (execute-kbd-macro [return])))
+        (should-not inspected)
+        (execute-kbd-macro [escape])))))
+
+(ert-deftest tf-settings-loc-new-preview ()
+  "明確預覽要確認完整路徑。否決或關窗不改輸入，移除提升草稿後仍是預覽。"
+  (tf-settings
+    (let* ((dir (tf-settings-loc-dir root "原本預覽"))
+           (input (upcase dir)) question result)
+      (traceforge-trust-update (list (cons dir 'preview)))
+      (tf-settings-loc-open)
+      (tf-settings-loc-new)
+      (tf-settings-loc-input input)
+      (cl-letf (((symbol-function 'traceforge-settings--confirm)
+                 (lambda (text) (setq question text) (if (eq result 'quit) (signal 'quit nil) result))))
+        (dolist (how '(nil quit))
+          (setq result how)
+          (execute-kbd-macro [return])
+          (should (string-search (traceforge-settings--location-name dir) question))
+          (should (eq traceforge-settings--path (selected-window)))
+          (should (equal input (buffer-string)))
+          (should-not traceforge-settings--changes))
+        (setq result t)
+        (execute-kbd-macro [return])
+        (should (equal (traceforge-settings--trusted) (list dir)))
+        (should (eq 'preview (car (traceforge-trust-choice dir))))
+        (execute-kbd-macro (kbd "<down> M-<delete>"))
+        (should-not traceforge-settings--changes)
+        (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+        (should (equal (traceforge-settings--draft) (list (cons dir 'preview))))
+        (tf-settings-loc-submit input)
+        (traceforge-settings-ok)
+        (should (equal (traceforge-trust-locations) (list (cons dir 'trusted))))))))
+
+(ert-deftest tf-settings-loc-new-inherit ()
+  "在預覽目錄下明確新增信任位置，不改上層也不詢問。"
+  (tf-settings
+    (let* ((parent (tf-settings-loc-dir root "Preview")) (dir (tf-settings-loc-dir parent "Trusted")) asked)
+      (traceforge-trust-update (list (cons parent 'preview)))
+      (tf-settings-loc-open)
+      (cl-letf (((symbol-function 'traceforge-settings--confirm) (lambda (_) (setq asked t))))
+        (tf-settings-loc-submit dir))
+      (should-not asked)
+      (traceforge-settings-ok)
+      (should (equal (traceforge-trust-locations) (list (cons dir 'trusted) (cons parent 'preview)))))))
+
+(ert-deftest tf-settings-loc-new-broken ()
+  "信任記錄損壞時隱藏加號，Alt+Insert 不開窗。"
+  (tf-settings
+    (with-temp-file (expand-file-name "trust.json" root) (insert tf-settings-loc-broken))
+    (tf-settings-loc-open)
+    (should-not (string-search tf-settings-loc-add (tf-settings-loc-head)))
+    (execute-kbd-macro (kbd "M-<insert>"))
+    (should (eq traceforge-settings--frame (selected-frame)))
+    (should-not traceforge-settings--changes)))
+
+(ert-deftest tf-settings-loc-new-browser ()
+  "原生目錄選擇從有效輸入或工作台根開始，選完回到路徑欄並全選。"
+  (tf-settings
+    (let ((project (tf-settings-loc-dir root "Repo")) (sub (tf-settings-loc-dir root "資料")) args)
+      (tf-settings-loc-open)
+      (tf-settings-loc-new t)
+      (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () project))
+                ((symbol-function 'x-file-dialog)
+                 (lambda (&rest values) (setq args values) sub)))
+        (execute-kbd-macro [backtab return])
+        (should (equal (cdr args) (list project nil t t)))
+        (should (eq traceforge-settings--path (selected-window)))
+        (should (equal (traceforge-settings--location-name sub) (buffer-string)))
+        (should (and (region-active-p) (= (region-beginning) (point-min)) (= (region-end) (point-max))))
+        (execute-kbd-macro [tab 32])
+        (should (equal (cdr args) (list sub nil t t)))
+        (execute-kbd-macro [return])
+        (should (equal (traceforge-settings--trusted) (list sub)))))))
+
+(ert-deftest tf-settings-loc-new-browser-cancel ()
+  "選擇器取消或中斷不改文字，返回時設定已關閉也不接受結果。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (tf-settings-loc-new)
+    (tf-settings-loc-input tf-settings-loc-example)
+    (dolist (result '(nil quit closed))
+      (cl-letf (((symbol-function 'x-file-dialog)
+                 (lambda (&rest _)
+                   (pcase result
+                     ('quit (signal 'quit nil))
+                     ('closed (traceforge-settings-cancel) root)))))
+        (execute-kbd-macro [tab return]))
+      (unless (eq result 'closed)
+        (should (eq traceforge-settings--path (selected-window)))
+        (should (equal tf-settings-loc-example (buffer-string)))))
+    (should-not traceforge-settings--dialog)
+    (should (eq origin (selected-window)))
+    (should-not (traceforge-trust-locations))))
+
+(ert-deftest tf-settings-loc-new-edit ()
+  "使用目前方案的複製與貼上、多行拒絕，保留選取，可復原替換。"
+  (tf-settings
+    (traceforge-actions-unregister tf-settings-action)
+    (unwind-protect
+        (let ((kill-ring nil) (kill-ring-yank-pointer nil)
+              (interprogram-cut-function nil) (interprogram-paste-function nil))
+          (traceforge-editing-mode 1)
+          (traceforge-actions-copy tf-settings-profile)
+          (traceforge-actions-bind "$Copy" '("C-k C-c"))
+          (traceforge-actions-bind "$Paste" '("C-k C-v"))
+          (tf-settings-loc-open)
+          (tf-settings-loc-new t)
+          (tf-settings-loc-input tf-settings-loc-example)
+          (execute-kbd-macro (kbd "C-a C-k C-c"))
+          (should (equal tf-settings-loc-example (current-kill 0)))
+          (execute-kbd-macro (kbd "C-a"))
+          (kill-new "不要\n分行")
+          (should-error (call-interactively (key-binding (kbd "C-k C-v"))) :type 'user-error)
+          (should (region-active-p))
+          (should (equal tf-settings-loc-example (buffer-string)))
+          (kill-new "另一個目錄\r\n")
+          (undo-boundary)
+          (execute-kbd-macro (kbd "C-k C-v"))
+          (should (equal "另一個目錄" (buffer-string)))
+          (undo-boundary)
+          (execute-kbd-macro (kbd "C-z"))
+          (should (equal tf-settings-loc-example (buffer-string)))
+          (should (string-empty-p traceforge-settings--query)))
+      (traceforge-settings-cancel)
+      (traceforge-editing-mode -1)
+      (traceforge-actions-register tf-settings-action #'ignore '(:context editor :keys ("C-d"))))))
+
+(ert-deftest tf-settings-loc-new-long ()
+  "淺色窄窗仍可編輯完整中文長路徑並用預設按鈕提交。"
+  (tf-settings
+    (let ((dir (tf-settings-loc-dir root (make-string 66 ?長)))
+          (frame-resize-pixelwise t))
+      (traceforge-appearance-apply tf-settings-light)
+      (tf-settings-loc-open)
+      (set-frame-size traceforge-settings--frame (traceforge-settings--px 562) (traceforge-settings--px 428) t)
+      (redisplay t)
+      (tf-settings-loc-new t)
+      (tf-settings-loc-input dir)
+      (redisplay t)
+      (should truncate-lines)
+      (should (pos-visible-in-window-p (point)))
+      (execute-kbd-macro [tab tab return])
+      (should (equal (traceforge-settings--trusted) (list dir)))
+      (should (string-search (traceforge-settings--location-name dir) (tf-settings-loc-rows))))))
+
+(ert-deftest tf-settings-loc-new-active ()
+  "加入目前專案立即解除安全提示，移除後再出現，Apply 不移走設定焦點。"
+  (tf-settings
+    (let* ((project (tf-settings-loc-dir root "工作台"))
+           (sample (expand-file-name "main.txt" project))
+           (traceforge-trust-changed-hook nil))
+      (with-temp-file sample (insert "abc"))
+      (unwind-protect
+          (progn
+            (set-frame-size home 167 42)
+            (traceforge-workbench-start project (find-file-noselect sample))
+            (traceforge-trust-ui-mode 1)
+            (tf-settings-loc-open)
+            (tf-settings-loc-submit project)
+            (should (window-parameter (traceforge-workbench-editor-window) 'header-line-format))
+            (tf-settings-press traceforge-settings--footer "Apply")
+            (should (eq traceforge-settings--frame (selected-frame)))
+            (should-not (window-parameter (traceforge-workbench-editor-window) 'header-line-format))
+            (tf-settings-press traceforge-settings--locations "工作台")
+            (execute-kbd-macro (kbd "M-<delete>"))
+            (tf-settings-press traceforge-settings--footer "Apply")
+            (should (eq traceforge-settings--frame (selected-frame)))
+            (should (window-parameter (traceforge-workbench-editor-window) 'header-line-format)))
+        (traceforge-settings-cancel)
+        (traceforge-trust-ui-mode -1)
+        (traceforge-workbench-stop)
+        (when-let* ((buffer (get-file-buffer sample))) (kill-buffer buffer))))))
+
+(ert-deftest tf-settings-loc-new-damaged-show ()
+  "顯示時出錯清理欄位與攔截，保留清單及設定視窗。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (let ((before (frame-list)) (keys emulation-mode-map-alists))
+      (cl-letf (((symbol-function 'traceforge-popup-show)
+                 (lambda (&rest _) (user-error "測試顯示失敗"))))
+        (should-error (tf-settings-press traceforge-settings--pane tf-settings-loc-add) :type 'user-error))
+      (should-not traceforge-settings--dialog)
+      (should (equal before (frame-list)))
+      (should (equal keys emulation-mode-map-alists))
+      (should (eq traceforge-settings--frame (selected-frame)))
+      (tf-settings-loc-submit (tf-settings-loc-dir root "重試")))))
+
+(ert-deftest tf-settings-loc-fix-native ()
+  "用 Enter 提交既有預覽目錄時，原生確認窗含完整目錄。"
+  (tf-settings
+    (let ((dir (tf-settings-loc-dir root "原生確認")) native question)
+      (traceforge-trust-update (list (cons dir 'preview)))
+      (tf-settings-loc-open)
+      (tf-settings-loc-new)
+      (tf-settings-loc-input dir)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (text) (setq native (use-dialog-box-p) question text) nil)))
+        (execute-kbd-macro [return]))
+      (should (string-search (traceforge-settings--location-name dir) (string-replace "\n" "" question)))
+      (should native))))
+
+(ert-deftest tf-settings-loc-fix-plugin ()
+  "手動置入外掛後用 Enter 啟用也要顯示原生信任確認。"
+  (tf-settings
+    (make-directory (expand-file-name "plugins" root))
+    (copy-file (tf-settings-package "1.0") (expand-file-name "plugins/sample.el" root))
+    (tf-settings-plugins)
+    (select-window traceforge-settings--details)
+    (goto-char (point-min))
+    (search-forward "Enable")
+    (backward-char)
+    (let (native asked)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_) (setq asked t native (use-dialog-box-p)) nil)))
+        (execute-kbd-macro [return]))
+      (should asked)
+      (should native))))
+
+(ert-deftest tf-settings-loc-fix-dismiss ()
+  "拒絕或關閉原生確認窗不改新增窗大小、焦點和輸入。"
+  (tf-settings
+    (let ((dir (tf-settings-loc-dir root "取消")))
+      (traceforge-trust-update (list (cons dir 'preview)))
+      (tf-settings-loc-open)
+      (tf-settings-loc-new)
+      (tf-settings-loc-input dir)
+      (let ((height (frame-pixel-height traceforge-settings--dialog)))
+        (dolist (result '(nil quit))
+          (cl-letf (((symbol-function 'yes-or-no-p)
+                     (lambda (_) (when result (signal 'quit nil)))))
+            (execute-kbd-macro [return]))
+          (should (eq traceforge-settings--path (selected-window)))
+          (should (equal (buffer-string) dir))
+          (should (= height (frame-pixel-height traceforge-settings--dialog)))
+          (should-not traceforge-settings--changes))))))
+
+(defun tf-settings-loc-blank ()
+  "開窗後提交空白，回傳驗證視窗高度。"
+  (tf-settings-loc-open)
+  (tf-settings-loc-new)
+  (execute-kbd-macro [return])
+  (redisplay t)
+  (should (string-search "請輸入目錄" (tf-settings-view traceforge-settings--buttons)))
+  (frame-pixel-height traceforge-settings--dialog))
+
+(defun tf-settings-loc-message (height present)
+  "檢查高度 HEIGHT、焦點和是否仍應顯示提示 PRESENT。"
+  (redisplay t)
+  (should (= height (frame-pixel-height traceforge-settings--dialog)))
+  (should (eq traceforge-settings--path (selected-window)))
+  (should (eq present (not (null (string-search "請輸入目錄" (tf-settings-view traceforge-settings--buttons)))))))
+
+(ert-deftest tf-settings-loc-fix-type ()
+  "輸入清除舊錯誤，欄位與視窗不跳動。"
+  (tf-settings
+    (let ((height (tf-settings-loc-blank)))
+      (execute-kbd-macro "C")
+      (tf-settings-loc-message height nil))))
+
+(ert-deftest tf-settings-loc-fix-paste ()
+  "單行貼上清除舊錯誤，保留焦點。"
+  (tf-settings
+    (let ((height (tf-settings-loc-blank)) (interprogram-paste-function nil)
+          (kill-ring (list tf-settings-loc-example)) (kill-ring-yank-pointer nil))
+      (call-interactively (or (command-remapping #'traceforge-editing-paste) (ert-fail "沒有單行貼上")))
+      (should (equal tf-settings-loc-example (buffer-string)))
+      (tf-settings-loc-message height nil))))
+
+(ert-deftest tf-settings-loc-fix-pick ()
+  "目錄選擇器填入內容後清除舊錯誤。"
+  (tf-settings
+    (let ((height (tf-settings-loc-blank)))
+      (cl-letf (((symbol-function 'x-file-dialog) (lambda (&rest _) root)))
+        (execute-kbd-macro [tab return]))
+      (should (region-active-p))
+      (tf-settings-loc-message height nil))))
+
+(ert-deftest tf-settings-loc-fix-cancel ()
+  "取消選擇器仍顯示錯誤。"
+  (tf-settings
+    (let ((height (tf-settings-loc-blank)))
+      (cl-letf (((symbol-function 'x-file-dialog) #'ignore))
+        (execute-kbd-macro [tab return]))
+      (tf-settings-loc-message height t))))
+
+(defun tf-settings-loc-gap ()
+  "按鈕與欄位保持間隔，整個按鈕列可見。"
+  (redisplay t)
+  (with-current-buffer (window-buffer traceforge-settings--buttons)
+    (save-excursion
+      (goto-char (point-min))
+      (search-forward "OK")
+      (should (pos-visible-in-window-p (point) traceforge-settings--buttons))
+      ;; 字形本身在列內有上邊距，須檢查含按鈕底色與邊框的整列。
+      (let ((row (window-line-height (1- (line-number-at-pos)) traceforge-settings--buttons)))
+        (should (> (nth 2 row) 0))
+        (should (zerop (nth 3 row))))
+      (search-forward "Cancel")
+      (should (pos-visible-in-window-p (point) traceforge-settings--buttons)))))
+
+(ert-deftest tf-settings-loc-fix-gap ()
+  "正常高度和驗證後的按鈕列都留有間隔。"
+  (tf-settings
+    (tf-settings-loc-open)
+    (tf-settings-loc-new)
+    (tf-settings-loc-gap)
+    (execute-kbd-macro [return])
+    (tf-settings-loc-gap)))
+
+(defmacro tf-settings-loc-picked (&rest body)
+  "以選擇器填入新路徑，再執行 BODY。"
+  (declare (indent 0))
+  `(tf-settings
+     (let ((selection delete-selection-mode)
+           (path (traceforge-settings--location-name (traceforge-trust-directory root))))
+       (unwind-protect
+           (cl-letf (((symbol-function 'x-file-dialog) (lambda (&rest _) root)))
+             (delete-selection-mode 1)
+             (tf-settings-loc-open)
+             (tf-settings-loc-new)
+             (execute-kbd-macro [backtab return])
+             (should (region-active-p))
+             (should (equal path (buffer-string)))
+             ,@body)
+         (delete-selection-mode (if selection 1 -1))))))
+
+(ert-deftest tf-settings-loc-fix-end ()
+  "選取目錄後按 End 可以直接續輸入反斜線。"
+  (tf-settings-loc-picked
+    (execute-kbd-macro [end ?\\])
+    (should (equal (concat path "\\") (buffer-string)))))
+
+(ert-deftest tf-settings-loc-fix-left ()
+  "選取目錄後按 Left 解除全選並往前一個字。"
+  (tf-settings-loc-picked
+    (execute-kbd-macro [left])
+    (should (= (point) (1- (point-max))))
+    (should-not (region-active-p))))
+
+(ert-deftest tf-settings-loc-fix-replace ()
+  "不先移動時直接取代整段。"
+  (tf-settings-loc-picked
+    (execute-kbd-macro "X")
+    (should (equal "X" (buffer-string)))))
+
+(ert-deftest tf-settings-loc-fix-twice ()
+  "連續選取兩次也可用 End 解除選取。"
+  (tf-settings-loc-picked
+    (execute-kbd-macro [tab return end])
+    (should-not (region-active-p))
+    (should-not (eq 'only (car-safe transient-mark-mode)))))
+
+(defun tf-settings-loc-keyboard-question ()
+  "以 Enter 提交，核對 Emacs 31.1 yes-or-no-p 在非選單操作的原生視窗條件。"
+  (let (event native)
+    (cl-letf (((symbol-function 'yes-or-no-p)
+               (lambda (_)
+                 (setq event last-input-event
+                       native (and use-dialog-box event
+                                   (or (consp last-nonmenu-event)
+                                       (and (null last-nonmenu-event) (consp event)))))
+                 nil)))
+      (execute-kbd-macro [return]))
+    (should event)
+    (should-not (consp event))
+    (should native)))
+
+(ert-deftest tf-settings-loc-keyboard-promote ()
+  "鍵盤提交安全預覽目錄時，確認窗不可落到工作台。"
+  (tf-settings
+    (let ((dir (tf-settings-loc-dir root "確認視窗")))
+      (traceforge-trust-update (list (cons dir 'preview)))
+      (tf-settings-loc-open)
+      (tf-settings-loc-new)
+      (tf-settings-loc-input dir)
+      (tf-settings-loc-keyboard-question))))
+
+(ert-deftest tf-settings-loc-keyboard-plugin ()
+  "鍵盤啟用新外掛時，確認窗不可落到工作台。"
+  (tf-settings
+    (make-directory (expand-file-name "plugins" root))
+    (copy-file (tf-settings-package "1.0") (expand-file-name "plugins/sample.el" root))
+    (tf-settings-plugins)
+    (select-window traceforge-settings--details)
+    (goto-char (point-min))
+    (search-forward "Enable")
+    (backward-char)
+    (tf-settings-loc-keyboard-question)))
 
 (defun tf-settings-run ()
   "在原生 GUI 執行設定測試。"

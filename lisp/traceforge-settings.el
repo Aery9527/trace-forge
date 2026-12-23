@@ -2,6 +2,9 @@
 (require 'traceforge-actions)
 (require 'traceforge-plugins)
 (require 'traceforge-trust)
+(require 'traceforge-popup)
+(require 'traceforge-editing)
+(require 'traceforge-workbench)
 (require 'traceforge-appearance)
 (require 'json)
 (require 'button)
@@ -230,10 +233,11 @@
               traceforge-settings--buffers (delq buffer traceforge-settings--buffers))
         (kill-buffer buffer))))))
 
-(defun traceforge-settings--confirm-plugin (prompt)
-  "分行顯示外掛的完整 PROMPT。"
+(defun traceforge-settings--confirm (prompt)
+  "分行顯示確認視窗的完整 PROMPT。"
   (let ((width 0) (start 0) parts
-        (use-dialog-box t) (last-nonmenu-event nil))
+        ;; yes-or-no-p 在 C 端直接檢查事件。讓鍵盤操作也使用原生確認窗。
+        (use-dialog-box t) (last-nonmenu-event '(mouse-1)))
     (dotimes (i (length prompt))
       (let ((size (char-width (aref prompt i))))
         (when (> (+ width size) 26)
@@ -247,13 +251,13 @@
   "從本機檔案安裝擴充。"
   (when (eq 'disk (traceforge-settings--menu "Plugins" '(("Install Plugin from Disk" . disk))))
     (when-let* ((name (traceforge-plugins-install
-                       (read-file-name "Install Plugin from Disk  " nil nil t) #'traceforge-settings--confirm-plugin)))
+                       (read-file-name "Install Plugin from Disk  " nil nil t) #'traceforge-settings--confirm)))
       (setq traceforge-settings--plugin name traceforge-settings--plugin-query "")
       (traceforge-settings--render))))
 
 (defun traceforge-settings--toggle (row)
   "切換 ROW 下次啟動時的狀態，必要時先詢問。"
-  (when (traceforge-plugins-enable (plist-get row :name) (not (plist-get row :enabled)) #'traceforge-settings--confirm-plugin)
+  (when (traceforge-plugins-enable (plist-get row :name) (not (plist-get row :enabled)) #'traceforge-settings--confirm)
     (traceforge-settings--render)))
 
 (defun traceforge-settings--plugin-field (name field)
@@ -282,7 +286,7 @@
       (traceforge-settings--button
        "   Disable   "
        (lambda ()
-         (traceforge-plugins-enable name nil #'traceforge-settings--confirm-plugin)
+         (traceforge-plugins-enable name nil #'traceforge-settings--confirm)
          (traceforge-settings--render))
        'control)
       (insert "  "))
@@ -290,7 +294,7 @@
       (traceforge-settings--button
        "   Uninstall   "
        (lambda ()
-         (when (traceforge-plugins-remove name #'traceforge-settings--confirm-plugin)
+         (when (traceforge-plugins-remove name #'traceforge-settings--confirm)
            (traceforge-settings--render)))
        'control))
     (insert "\n")))
@@ -423,6 +427,7 @@
       (use-local-map (copy-keymap (current-local-map)))
       (dolist (key '([up] [down] [home] [end]))
         (local-set-key key #'traceforge-settings--move))
+      (local-set-key (kbd "M-<insert>") #'traceforge-settings--new-location)
       (local-set-key (kbd "M-<delete>") #'traceforge-settings--remove-location))))
 
 (defun traceforge-settings--list-size ()
@@ -482,11 +487,244 @@
               (_ (min last (1+ (or index -1)))))
             dirs)))))
 
+(defvar traceforge-settings--dialog nil "新增信任位置的子視窗。")
+(defvar traceforge-settings--title nil "新增窗標題與關閉按鈕。")
+(defvar traceforge-settings--path nil "新增窗單行目錄欄。")
+(defvar traceforge-settings--folder nil "新增窗的原生目錄選擇器入口。")
+(defvar traceforge-settings--buttons nil "新增窗的確認與取消按鈕。")
+(defvar traceforge-settings--target nil "新增窗目前的鍵盤焦點。")
+(defvar traceforge-settings--message nil "新增位置時需顯示的驗證訊息。")
+(defvar traceforge-settings--fields nil "新增窗的專用緩衝區。")
+(defvar-local traceforge-settings--guards nil "新增窗的控制鍵與背景快捷鍵攔截表。")
+(defconst traceforge-settings--order '(ok cancel path browse) "新增位置的 Tab 順序。")
+
+(defun traceforge-settings--clean-dialog ()
+  "移除新增窗鍵位與所有專用緩衝區。"
+  (setq emulation-mode-map-alists (remq 'traceforge-settings--guards emulation-mode-map-alists))
+  (dolist (buffer traceforge-settings--fields)
+    (when (buffer-live-p buffer) (kill-buffer buffer)))
+  (setq traceforge-settings--dialog nil traceforge-settings--title nil traceforge-settings--path nil
+        traceforge-settings--folder nil traceforge-settings--buttons nil traceforge-settings--fields nil
+        traceforge-settings--target nil traceforge-settings--message nil))
+
+(defun traceforge-settings--dismiss ()
+  "只關閉新增窗，不影響位置草稿。"
+  (interactive)
+  (when traceforge-settings--dialog (traceforge-popup-close traceforge-settings--dialog)))
+
+(defun traceforge-settings--activate ()
+  "執行新增窗目前聚焦的按鈕或提交輸入。"
+  (interactive)
+  (pcase traceforge-settings--target
+    ('cancel (traceforge-settings--dismiss))
+    ('browse (traceforge-settings--browse))
+    (_ (traceforge-settings--submit))))
+
+(defun traceforge-settings--cycle (back)
+  "在新增窗巡覽按鈕與欄位，BACK 非空時反向。"
+  (let ((order (if back (reverse traceforge-settings--order) traceforge-settings--order)))
+    (traceforge-settings--target (or (cadr (memq traceforge-settings--target order)) (car order)))))
+
+(defun traceforge-settings--controls (editable)
+  "建立新增窗控制鍵，EDITABLE 表示可編輯的路徑欄。"
+  (let* ((next (lambda () (interactive) (traceforge-settings--cycle nil)))
+         (back (lambda () (interactive) (traceforge-settings--cycle t)))
+         (keys (define-keymap
+                 "<escape>" #'traceforge-settings--dismiss
+                 "M-<f4>" #'traceforge-settings--dismiss "C-g" #'traceforge-settings--dismiss
+                 "<tab>" next "TAB" next "<backtab>" back "S-<tab>" back
+                 "<return>" #'traceforge-settings--activate "RET" #'traceforge-settings--activate)))
+    (if editable
+        (set-keymap-parent keys (traceforge-editing-single-line-map))
+      (keymap-set keys "SPC" #'traceforge-settings--activate)
+      (keymap-set keys "<remap> <self-insert-command>" #'ignore))
+    (list (cons t keys) (cons t (traceforge-popup-guards nil editable)))))
+
+(defun traceforge-settings--area (window name &optional editable)
+  "為 WINDOW 建立 NAME 專用緩衝區。只在 EDITABLE 非空時啟用文字編輯。"
+  (let ((buffer (generate-new-buffer name)))
+    (push buffer traceforge-settings--fields)
+    (with-current-buffer buffer
+      (if editable
+          (progn
+            (text-mode)
+            (buffer-enable-undo)
+            (add-hook 'after-change-functions #'traceforge-settings--edited nil t)
+            (add-hook 'post-command-hook #'traceforge-settings--follow nil t))
+        (special-mode))
+      (setq-local mode-line-format nil header-line-format nil display-line-numbers nil
+                  cursor-type (when editable '(bar . 2)) truncate-lines t
+                  hscroll-step 1 hscroll-margin 2 bidi-display-reordering nil
+                  traceforge-settings--guards (traceforge-settings--controls editable))
+      (face-remap-add-relative 'default '(:family "Segoe UI" :height 98) (if editable 'default 'header-line))
+      (face-remap-add-relative 'fringe 'header-line))
+    (set-window-buffer window buffer)
+    (set-window-dedicated-p window t)
+    (set-window-fringes window (if editable (traceforge-settings--px 16) 0) 0)
+    window))
+
+(defun traceforge-settings--dialog-size ()
+  "依驗證訊息調整新增窗高度，保持欄位及底列可見。"
+  (traceforge-popup-size traceforge-settings--dialog (cons 361 (if traceforge-settings--message 146 117))))
+
+(defun traceforge-settings--layout-dialog ()
+  "將輸入區分為標題、路徑、瀏覽按鈕與頁尾。"
+  (let* ((window-min-height 1) (window-min-width 2) (window-resize-pixelwise t)
+         (top (frame-selected-window traceforge-settings--dialog))
+         (field (split-window top (traceforge-settings--px 42) 'below t))
+         (buttons (split-window field (traceforge-settings--px 26) 'below t))
+         (folder (split-window field (- (traceforge-settings--px 42)) 'right t)))
+    (setq traceforge-settings--title (traceforge-settings--area top " *Location title*")
+          traceforge-settings--path (traceforge-settings--area field " *Location field*" t)
+          traceforge-settings--folder (traceforge-settings--area folder " *Location picker*")
+          traceforge-settings--buttons (traceforge-settings--area buttons " *Location buttons*"))
+    (traceforge-settings--draw traceforge-settings--title
+      (insert (traceforge-settings--space 15 29) (propertize "New Trusted Location" 'face 'bold)
+              (propertize " " 'display '(space :align-to (- right 4))))
+      (traceforge-settings--button " × " #'traceforge-settings--dismiss))))
+
+(defun traceforge-settings--dialog-button (id name command)
+  "插入識別為 ID 的 NAME 按鈕，執行 COMMAND。"
+  (traceforge-settings--button
+   name command
+   (if (eq traceforge-settings--target id) '(:inherit highlight :box (:line-width -2)) 'control)))
+
+(defun traceforge-settings--redraw-dialog ()
+  "依焦點和輸入錯誤重繪新增窗按鈕，不改變選取。"
+  (traceforge-settings--draw traceforge-settings--folder
+    (insert (traceforge-settings--space 1 21))
+    (traceforge-settings--dialog-button 'browse (concat " " (traceforge-settings--icon "\ue8b7") " ") #'traceforge-settings--browse))
+  (traceforge-settings--draw traceforge-settings--buttons
+    (when traceforge-settings--message
+      (insert (traceforge-settings--space 16 25) (propertize traceforge-settings--message 'face 'error) "\n"))
+    (insert (propertize "\n" 'face '(:height 40))
+            (traceforge-settings--space 1 25) (propertize " " 'display '(space :align-to (- right 22))))
+    (traceforge-settings--dialog-button 'ok "       OK       " #'traceforge-settings--submit)
+    (insert (traceforge-settings--space 8))
+    (traceforge-settings--dialog-button 'cancel "    Cancel    " #'traceforge-settings--dismiss)))
+
+(defun traceforge-settings--edited (_begin _end _old)
+  "路徑改變時清空過期錯誤，保留訊息列高度。"
+  (when (and traceforge-settings--message (not (string-empty-p traceforge-settings--message)))
+    (setq traceforge-settings--message "")
+    (traceforge-settings--redraw-dialog)))
+
+(defun traceforge-settings--target (target)
+  "將鍵盤焦點移到 TARGET 並重繪按鈕。"
+  (setq traceforge-settings--target target)
+  (traceforge-settings--redraw-dialog)
+  (select-window (pcase target ('path traceforge-settings--path) ('browse traceforge-settings--folder) (_ traceforge-settings--buttons))))
+
+(defun traceforge-settings--follow ()
+  "滑鼠進入欄位後接續鍵盤焦點順序。"
+  (when (and (eq (selected-window) traceforge-settings--path) (not (eq traceforge-settings--target 'path)))
+    (traceforge-settings--target 'path)))
+
+(defun traceforge-settings--directory ()
+  "取得欄位內可新增的既存目錄，先排除不允許的範圍再查磁碟。"
+  (let ((input (with-current-buffer (window-buffer traceforge-settings--path)
+                 (buffer-substring-no-properties (point-min) (point-max)))))
+    (when (string-blank-p input) (user-error "請輸入目錄"))
+    (when (string-match-p "[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]" input)
+      (user-error "不可使用雙向控制字元"))
+    (when (string-prefix-p "//" (subst-char-in-string ?\\ ?/ input))
+      (user-error "網路共用僅能安全預覽"))
+    (let ((dir (condition-case nil (traceforge-trust-directory input)
+                 (user-error (user-error "請輸入有效的完整本機目錄路徑")))))
+      (unless (traceforge-trust-allowed-p dir) (user-error "不可將這個範圍設為信任"))
+      (unless (file-directory-p dir) (user-error "找不到目錄或無法存取"))
+      dir)))
+
+(defun traceforge-settings--dialog-error (reason)
+  "顯示短訊息 REASON，留下輸入讓使用者修正。"
+  (setq traceforge-settings--message reason)
+  (traceforge-settings--dialog-size)
+  (traceforge-settings--target 'path))
+
+(defun traceforge-settings--browse ()
+  "開啟原生目錄選擇器，取消不清空欄位，原窗已關閉則不取用結果。"
+  (let* ((frame traceforge-settings--dialog)
+         (start (condition-case nil (traceforge-settings--directory)
+                  ((user-error file-error) (or (traceforge-workbench-root) default-directory))))
+         (dir (condition-case nil (x-file-dialog "Choose Directory" start nil t t)
+                (quit nil))))
+    (when (and (eq frame traceforge-settings--dialog) (frame-live-p frame))
+      (select-frame-set-input-focus frame)
+      (traceforge-settings--target 'path)
+      (when dir
+        (atomic-change-group
+          (erase-buffer)
+          (insert (traceforge-settings--location-name (file-name-as-directory dir))))
+        (push-mark (point-min) t t)
+        ;; 和滑鼠選取一致，未按 Shift 的移動鍵會取消反白。
+        (unless (eq (car-safe transient-mark-mode) 'only)
+          (setq-local transient-mark-mode
+                      (cons 'only (unless (eq transient-mark-mode 'lambda) transient-mark-mode))))
+        (setq deactivate-mark nil)))))
+
+(defun traceforge-settings--promote (dir)
+  "在覆寫 DIR 的明確預覽選擇前，先確認完整目錄。"
+  (condition-case nil
+      (traceforge-settings--confirm
+       (concat "這個目錄原先選擇安全預覽。\n" (traceforge-settings--location-name dir)
+               "\n專案工具可能執行目錄內的程式。改為信任此目錄及其子目錄？"))
+    (quit nil)))
+
+(defun traceforge-settings--change-location (dir choice)
+  "將 DIR 的草稿設成 CHOICE。對已改動的位置執行反向操作時回到原記錄。"
+  (let ((prior (assoc dir traceforge-settings--changes #'string-equal-ignore-case)))
+    (if prior
+        (setq traceforge-settings--changes (delq prior traceforge-settings--changes))
+      (push (cons dir choice) traceforge-settings--changes))))
+
+(defun traceforge-settings--add-location (dir)
+  "將 DIR 加入草稿，已在清單時只選取，取消確認則繼續編輯。"
+  (let* ((frame traceforge-settings--dialog)
+         (original (assoc dir traceforge-settings--records #'string-equal-ignore-case))
+         (name (or (car original) dir))
+         (existing (seq-find (lambda (row) (string-equal-ignore-case name row)) (traceforge-settings--trusted)))
+         (accepted (or existing (not (eq (cdr original) 'preview)) (traceforge-settings--promote name))))
+    (when (and (eq frame traceforge-settings--dialog) (frame-live-p frame))
+      (if (not accepted)
+          (select-frame-set-input-focus frame)
+        (traceforge-settings--dismiss)
+        (unless existing (traceforge-settings--change-location name 'trusted))
+        (setq traceforge-settings--notice nil)
+        (traceforge-settings--select-location existing)
+        (unless existing (set-window-start traceforge-settings--locations 1))))))
+
+(defun traceforge-settings--submit ()
+  "驗證欄位內的目錄，成功才交給草稿處理。"
+  (when-let* ((dir (condition-case err (traceforge-settings--directory)
+                     (user-error (traceforge-settings--dialog-error (error-message-string err)) nil)
+                     (file-error (traceforge-settings--dialog-error "無法存取目錄") nil))))
+    (traceforge-settings--add-location dir)))
+
+(defun traceforge-settings--new-location ()
+  "新增本機信任位置，讀取失敗時停用。"
+  (interactive)
+  (when (listp traceforge-settings--records)
+    (select-window traceforge-settings--locations)
+    (let ((frame (traceforge-popup-create "New Trusted Location"
+                                          #'traceforge-settings--clean-dialog
+                                          #'traceforge-settings--dialog-size))
+          ready)
+      (unwind-protect
+          (progn
+            (setq traceforge-settings--dialog frame)
+            (add-to-list 'emulation-mode-map-alists 'traceforge-settings--guards)
+            (traceforge-settings--dialog-size)
+            (traceforge-settings--layout-dialog)
+            (traceforge-popup-show frame nil t)
+            (traceforge-settings--target 'ok)
+            (setq ready t))
+        (unless ready (traceforge-settings--dismiss))))))
+
 (defun traceforge-settings--remove-location ()
   "移除選取位置。若仍有上層授權，提示其路徑。"
   (interactive)
   (when-let* ((dir traceforge-settings--selected) (dirs (traceforge-settings--trusted)) (index (seq-position dirs dir)))
-    (push (cons dir nil) traceforge-settings--changes)
+    (traceforge-settings--change-location dir nil)
     (let ((match (traceforge-trust-match dir (traceforge-settings--draft))))
       (setq traceforge-settings--notice
             (when (eq (car match) 'trusted)
@@ -494,7 +732,7 @@
     (traceforge-settings--select-location (or (nth (1+ index) dirs) (and (> index 0) (nth (1- index) dirs))))))
 
 (defun traceforge-settings--location-page ()
-  "顯示信任位置說明、復原及移除工具列。"
+  "顯示信任位置說明、復原及增刪工具列。"
   (when (eq traceforge-settings--records 'unread) (traceforge-settings--read-locations))
   (traceforge-settings--list-open)
   (setq-local truncate-lines nil bidi-display-reordering nil)
@@ -506,6 +744,7 @@
     (when note (insert (traceforge-settings--space 17) (propertize note 'face 'warning) "\n")))
   (unless (eq traceforge-settings--records 'failed)
     (insert (traceforge-settings--space 17 20))
+    (traceforge-settings--button "  +  " #'traceforge-settings--new-location)
     (if traceforge-settings--selected
         (traceforge-settings--button "  −  " #'traceforge-settings--remove-location)
       (insert (propertize "  −  " 'face 'shadow))))
@@ -751,6 +990,7 @@
 (defun traceforge-settings--closing (frame)
   "關閉設定 FRAME 時復原未套用的變更，並清除專用緩衝區。"
   (when (eq frame traceforge-settings--frame)
+    (traceforge-settings--dismiss)
     (let ((frame-inhibit-implied-resize t))
       (traceforge-appearance-cancel))
     (traceforge-actions-restore traceforge-settings--baseline)

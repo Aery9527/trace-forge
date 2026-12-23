@@ -402,6 +402,248 @@
         (should-error (traceforge-popup-guards nil 1) :type 'user-error))
     (traceforge-actions-unregister tf-popup-action)))
 
+(defvar tf-popup-answers nil "記錄本次回應發生在哪個視窗。")
+(defvar tf-popup-pointer nil "最近收到的完整滑鼠事件。")
+
+(defun tf-popup-answer ()
+  "記下明示的回應。"
+  (interactive)
+  (push (selected-frame) tf-popup-answers))
+
+(defun tf-popup-click (event)
+  "收取點擊 EVENT。"
+  (interactive "e")
+  (setq tf-popup-pointer event))
+
+(defun tf-popup-response ()
+  "建立只接受單一回應與取消鍵的測試表。"
+  (define-keymap "<return>" #'tf-popup-answer
+                 "<mouse-1>" #'tf-popup-click
+                 "<escape>" #'tf-popup-answer
+                 "M-<f4>" #'tf-popup-answer))
+
+(defmacro tf-popup-modal (&rest body)
+  "在有強制回應彈窗的工作階段執行 BODY。"
+  (declare (indent 0))
+  `(tf-popup
+     (let* ((tf-popup-answers nil) (tf-popup-pointer nil)
+            (map (tf-popup-response))
+            (frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+       (traceforge-popup-size frame tf-popup-size)
+       (traceforge-popup-show frame map)
+       ,@body)))
+
+(ert-deftest tf-popup-response-invalid ()
+  "只有明確綁定 Escape 到互動命令的鍵位表才可強制回應。"
+  (tf-popup
+    (let ((frame (tf-popup-create #'ignore #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (dolist (bad (list t 3 (make-sparse-keymap) (define-keymap "<t>" #'ignore)
+                         (define-keymap "<escape>" #'car)))
+        (should-error (traceforge-popup-show frame bad) :type 'user-error)
+        (should-not (frame-visible-p frame))
+        (should-not (tf-popup-monitors)))
+      (traceforge-popup-show frame)
+      (should-error (traceforge-popup-show frame (tf-popup-response)) :type 'user-error)
+      (should (eq frame (selected-frame))))))
+
+(ert-deftest tf-popup-response-reentry ()
+  "只有重傳同一回應表才不報錯，其他彈窗不得取代。"
+  (tf-popup-modal
+    (traceforge-popup-show frame map)
+    (should-error (traceforge-popup-show frame) :type 'user-error)
+    (should-error (traceforge-popup-show frame (tf-popup-response)) :type 'user-error)
+    (should-error (tf-popup-create #'ignore #'ignore) :type 'user-error)
+    (should (zerop calls))
+    (should (eq origin (traceforge-popup-origin frame)))
+    (should (eq frame (selected-frame)))
+    (execute-kbd-macro [return])
+    (should (equal tf-popup-answers (list frame)))))
+
+(ert-deftest tf-popup-response-queued ()
+  "一般模式保留排隊按鍵，強制回應只在首次顯示時清除。"
+  (tf-popup
+    (let* ((unread-command-events '(return))
+           (frame (tf-popup-ready)))
+      (should (memq 'return unread-command-events))
+      (traceforge-popup-close frame))
+    (let* ((frame (tf-popup-create #'ignore #'ignore)) (map (tf-popup-response))
+           (tf-popup-answers nil) (unread-command-events '(return)))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame map)
+      (should-not (memq 'return unread-command-events))
+      (should-not tf-popup-answers)
+      (setq unread-command-events '(return))
+      (traceforge-popup-show frame map)
+      (should (memq 'return unread-command-events)))))
+
+(ert-deftest tf-popup-response-keys ()
+  "攔截未指定的實體鍵、前綴與模擬模式，保留視窗切換及指定鍵。"
+  (tf-popup-modal
+    (let ((emulation-mode-map-alists (list (list (cons t (define-keymap "a" #'tf-popup-answer)))))
+          (tick (buffer-chars-modified-tick)))
+      (should (eq (key-binding [switch-frame] t) #'handle-switch-frame))
+      (execute-kbd-macro (kbd "a z C-x C-f M-x <f10> M-3 C-g <tab> RET <return>"))
+      (should (= tick (buffer-chars-modified-tick)))
+      (should (equal tf-popup-answers (list frame)))
+      (execute-kbd-macro (kbd "M-<f4> <escape>"))
+      (should (equal tf-popup-answers (make-list 3 frame))))))
+
+(ert-deftest tf-popup-response-scope ()
+  "其他頂層視窗按 Enter 無效，主視窗收到第一鍵時由子視窗執行。"
+  (tf-popup-modal
+    (let ((other (make-frame '((visibility . nil)))))
+      (unwind-protect
+          (progn
+            (select-frame other)
+            (execute-kbd-macro [return])
+            (should-not tf-popup-answers)
+            (should (eq other (selected-frame)))
+            (select-frame home)
+            (execute-kbd-macro [return])
+            (should (equal tf-popup-answers (list frame)))
+            (should (eq frame (selected-frame))))
+        (delete-frame other t)))))
+
+(ert-deftest tf-popup-response-minibuffer ()
+  "允許小緩衝區正常使用按鍵，結束後恢復攔截。"
+  (tf-popup-modal
+    (let ((emulation-mode-map-alists (list (list (cons t (define-keymap "a" #'tf-popup-answer))))))
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () (minibuffer-window home))))
+        (should (eq (key-binding "a" t) #'tf-popup-answer)))
+      (execute-kbd-macro "a")
+      (should-not tf-popup-answers))))
+
+(defun tf-popup-pos (window)
+  "建立位於 WINDOW 文字區的測試位置。"
+  (list window 1 '(0 . 0) 0))
+
+(ert-deftest tf-popup-response-mouse ()
+  "只有子視窗內完整點擊生效，背景按鍵和拖放不穿透。"
+  (tf-popup-modal
+    (let* ((inside (tf-popup-pos (selected-window))) (outside (tf-popup-pos origin))
+           (click (list 'mouse-1 inside)))
+      (dolist (kind '(mouse-1 down-mouse-1 mouse-3 wheel-up wheel-down drag-n-drop))
+        (execute-kbd-macro (vector (list kind outside))))
+      (dolist (positions (list (list outside inside) (list inside outside)))
+        (execute-kbd-macro (vector (cons 'drag-mouse-1 positions)))
+        (execute-kbd-macro (vector (cons 'mouse-1 positions))))
+      (dolist (kind '(double-mouse-1 triple-mouse-1 down-mouse-1 wheel-up))
+        (execute-kbd-macro (vector (list kind inside))))
+      (should-not tf-popup-pointer)
+      (should-not tf-popup-answers)
+      (should (zerop calls))
+      (should (eq frame (selected-frame)))
+      (execute-kbd-macro (vector click))
+      (should (equal click tf-popup-pointer)))))
+
+(ert-deftest tf-popup-response-minimize ()
+  "最小化保留彈窗，還原時第一個回應有效。"
+  (tf-popup-modal
+    (iconify-frame home)
+    (tf-popup-wait (lambda () (not (eq t (frame-visible-p home)))))
+    (traceforge-popup--check frame)
+    (should (frame-live-p frame))
+    (should (zerop calls))
+    (make-frame-visible home)
+    (tf-popup-wait (lambda () (eq t (frame-visible-p home))))
+    (tf-popup-switch home)
+    (should (eq frame (frame-focus home)))
+    (execute-kbd-macro [return])
+    (should (equal tf-popup-answers (list frame)))))
+
+(defun tf-popup-released (home origin)
+  "確認主視窗 HOME 的轉送與攔截均解除，回到 ORIGIN。"
+  (should-not (frame-focus home))
+  (should-not (tf-popup-monitors))
+  (should (eq origin (selected-window)))
+  (should (eq (key-binding "z" t) #'self-insert-command)))
+
+(ert-deftest tf-popup-response-close ()
+  "回應命令直接關閉，立即釋放鍵盤且只清理一次。"
+  (tf-popup
+    (let* ((frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore))
+           (map (define-keymap "<escape>" (lambda () (interactive) (traceforge-popup-close frame)))))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame map)
+      (execute-kbd-macro [escape])
+      (should (= calls 1))
+      (should-not (frame-live-p frame))
+      (tf-popup-released home origin))))
+
+(ert-deftest tf-popup-response-stack ()
+  "不復活已解除的舊表，也不移除後來加入的暫時鍵位表。"
+  (let* ((normal (key-binding "z" t))
+         (prior (set-transient-map (define-keymap "z" #'backward-char) #'always))
+         later)
+    (unwind-protect
+        (tf-popup-modal
+          (funcall prior)
+          (setq later (set-transient-map (define-keymap "z" #'forward-char) #'always))
+          (traceforge-popup-close frame)
+          (should (eq (key-binding "z" t) #'forward-char))
+          (funcall later)
+          (should (eq normal (key-binding "z" t))))
+      (when later (funcall later))
+      (funcall prior))))
+
+(ert-deftest tf-popup-response-external ()
+  "強制彈窗被外部刪除後，可立即另開一般彈窗，原回應表已解除。"
+  (tf-popup-modal
+    (delete-frame frame t)
+    (let ((other (tf-popup-create #'ignore #'ignore)))
+      (should (= calls 1))
+      (should-not tf-popup-answers)
+      (should (eq origin (traceforge-popup-origin other)))
+      (tf-popup-released home origin))))
+
+(ert-deftest tf-popup-response-lost-origin ()
+  "原窗格消失時仍解除攔截，不觸發回應。"
+  (tf-popup
+    (let ((remaining (split-window-right)) (tf-popup-answers nil)
+          (frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame (tf-popup-response))
+      (delete-window origin)
+      (tf-popup-wait (lambda () (= calls 1)))
+      (should-not tf-popup-answers)
+      (should-not (frame-live-p frame))
+      (tf-popup-released home remaining))))
+
+(ert-deftest tf-popup-response-show-failure ()
+  "顯示失敗前已攔截輸入，失敗時釋放鍵盤和視窗。"
+  (tf-popup
+    (let ((frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)) blocked)
+      (traceforge-popup-size frame tf-popup-size)
+      (cl-letf (((symbol-function 'make-frame-visible)
+                 (lambda (&rest _)
+                   (setq blocked (not (eq (key-binding "z" t) #'self-insert-command)))
+                   (tf-popup-fail))))
+        (should (equal tf-popup-failure
+                       (error-message-string
+                        (should-error (traceforge-popup-show frame (tf-popup-response)))))))
+      (should blocked)
+      (should (= calls 1))
+      (should-not (frame-live-p frame))
+      (tf-popup-released home origin))))
+
+(ert-deftest tf-popup-response-cleanup-failure ()
+  "進入內容清理前先釋放鍵盤，即使清理失敗仍回復原視窗。"
+  (tf-popup
+    (let* (restored armed
+           (frame (tf-popup-create
+                   (lambda ()
+                     (setq restored (key-binding "z" t))
+                     (when armed (tf-popup-fail)))
+                   #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame (tf-popup-response))
+      (setq armed t)
+      (should (equal tf-popup-failure (error-message-string (should-error (traceforge-popup-close frame)))))
+      (should (eq restored #'self-insert-command))
+      (should-not (frame-live-p frame))
+      (tf-popup-released home origin))))
+
 (defun tf-popup-run ()
   "在原生視窗中執行共用彈窗測試。"
   (prefer-coding-system 'utf-8)

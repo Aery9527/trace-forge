@@ -10,6 +10,9 @@
 (defvar traceforge-popup--parent-size nil "上次配置時的主視窗尺寸。")
 (defvar traceforge-popup--watch nil "偵測主視窗最小化與外部關閉的計時器。")
 
+(defvar traceforge-popup--response nil "強制回應時由內容端指定的鍵位表。")
+(defvar traceforge-popup--release nil "解除本次暫時鍵位攔截的函式。")
+
 (defun traceforge-popup--make-frame (parameters)
   "用 PARAMETERS 建立子視窗，建立後的擴充函式中斷時回收該視窗。"
   ;; make-frame 會複製清單參數，未登記的符號可保留物件身分供 eq 辨識。
@@ -26,6 +29,8 @@
   "以 TITLE 建立隱藏子視窗，關閉時執行 CLEANUP，主視窗變更尺寸時執行 RESIZE。"
   (unless (and (stringp title) (not (string-blank-p title)) (functionp cleanup) (functionp resize))
     (user-error "請提供彈窗標題、清理及重排函式"))
+  (when (and traceforge-popup--response (frame-live-p traceforge-popup--frame))
+    (user-error "請先回應目前的彈窗"))
   (when traceforge-popup--frame (traceforge-popup-close traceforge-popup--frame))
   (let* ((origin (selected-window))
          (parent (window-frame origin))
@@ -72,10 +77,11 @@
       (cons (max 1 (- w border)) (max 1 (- h border))))))
 
 (defun traceforge-popup--check (frame)
-  "當 FRAME 或來源窗格消失，或主視窗已最小化時關閉彈窗。"
+  "當 FRAME 或來源窗格消失時關閉。僅一般模式在主視窗最小化時關閉。"
   (when (and (eq frame traceforge-popup--frame)
-             (not (and (frame-live-p frame) (window-live-p traceforge-popup--origin)
-                       (eq (frame-visible-p (window-frame traceforge-popup--origin)) t))))
+             (or (not (frame-live-p frame)) (not (window-live-p traceforge-popup--origin))
+                 (and (not traceforge-popup--response)
+                      (not (eq (frame-visible-p traceforge-popup--parent) t)))))
     (traceforge-popup-close frame)))
 
 (defun traceforge-popup--resized (parent)
@@ -111,15 +117,61 @@
             (when (eq (frame-focus-state parent) t) (x-focus-frame child)))
         (error (message "無法恢復搜尋視窗焦點  %s" (error-message-string err)))))))
 
-(defun traceforge-popup-show (frame)
-  "顯示已配置尺寸的 FRAME 並移入焦點。"
+(defun traceforge-popup--inside-p (position)
+  "檢查 POSITION 是否在目前彈窗的內容區。"
+  (let ((window (posn-window position)))
+    (and (window-live-p window) (eq (window-frame window) traceforge-popup--frame)
+         (not (posn-area position)))))
+
+(defun traceforge-popup--accept-p (event)
+  "僅接受 EVENT 為主視窗或彈窗的鍵盤輸入，或彈窗內的完整點擊。"
+  (if (consp event)
+      (and (mouse-event-p event)
+           (not (seq-intersection '(down drag) (event-modifiers event)))
+           (traceforge-popup--inside-p (event-start event))
+           (traceforge-popup--inside-p (event-end event)))
+    (memq (selected-frame) (list traceforge-popup--frame traceforge-popup--parent))))
+
+(defun traceforge-popup--respond ()
+  "依實體事件查詢回應表，略過未綁定的事件與其他視窗的點擊。"
+  (interactive)
+  (let ((event last-input-event))
+    (when (and traceforge-popup--response (frame-live-p traceforge-popup--frame)
+               (traceforge-popup--accept-p event))
+      (let* ((keys (vector event))
+             (command (lookup-key traceforge-popup--response keys)))
+        (when (commandp command)
+          (traceforge-popup--refocus)
+          (call-interactively command nil keys))))))
+
+(defun traceforge-popup--filter (command)
+  "小緩衝區作用時暫停攔截，其他時間交由 COMMAND 處理。"
+  (unless (active-minibuffer-window) command))
+
+(defun traceforge-popup--require-response (map)
+  "安裝 MAP 專用的暫時鍵位表，顯示前清除可能誤觸回應的輸入。"
+  (let ((set-transient-map-timeout nil)
+        (guard (define-keymap "<switch-frame>" #'handle-switch-frame
+                              "<t>" '(menu-item "" traceforge-popup--respond :filter traceforge-popup--filter))))
+    (setq traceforge-popup--response map
+          traceforge-popup--release (set-transient-map guard #'always))
+    (discard-input)))
+
+(defun traceforge-popup-show (frame &optional response-map)
+  "顯示已配置尺寸的 FRAME 並移入焦點，提供 RESPONSE-MAP 時須明確回應。"
   (traceforge-popup-origin frame)
+  (when (and response-map (not (and (keymapp response-map)
+                                    (commandp (lookup-key response-map [escape])))))
+    (user-error "回應鍵位表須指定 Escape 命令"))
+  (when (and traceforge-popup--watch (not (eq response-map traceforge-popup--response)))
+    (user-error "已顯示的彈窗不可更換回應模式"))
   (unless traceforge-popup--parent-size (user-error "請先設定彈窗大小"))
   (unless traceforge-popup--watch
     (let (ready)
       (unwind-protect
           (progn
-            (add-hook 'pre-command-hook #'traceforge-popup--outside)
+            (if response-map (traceforge-popup--require-response response-map)
+              (add-hook 'pre-command-hook #'traceforge-popup--outside))
             (add-hook 'window-size-change-functions #'traceforge-popup--resized)
             (make-frame-visible frame)
             (select-frame-set-input-focus frame)
@@ -132,6 +184,8 @@
 
 (defun traceforge-popup--detach ()
   "解除監看，先使彈窗識別失效，防止關閉期間重入。"
+  (when traceforge-popup--release (funcall traceforge-popup--release))
+  (setq traceforge-popup--release nil traceforge-popup--response nil)
   (remove-hook 'pre-command-hook #'traceforge-popup--outside)
   (remove-hook 'post-command-hook #'traceforge-popup--refocus)
   (remove-hook 'window-size-change-functions #'traceforge-popup--resized)

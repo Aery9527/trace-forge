@@ -280,7 +280,7 @@
           (push (string-remove-prefix "./" name) traceforge-search--paths))
         (setq start (1+ end)))
       (setq traceforge-search--fragment (substring data start))
-      (traceforge-search--schedule))))
+      (traceforge-search--schedule t))))
 
 (defun traceforge-search--finish (process _event)
   "清除已結束的 PROCESS，保留已收到的有效檔案。"
@@ -290,6 +290,7 @@
     (unless (and (eq (process-status process) 'exit)
                  (memq (process-exit-status process) '(0 1)))
       (setq traceforge-search--failure traceforge-search--failed))
+    (traceforge-search--unschedule)
     (traceforge-search--schedule)))
 
 (defun traceforge-search--start ()
@@ -407,10 +408,15 @@
     (cancel-timer traceforge-search--timer)
     (setq traceforge-search--timer nil)))
 
-(defun traceforge-search--schedule ()
-  "合併短時間內到達的檔案，只處理目前的查詢。"
+(defun traceforge-search--large-p ()
+  "已收到超過一千零二十四條路徑時，合併較多批次並允許中斷。"
+  (nthcdr 1024 traceforge-search--paths))
+
+(defun traceforge-search--schedule (&optional batch)
+  "大量檔案的中途資料 BATCH 合併更新，列舉結束與查詢重試優先。"
   (unless traceforge-search--timer
-    (setq traceforge-search--timer (run-at-time 0.02 nil #'traceforge-search--update))))
+    (let ((delay (if (and batch (traceforge-search--large-p)) 0.1 0.02)))
+      (setq traceforge-search--timer (run-at-time delay nil #'traceforge-search--update)))))
 
 (defun traceforge-search--changed (&rest _change)
   "輸入改變時不沿用舊選取。"
@@ -418,36 +424,40 @@
         traceforge-search--index 0)
   (traceforge-search--update))
 
-(defun traceforge-search--rank (path query)
-  "依 PATH 的檔名及目錄與 QUERY 的關係分組，最後一組保留給 flex。"
-  (let ((name (file-name-nondirectory path))
-        (case-fold-search t)
-        (literal (regexp-quote query)))
-    (cond ((string-equal-ignore-case name query) 0)
-          ((string-prefix-p query name t) 1)
-          ((string-match-p literal name) 2)
-          ((string-match-p literal path) 3)
-          (t 4))))
+(defun traceforge-search--candidates (query)
+  "用內建 flex 篩選 QUERY，僅在繪製可見列時標示命中位置。"
+  ;; Emacs 31 直接使用 flex 的內建比對函式。缺少此函式時走一般補全介面。
+  (let ((completion-ignore-case t))
+    (if (fboundp 'completion--flex-cost-gotoh)
+        (all-completions "" traceforge-search--paths
+                         (lambda (path) (completion--flex-cost-gotoh query path)))
+      (let* ((completion-styles '(flex))
+             (matches (completion-all-completions query traceforge-search--paths nil (length query))))
+        (cl-loop while (consp matches) collect (substring-no-properties (pop matches)))))))
 
-(defun traceforge-search--ordered (query)
-  "取得 QUERY 的內建 flex 補全，每一組依路徑排列。"
-  (let* ((completion-styles '(flex)) (completion-ignore-case t)
-         (matches (completion-all-completions query traceforge-search--paths nil (length query)))
-         (groups (make-vector 5 nil)))
-    (while (consp matches)
-      (let* ((path (substring-no-properties (pop matches)))
-             (rank (traceforge-search--rank path query)))
-        (push path (aref groups rank))))
-    (cl-loop for group across groups nconc (sort group #'string-lessp))))
+(defun traceforge-search--ordered (query root)
+  "分組排列符合 QUERY 的專案檔案，再以 ROOT 組成完整路徑。"
+  (let ((paths (sort (traceforge-search--candidates query) #'string-lessp))
+        (groups (make-vector 5 nil))
+        (literal (regexp-quote query))
+        (case-fold-search t))
+    ;; 由末往前分組，每組自動保留路徑順序。
+    (mapc (lambda (path)
+            (let* ((name (file-name-nondirectory path))
+                   (start (string-match-p literal name))
+                   (rank (cond ((eq start 0) (if (= (length query) (length name)) 0 1))
+                               (start 2) ((string-match-p literal path) 3) (t 4)))
+                   (item (cons 'file (concat root path))))
+              (aset groups rank (cons item (aref groups rank)))))
+          (nreverse paths))
+    (apply #'nconc (append groups nil))))
 
 (defun traceforge-search--files (query)
   "以相對路徑比對 QUERY，回傳工作台可使用的完整路徑。"
-  (let* ((root (traceforge-workbench-root))
-         (value (subst-char-in-string ?\\ ?/ query)))
+  (let ((value (subst-char-in-string ?\\ ?/ query)))
     (if (string-match-p "\\`[a-zA-Z]:/" value)
         (when (file-regular-p value) (list (cons 'file (expand-file-name value))))
-      (cl-loop for name in (traceforge-search--ordered value)
-               collect (cons 'file (expand-file-name name root))))))
+      (traceforge-search--ordered value (traceforge-workbench-root)))))
 
 (defun traceforge-search--matches (query)
   "依目前的分頁取得 QUERY 的候選項目。"
@@ -456,12 +466,16 @@
     (append (unless (eq traceforge-search--tab 'actions) (traceforge-search--files query))
             (unless (eq traceforge-search--tab 'files) (traceforge-search--actions query)))))
 
+(defconst traceforge-search--batch-memory (* 32 1024 1024)
+  "大量結果篩選期間的垃圾回收門檻下限，單位為位元組。")
+
 (defun traceforge-search--filter (query)
   "篩選 QUERY。大量檔案遇到新輸入時中斷，等下一次重繪再讀取最新文字。"
   (if (or (eq traceforge-search--tab 'actions) (string-empty-p query)
-          (not (nthcdr 1024 traceforge-search--paths)))
+          (not (traceforge-search--large-p)))
       (traceforge-search--matches query)
-    (let ((result (while-no-input (list (traceforge-search--matches query)))))
+    (let* ((gc-cons-threshold (max gc-cons-threshold traceforge-search--batch-memory))
+           (result (while-no-input (list (traceforge-search--matches query)))))
       (if (consp result)
           (car result)
         (traceforge-search--schedule)

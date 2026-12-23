@@ -342,6 +342,38 @@
     (should (= (buffer-size) (1+ (length before))))
     (should (equal before (string-replace "x" "" (buffer-string))))))
 
+(ert-deftest tf-edit-temporary-forward ()
+  "暫時反白保留正向選取的兩端，一般移動可解除。"
+  (tf-edit-visible
+    (tf-edit-select 2 4)
+    (traceforge-editing-temporary-selection)
+    (should (equal '(2 4) (list (mark) (point))))
+    (should (use-region-p))
+    (execute-kbd-macro [end])
+    (should-not (region-active-p))))
+
+(ert-deftest tf-edit-temporary-backward ()
+  "暫時反白保留反向選取，按 Shift 加方向鍵可以縮小範圍。"
+  (tf-edit-visible
+    (tf-edit-select 4 2)
+    (traceforge-editing-temporary-selection)
+    (should (equal '(4 2) (list (mark) (point))))
+    (should (use-region-p))
+    (execute-kbd-macro (kbd "S-<right>"))
+    (should (equal '(4 3) (list (mark) (point))))))
+
+(ert-deftest tf-edit-temporary-repeat ()
+  "多次設定暫時選取後只需移動一次，即可解除並還原模式。"
+  (tf-edit-visible
+    (let ((mode transient-mark-mode))
+      (tf-edit-select 2 4)
+      (traceforge-editing-temporary-selection)
+      (traceforge-editing-temporary-selection)
+      (should (use-region-p))
+      (execute-kbd-macro [end])
+      (should-not (region-active-p))
+      (should (eq mode transient-mark-mode)))))
+
 (ert-deftest tf-edit-select-end ()
   "全選後按 End 再輸入，保留原文。"
   (tf-edit-visible (tf-edit-follow "C-a <end>")))

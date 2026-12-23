@@ -1,16 +1,20 @@
 ;;; traceforge-editing.el --- 文字編輯 -*- lexical-binding: t; -*-
 (require 'traceforge-actions)
 
-(defun traceforge-editing--select (start end)
-  "選取 START 至 END，延續到下一個命令。"
-  (goto-char start)
-  (push-mark (point) t t)
-  (goto-char end)
+(defun traceforge-editing-temporary-selection ()
+  "讓目前選取在一般移動後解除。呼叫前須已啟用標記。"
   ;; 比照滑鼠反白，讓一般移動解除選取，Shift 移動則保留原起點。
   (unless (eq (car-safe transient-mark-mode) 'only)
     (setq-local transient-mark-mode
                 (cons 'only (unless (eq transient-mark-mode 'lambda) transient-mark-mode))))
   (setq deactivate-mark nil))
+
+(defun traceforge-editing--select (start end)
+  "選取 START 至 END，延續到下一個命令。"
+  (goto-char start)
+  (push-mark (point) t t)
+  (goto-char end)
+  (traceforge-editing-temporary-selection))
 
 (defun traceforge-editing-copy ()
   "複製選取，無選取時選取整行並保留整行貼上語意。"

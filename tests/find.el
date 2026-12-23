@@ -1010,6 +1010,80 @@
             (should (eq home (selected-frame))))
         (delete-frame other t)))))
 
+(defun tf-find-hit-close ()
+  "尋找第一個 Hello，關閉尋找列並確認選取。"
+  (tf-find-key tf-find-open)
+  (tf-find-write tf-find-hello)
+  (tf-find-key tf-find-escape)
+  (should (use-region-p))
+  (should (equal '(1 6) (tf-find-region (current-buffer)))))
+
+(ert-deftest tf-find-hit-end ()
+  "關閉尋找後按 End，輸入會接在行尾。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-find-sample "x") (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-next ()
+  "關閉尋找後按 F3 選取下一筆，按 End 再輸入會保留原文。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (tf-find-key tf-find-next)
+    (should (equal '(8 13) (tf-find-region file)))
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-find-sample "x") (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-left ()
+  "關閉尋找後用向左鍵解除選取，再輸入只會多一個字。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (execute-kbd-macro [left ?x])
+    (should (= (buffer-size) (1+ (length tf-find-sample))))
+    (should (equal tf-find-sample (string-replace "x" "" (tf-find-text file))))))
+
+(ert-deftest tf-find-hit-shift ()
+  "關閉尋找後用 Shift 加向左鍵縮小第一筆選取。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (execute-kbd-macro (kbd "S-<left> x"))
+    (should (equal "xo, Hello!" (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-replace ()
+  "關閉尋找後直接輸入會取代第一筆。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (execute-kbd-macro "x")
+    (should (equal "x, Hello!" (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-switch ()
+  "關閉尋找後切回工作台，輸入會取代第一筆。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (execute-kbd-macro (vector (list 'switch-frame (selected-frame))))
+    (execute-kbd-macro "x")
+    (should (equal "x, Hello!" (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-zero ()
+  "行首零長度命中後到行尾輸入，不會取代原文。"
+  (tf-find tf-find-sample
+    (tf-find-key tf-find-open)
+    (traceforge-find-toggle-regexp)
+    (tf-find-write "^")
+    (should (equal tf-find-single (traceforge-find--status)))
+    (tf-find-key tf-find-escape)
+    (should (= 1 (point)))
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-find-sample "x") (tf-find-text file)))))
+
+(ert-deftest tf-find-hit-ring ()
+  "重複尋找下一筆不會向標記環加入項目。"
+  (tf-find tf-find-sample
+    (tf-find-hit-close)
+    (let ((size (length mark-ring)))
+      (dotimes (_ 4) (tf-find-key tf-find-next))
+      (should (= size (length mark-ring))))))
+
 (defun tf-find-run ()
   "在原生 GUI 執行檔內尋找與取代測試。"
   (prefer-coding-system 'utf-8)

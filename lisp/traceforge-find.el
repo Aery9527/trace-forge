@@ -128,7 +128,7 @@
         (setq traceforge-find--zero
               (and (= (car hit) (cadr hit)) (traceforge-find--coordinate (point))))
         (set-mark (car hit))
-        (setq deactivate-mark nil)
+        (traceforge-editing-temporary-selection)
         (unless (pos-visible-in-window-p) (recenter)))
        (traceforge-find--timer (deactivate-mark))
        (traceforge-find--origin

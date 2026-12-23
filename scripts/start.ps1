@@ -27,6 +27,17 @@ function Resolve-WorkspacePath([string]$Name, [string]$Base) {
     return [IO.Path]::GetFullPath($Name, $Base)
 }
 
+# 只依序檢查完整路徑，避免相對目錄指向目前開啟的專案。
+function Find-EmacsOnPath {
+    foreach ($item in ([string]$env:PATH).Split(';')) {
+        $dir = $item.Trim('"').Replace('\', '/')
+        if (![IO.Path]::IsPathFullyQualified($dir)) { continue }
+        if ($dir -notmatch '^(?:[A-Za-z]:/|//(?!\./)[^/?:]+/[^/:]+)') { continue }
+        $file = [IO.Path]::Combine($dir, 'emacs.exe')
+        if ([IO.File]::Exists($file)) { return $file }
+    }
+}
+
 # 找出指定的 Emacs 或第一個可用候選，避免誤用不同版本。
 function Find-TraceForgeEmacs([string]$Installation, [string]$Runtime) {
     $relative = 'bin/emacs.exe'
@@ -37,7 +48,7 @@ function Find-TraceForgeEmacs([string]$Installation, [string]$Runtime) {
     } elseif ([IO.File]::Exists($private)) {
         $candidate = $private
     } else {
-        $candidate = (Get-Command emacs.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+        $candidate = Find-EmacsOnPath
     }
     if (!$candidate -or ![IO.File]::Exists($candidate)) {
         throw "找不到 emacs.exe，請用 -EmacsHome 指定 GNU Emacs 安裝目錄。$candidate"

@@ -66,6 +66,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['TF_VC_SECOND'] = $script:vcSecond
+    $info.Environment['TF_CHECK_TOOLS'] = $script:checkTools
     $info.Environment['PATH'] = $SearchPath
     foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
         $info.ArgumentList.Add($arg)
@@ -219,6 +220,68 @@ Test-LaunchCase '初始檔及後續開檔均停用內建版本控制後端' {
         }
     } finally {
         $script:vcSecond = $null
+    }
+}
+
+# 只檢查空白檔案的搜尋結果，不啟動這些檔案。
+$pathProject = [IO.Directory]::CreateDirectory("$temp/查找工具").FullName
+$toolsFirst = [IO.Directory]::CreateDirectory("$temp/工具 A").FullName
+$toolsNext = [IO.Directory]::CreateDirectory("$temp/工具 B").FullName
+foreach ($dir in @($pathProject, "$pathProject/sub", $toolsFirst, $toolsNext)) {
+    [void][IO.Directory]::CreateDirectory($dir)
+    [IO.File]::WriteAllText("$dir/rg.exe", '')
+}
+[IO.File]::WriteAllText("$pathProject/emacs.exe", '')
+[IO.File]::WriteAllText("$pathProject/$inputName", '測試')
+$relativeTools = '.;;sub;.\sub;\tools;C:sub;~'
+
+Test-LaunchCase '啟動器不從相對項目找 Emacs' {
+    $workspace = $pathProject
+    Assert-LaunchRejected @() '找不到.*emacs.exe' '.'
+}
+Test-LaunchCase '啟動器略過專案內的相對候選並選用絕對目錄' {
+    $workspace = $pathProject
+    $script:checkTools = 'yes'
+    try {
+        $view = Receive-LaunchWindow (Invoke-LaunchFixture $fromFile ".;$bin")
+        Assert-SamePath $view.tools.emacs ([IO.Path]::GetFullPath($exe))
+    } finally {
+        $script:checkTools = $null
+    }
+}
+
+# 檢查初始讀檔與工作台就緒時的實際搜尋結果及環境。
+function Assert-ToolPaths($State, [string]$SearchPath, [string]$Expected) {
+    if (!$State.dirs -or $State.path -cne "$PSHOME;$SearchPath") { throw "搜尋路徑變更 $($State.path)" }
+    foreach ($dir in $State.dirs) {
+        if (!$dir -or ![IO.Path]::IsPathFullyQualified($dir)) {
+            throw "保留相對項目 [$dir]，找到 $($State.rg)"
+        }
+    }
+    if ($Expected) {
+        Assert-SamePath $State.rg $Expected
+    } elseif ($State.rg) {
+        throw "不應找到工具 $($State.rg)"
+    }
+}
+
+foreach ($absolute in @($false, $true)) {
+    Test-LaunchCase "工具搜尋排除相對項目且保留優先順序，提供完整目錄 $absolute" {
+        $workspace = $pathProject
+        $path = $absolute ? "$relativeTools;$toolsFirst;$toolsNext" : $relativeTools
+        $target = $absolute ? (Join-Path $toolsFirst 'rg.exe') : ''
+        $script:checkTools = 'yes'
+        try {
+            $view = Receive-LaunchWindow (Invoke-LaunchFixture ($fromFile + @('-EmacsHome', $EmacsHome)) $path)
+            Assert-SamePath $view.file (Join-Path $workspace $inputName)
+            Assert-ToolPaths $view.tools.initial $path $target
+            Assert-ToolPaths $view.tools.ready $path $target
+            if (!$view.tools.unc -or !$view.navigation -or $view.tools.ready.program -ne $view.tools.ready.rg) {
+                throw "路徑判斷或工具解析錯誤 $($view.tools.ready.program)"
+            }
+        } finally {
+            $script:checkTools = $null
+        }
     }
 }
 

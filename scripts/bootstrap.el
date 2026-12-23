@@ -157,12 +157,23 @@
         ("traceforge-find-window.el" (traceforge-find-window-mode 1))
         ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))))))
 
+(defun traceforge-launch--tool-directory-p (directory)
+  "判斷 DIRECTORY 是否為完整的磁碟機或 UNC 目錄，不存取目標。"
+  (and (stringp directory)
+       (let ((path (subst-char-in-string ?\\ ?/ directory)))
+         (and (not (string-prefix-p "//./" path))
+              (string-match-p (rx bos (or (seq (in "A-Za-z") ":/")
+                                          (seq "//" (+ (not (any "/?:"))) "/" (+ (not (any "/:"))))))
+                              path)))))
+
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
       vc-handled-backends nil
       enable-local-variables nil
       enable-local-eval nil
       enable-dir-local-variables nil)
+;; 相對項目會隨目前文件目錄改變，可能選到專案內的程式。
+(setq exec-path (seq-filter #'traceforge-launch--tool-directory-p exec-path))
 (prefer-coding-system 'utf-8)
 
 (condition-case failure

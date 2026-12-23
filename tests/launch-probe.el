@@ -162,10 +162,32 @@
                 :opened (and inspect (traceforge-test-find-open key))))
       ((error quit) (list :issue (error-message-string failure))))))
 
+(defvar-local traceforge-test-first-tools nil "初始開檔時的工具搜尋路徑。")
+
+(defun traceforge-test-tools ()
+  "記錄實際的執行檔搜尋順序與解析結果，不執行檔案。"
+  (list :dirs (vconcat exec-path) :path (getenv "PATH")
+        :rg (executable-find "rg")
+        :program (when (fboundp 'traceforge-text-search-program)
+                   (traceforge-text-search-program))))
+
+(defun traceforge-test-tool-state ()
+  "取得初始與目前的搜尋狀態及 Emacs 安裝位置。"
+  (when (equal (getenv "TF_CHECK_TOOLS") "yes")
+    (list :initial traceforge-test-first-tools :ready (traceforge-test-tools)
+          :emacs (expand-file-name (file-name-with-extension invocation-name "exe") invocation-directory)
+          :unc (and (fboundp 'traceforge-launch--tool-directory-p)
+                    (traceforge-launch--tool-directory-p "//server/share")
+                    (traceforge-launch--tool-directory-p "\\\\server\\share\\tools")
+                    (not (traceforge-launch--tool-directory-p "//server/"))
+                    (not (traceforge-launch--tool-directory-p "//")) t))))
+
 (defvar-local traceforge-test-vc-state nil "檔案開啟時的版本控制設定。")
 
 (defun traceforge-test-record-vc ()
   "記下檔案剛開啟時是否停用目前與預設的版本控制後端。"
+  (when (equal (getenv "TF_CHECK_TOOLS") "yes")
+    (setq traceforge-test-first-tools (traceforge-test-tools)))
   (setq traceforge-test-vc-state
         (list :file buffer-file-name :off (null vc-handled-backends)
               :defaultOff (null (default-value 'vc-handled-backends)))))
@@ -195,7 +217,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
-                       :core (traceforge-test-core)
+                       :core (traceforge-test-core) :tools (traceforge-test-tool-state)
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
                        :path (traceforge-test-find-in-path)

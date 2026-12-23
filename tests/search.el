@@ -1392,6 +1392,82 @@
     (tf-search-key tf-search-enter)
     (should (eq traceforge-search--tab 'symbols))))
 
+(defconst tf-search-page 950 "繁體中文系統字碼頁。")
+(defconst tf-search-path-error "系統字碼頁" "路徑無法表示的診斷。")
+(defconst tf-search-unicode-dir "目錄 😀 𠮷" "需要短名的目錄。")
+(defconst tf-search-accent "caféx" "不能在繁中系統字碼頁往返的短目錄名。")
+
+(defun tf-search-check-fallback (diagnostic)
+  "驗證列舉未執行且顯示 DIAGNOSTIC，動作和最近檔案仍可用。"
+  (let ((started nil))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (setq started t) (signal 'file-error '("不該啟動")))))
+      (tf-search-key tf-search-files)
+      (tf-search-write tf-search-query)
+      (should-not started)
+      (should (frame-live-p traceforge-search--frame))
+      (should-not (tf-search-paths))
+      (should (string-search diagnostic (tf-search-screen)))
+      (tf-search-key tf-search-actions)
+      (tf-search-write tf-search-copy)
+      (should (string-search tf-search-copy (tf-search-screen)))
+      (tf-search-key tf-search-recent)
+      (tf-search-wait)
+      (should (tf-search-paths)))))
+
+(ert-deftest tf-search-directory-missing ()
+  "目錄已消失時保留彈窗並提示列舉失敗。"
+  (tf-search
+    (tf-search-history other third main)
+    (let ((missing (file-name-as-directory (expand-file-name "gone" root))))
+      (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () missing)))
+        (tf-search-check-fallback tf-search-failed)))))
+
+(ert-deftest tf-search-directory-unavailable ()
+  "無短名或短名仍無法往返時，不啟動行程。"
+  (tf-search
+    (tf-search-history other third main)
+    (let* ((w32-ansi-code-page tf-search-page)
+           (folder (file-name-as-directory (expand-file-name tf-search-accent root))))
+      (make-directory folder)
+      (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () folder)))
+        (dolist (name (list nil folder))
+          (cl-letf (((symbol-function 'w32-short-file-name) (lambda (_) name)))
+            (tf-search-check-fallback tf-search-path-error)
+            (tf-search-key tf-search-escape)))))))
+
+(ert-deftest tf-search-directory-neighbor ()
+  "實際的 caféx 旁有 cafex 時，不允許查錯專案。"
+  (skip-unless (= w32-ansi-code-page tf-search-page))
+  (tf-search
+    (tf-search-history other third main)
+    (let ((folder (file-name-as-directory (expand-file-name tf-search-accent root))))
+      (make-directory folder)
+      (tf-search-create root (concat "cafex/" tf-search-other))
+      (skip-unless (string-search tf-search-accent (or (w32-short-file-name folder) "")))
+      (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () folder)))
+        (tf-search-check-fallback tf-search-path-error)))))
+
+(ert-deftest tf-search-directory-long ()
+  "Windows 提供可用的短名時，搜尋、顯示和開啟仍使用完整原名。"
+  (skip-unless (= w32-ansi-code-page tf-search-page))
+  (let ((outer (make-temp-file "tf-name-" t)))
+    (unwind-protect
+        (let ((temporary-file-directory (file-name-as-directory (expand-file-name tf-search-unicode-dir outer))))
+          (make-directory temporary-file-directory)
+          (let ((short (w32-short-file-name temporary-file-directory)))
+            (skip-unless (and short (equal short (decode-coding-string
+                                                   (encode-coding-string short 'cp950) 'cp950)))))
+          (tf-search
+            (tf-search-key tf-search-files)
+            (tf-search-write tf-search-query)
+            (should (equal (tf-search-paths) (list other third)))
+            (should (string-search tf-search-query (tf-search-screen)))
+            (tf-search-key tf-search-enter)
+            (should (equal buffer-file-name other))
+            (should (string-search tf-search-unicode-dir buffer-file-name))))
+      (delete-directory outer t))))
+
 (defun tf-search-run ()
   "在原生視窗執行全域導覽測試。"
   (prefer-coding-system 'utf-8)

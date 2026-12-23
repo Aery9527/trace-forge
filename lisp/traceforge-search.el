@@ -320,21 +320,27 @@
     (traceforge-search--unschedule)
     (traceforge-search--schedule)))
 
+(defun traceforge-search--enumerate (program directory)
+  "在 DIRECTORY 啟動 PROGRAM，回傳列舉專案相對路徑的行程。"
+  (let ((default-directory (file-name-as-directory directory)))
+    (make-process
+     :name "TraceForge files" :connection-type 'pipe :noquery t
+     :coding 'utf-8-unix :stderr (setq traceforge-search--stderr
+                                    (generate-new-buffer " *File diagnostics*"))
+     :command (list program "--no-config" "--files" "--hidden" "--no-require-git"
+                    "--null" "--glob" "!.git" "--" ".")
+     :filter #'traceforge-search--collect :sentinel #'traceforge-search--finish)))
+
 (defun traceforge-search--start ()
   "使用獨立的參數列舉專案，不將使用者查詢傳給外部程式。"
   (setq traceforge-search--started t)
   (condition-case err
-      (if-let* ((rg (traceforge-text-search-program)))
-          (let ((default-directory (traceforge-workbench-root)))
-            (setq traceforge-search--process
-                  (make-process
-                   :name "TraceForge files" :connection-type 'pipe :noquery t
-                   :coding 'utf-8-unix :stderr (setq traceforge-search--stderr
-                                                  (generate-new-buffer " *File diagnostics*"))
-                   :command (list rg "--no-config" "--files" "--hidden" "--no-require-git"
-                                  "--null" "--glob" "!.git" "--" ".")
-                   :filter #'traceforge-search--collect :sentinel #'traceforge-search--finish)))
-        (setq traceforge-search--failure "找不到 rg"))
+      (let* ((rg (traceforge-text-search-program))
+             (directory (and rg (traceforge-text-search-directory (traceforge-workbench-root)))))
+        (cond ((not rg) (setq traceforge-search--failure "找不到 rg"))
+              ((not directory)
+               (setq traceforge-search--failure "系統字碼頁無法表示專案路徑，且沒有可用的短路徑"))
+              (t (setq traceforge-search--process (traceforge-search--enumerate rg directory)))))
     (file-error
      (setq traceforge-search--failure
            (concat traceforge-search--failed "  " (error-message-string err))))))

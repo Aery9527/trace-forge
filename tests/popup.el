@@ -44,7 +44,104 @@
 (defun tf-popup-monitors ()
   "取得彈窗模組掛在主視窗上的監看函式和計時器。"
   (seq-filter (lambda (fn) (and (symbolp fn) (string-prefix-p "traceforge-popup-" (symbol-name fn))))
-              (append pre-command-hook window-size-change-functions (mapcar #'timer--function timer-list))))
+              (append pre-command-hook post-command-hook window-size-change-functions (mapcar #'timer--function timer-list))))
+
+(defun tf-popup-switch (frame)
+  "處理切至 FRAME 的事件並執行命令結束時的監看。"
+  (let ((this-command #'handle-switch-frame)
+        (last-input-event (list 'switch-frame frame)))
+    (handle-switch-frame last-input-event)
+    (run-hooks 'post-command-hook)))
+
+(ert-deftest tf-popup-route-lifetime ()
+  "開窗後轉送主視窗的輸入，暫時選取主視窗不改變轉送，重開不殘留。"
+  (tf-popup
+    (dotimes (_ 2)
+      (let ((frame (tf-popup-ready)))
+        (should (eq (frame-focus home) frame))
+        (with-selected-frame home (should (eq (selected-frame) home)))
+        (should (eq (frame-focus home) frame))
+        (traceforge-popup-close frame)
+        (should-not (frame-focus home))
+        (should-not (tf-popup-monitors))))))
+
+(ert-deftest tf-popup-route-input ()
+  "重啟主視窗後焦點回到查詢，後續文字不改變原文件。"
+  (tf-popup
+    (let* ((source (current-buffer)) (tick (buffer-chars-modified-tick))
+           (frame (tf-popup-ready)) (query (generate-new-buffer " *Test query*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer query)
+            (insert "xyz")
+            (goto-char 2)
+            (push-mark (point-max) t t)
+            (tf-popup-switch home)
+            (should (eq (selected-frame) frame))
+            (should (eq (frame-focus home) frame))
+            (should (eq query (current-buffer)))
+            (should (= 2 (point)))
+            (should (and mark-active (= 4 (mark))))
+            (deactivate-mark)
+            (execute-kbd-macro "he")
+            (should (equal (buffer-string) "xheyz"))
+            (should (= tick (buffer-chars-modified-tick source))))
+        (kill-buffer query)))))
+
+(ert-deftest tf-popup-route-background ()
+  "切換時只在主視窗確有系統焦點時要求移回，不搶走其他程式的焦點。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)) requested)
+      (dolist (state '(nil unknown t))
+        (let ((focus (symbol-function 'frame-focus-state)))
+          (setq requested nil)
+          (select-frame home)
+          (cl-letf (((symbol-function 'frame-focus-state)
+                     (lambda (&optional target) (if (eq target home) state (funcall focus target))))
+                    ((symbol-function 'x-focus-frame)
+                     (lambda (target &optional _) (setq requested target))))
+            (run-hooks 'post-command-hook)))
+        (should (eq frame (selected-frame)))
+        (should (eq frame (frame-focus home)))
+        (should (eq requested (and (eq state t) frame)))))))
+
+(ert-deftest tf-popup-route-exceptions ()
+  "不打斷其他頂層視窗或小緩衝區，結束後恢復保護。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready)) (other (make-frame '((visibility . nil)))))
+      (unwind-protect
+          (progn
+            (select-frame other)
+            (run-hooks 'post-command-hook)
+            (should (eq (selected-frame) other))
+            (select-frame home)
+            (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () (minibuffer-window home))))
+              (run-hooks 'post-command-hook)
+              (should (eq (selected-frame) home)))
+            (run-hooks 'post-command-hook)
+            (should (eq (selected-frame) frame))
+            (should (eq (frame-focus home) frame))
+            (select-frame home)
+            (traceforge-popup-close frame)
+            (should-not (frame-focus home)))
+        (delete-frame other t)))))
+
+(ert-deftest tf-popup-route-abort ()
+  "轉送建立後顯示中斷，解除轉送與監看，還原原窗格。"
+  (tf-popup
+    (let ((frame (tf-popup-create #'ignore #'ignore))
+          (redirect (symbol-function 'redirect-frame-focus)))
+      (traceforge-popup-size frame tf-popup-size)
+      (cl-letf (((symbol-function 'redirect-frame-focus)
+                 (lambda (target &optional destination)
+                   (funcall redirect target destination)
+                   (when (and (eq target home) (eq destination frame)) (tf-popup-fail)))))
+        (should (equal tf-popup-failure
+                       (error-message-string (should-error (traceforge-popup-show frame))))))
+      (should-not (frame-focus home))
+      (should-not (frame-live-p frame))
+      (should (eq (selected-window) origin))
+      (should-not (tf-popup-monitors)))))
 
 (ert-deftest tf-popup-lifecycle ()
   "建立時隱藏，顯示時移入焦點，關閉時保留原選取且只清理一次。"
@@ -188,6 +285,7 @@
     (let ((frame (tf-popup-ready)))
       (delete-window origin)
       (tf-popup-wait (lambda () (= calls 1)))
+      (should-not (frame-focus home))
       (should-not (frame-live-p frame))
       (should-not (tf-popup-monitors)))))
 
@@ -197,6 +295,7 @@
     (let ((frame (tf-popup-ready)))
       (delete-frame frame t)
       (tf-popup-wait (lambda () (= calls 1)))
+      (should-not (frame-focus home))
       (traceforge-popup-close frame)
       (should (= calls 1))
       (should (eq origin (selected-window)))

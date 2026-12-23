@@ -3,6 +3,7 @@
 
 (defvar traceforge-popup--frame nil "目前唯一的子視窗，亦用來辨識過期要求。")
 (defvar traceforge-popup--origin nil "開啟子視窗前的窗格。")
+(defvar traceforge-popup--parent nil "顯示期間轉送按鍵的主視窗，原窗格刪除後仍可解除轉送。")
 (defvar traceforge-popup--scale 1.0 "建立子視窗時的縮放比例。")
 (defvar traceforge-popup--cleanup nil "關閉時清理內容的函式。")
 (defvar traceforge-popup--resize nil "主視窗大小變更時的重排函式。")
@@ -97,6 +98,19 @@
         (traceforge-popup-close traceforge-popup--frame)
         (redisplay t)))))
 
+(defun traceforge-popup--refocus ()
+  "從主視窗切回仍然開啟的彈窗，保留使用者對其他視窗及小緩衝區的操作。"
+  (let ((parent traceforge-popup--parent) (child traceforge-popup--frame))
+    (when (and (eq (selected-frame) parent) (frame-live-p child)
+               (not (active-minibuffer-window)))
+      ;; Windows 重新啟用主視窗時，Emacs 的 switch-frame 會改寫焦點轉送。
+      (condition-case err
+          (progn
+            (select-frame child)
+            (redirect-frame-focus parent child)
+            (when (eq (frame-focus-state parent) t) (x-focus-frame child)))
+        (error (message "無法恢復搜尋視窗焦點  %s" (error-message-string err)))))))
+
 (defun traceforge-popup-show (frame)
   "顯示已配置尺寸的 FRAME 並移入焦點。"
   (traceforge-popup-origin frame)
@@ -109,6 +123,9 @@
             (add-hook 'window-size-change-functions #'traceforge-popup--resized)
             (make-frame-visible frame)
             (select-frame-set-input-focus frame)
+            (setq traceforge-popup--parent (frame-parent frame))
+            (redirect-frame-focus traceforge-popup--parent frame)
+            (add-hook 'post-command-hook #'traceforge-popup--refocus 70)
             (setq traceforge-popup--watch (run-at-time 0.2 0.2 #'traceforge-popup--check frame)
                   deactivate-mark nil ready t))
         (unless ready (traceforge-popup-close frame))))))
@@ -116,9 +133,12 @@
 (defun traceforge-popup--detach ()
   "解除監看，先使彈窗識別失效，防止關閉期間重入。"
   (remove-hook 'pre-command-hook #'traceforge-popup--outside)
+  (remove-hook 'post-command-hook #'traceforge-popup--refocus)
   (remove-hook 'window-size-change-functions #'traceforge-popup--resized)
+  (when (frame-live-p traceforge-popup--parent)
+    (redirect-frame-focus traceforge-popup--parent nil))
   (when traceforge-popup--watch (cancel-timer traceforge-popup--watch))
-  (setq traceforge-popup--frame nil traceforge-popup--origin nil
+  (setq traceforge-popup--frame nil traceforge-popup--origin nil traceforge-popup--parent nil
         traceforge-popup--cleanup nil traceforge-popup--resize nil
         traceforge-popup--watch nil traceforge-popup--parent-size nil))
 

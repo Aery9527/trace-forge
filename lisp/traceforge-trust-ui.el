@@ -8,6 +8,7 @@
 
 (defconst traceforge-trust-ui--id "ShowTrustProjectDialog" "全域信任動作。")
 (defconst traceforge-trust-ui--title-height 42 "確認窗標題列的邏輯高度。")
+(defconst traceforge-trust-ui--first-height 50 "首次詢問的標題列邏輯高度。")
 (defconst traceforge-trust-ui--line 22 "內文每行的邏輯高度。")
 (defconst traceforge-trust-ui--banner-height 40 "安全模式提示的邏輯高度。")
 (defconst traceforge-trust-ui--trust "Trust project…" "文件提示的確認入口。")
@@ -35,7 +36,7 @@
 (defun traceforge-trust-ui--space (width height)
   "指定實體寬 WIDTH 和邏輯高 HEIGHT 的留白。"
   (propertize " " 'display `(space :width (,(max 1 width)) :height (,(traceforge-trust-ui--px height))
-                                :ascent ,(cond ((= height traceforge-trust-ui--title-height) 78)
+                                :ascent ,(cond ((memq height (list traceforge-trust-ui--title-height traceforge-trust-ui--first-height)) 78)
                                                ((= height traceforge-trust-ui--line) 72)
                                                (t 64)))))
 
@@ -62,7 +63,11 @@
             (when (equal choice '(preview))
               (setq traceforge-trust-ui--issue "無法讀取 trust.json，請稍後重試。")))
         (user-error (setq traceforge-trust-ui--issue (error-message-string err)))))
-    (eq (car choice) 'trusted)))
+    (car choice)))
+
+(defun traceforge-trust-ui--trusted-p ()
+  "重讀目前專案的信任選擇，只接受明確或繼承的信任。"
+  (eq (traceforge-trust-ui--read) 'trusted))
 
 (defun traceforge-trust-ui--options ()
   "依可用操作與錯誤決定各種提示的最小寬度。"
@@ -136,7 +141,7 @@
 
 (defun traceforge-trust-ui--refresh ()
   "啟用或選擇變更後更新目前專案。"
-  (when traceforge-trust-ui--root (traceforge-trust-ui--notice (traceforge-trust-ui--read))))
+  (when traceforge-trust-ui--root (traceforge-trust-ui--notice (traceforge-trust-ui--trusted-p))))
 
 (defconst traceforge-trust-ui--warning
   "Project tools may execute potentially malicious code from this folder. If you don't trust the source, stay in safe mode."
@@ -151,6 +156,9 @@
   "不連線的本機說明。")
 (defconst traceforge-trust-ui--blue "#3871e1" "Islands 預設按鈕的底色。")
 (defconst traceforge-trust-ui--order '(trust stay help) "確認頁的焦點順序。")
+(defvar traceforge-trust-ui--first nil "目前是否從首次詢問進入。")
+(defvar traceforge-trust-ui--parent nil "首次詢問時可供信任的上層目錄。")
+(defvar traceforge-trust-ui--checked nil "首次詢問是否已勾選上層。")
 (defvar traceforge-trust-ui--buffer nil "用於目前彈窗的專用緩衝區。")
 (defvar traceforge-trust-ui--origin nil "開窗當下的專案根。")
 (defvar traceforge-trust-ui--page nil "目前頁面，確認、直接開啟的說明或確認頁的說明。")
@@ -163,13 +171,50 @@
 (defvar traceforge-trust-ui--count 0 "可見內文行數。")
 (defvar traceforge-trust-ui--room nil "目前內容區可用的邏輯寬高。")
 
+(defun traceforge-trust-ui--literal (path)
+  "將 PATH 內的雙向控制字元顯示為字碼。"
+  (replace-regexp-in-string "[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+                            (lambda (match) (format "[U+%04X]" (aref match 0)))
+                            (substring-no-properties path) t t))
+
+(defun traceforge-trust-ui--cut (name count)
+  "保留 NAME 頭尾合計 COUNT 個字元。"
+  (concat (substring name 0 (/ (1+ count) 2)) "…"
+          (substring name (- (length name) (/ count 2)))))
+
+(defun traceforge-trust-ui--label (path template margin)
+  "將 PATH 的末段填入 TEMPLATE，預留 MARGIN 邏輯像素並附完整路徑。"
+  (let* ((full (traceforge-trust-ui--literal path))
+         (name (file-name-nondirectory (directory-file-name full)))
+         (width (traceforge-trust-ui--px (- (car traceforge-trust-ui--room) margin)))
+         (low 0) (high (length name)))
+    (while (< low high)
+      (let* ((mid (/ (+ low high 1) 2))
+             (label (format template (traceforge-trust-ui--cut name mid))))
+        (if (<= (traceforge-trust-ui--measure label) width) (setq low mid) (setq high (1- mid)))))
+    (propertize (format template (if (<= (traceforge-trust-ui--measure (format template name)) width)
+                                     name (traceforge-trust-ui--cut name low)))
+                'help-echo full)))
+
+(defun traceforge-trust-ui--heading ()
+  "回傳依頁面及專案決定的標題。"
+  (cond ((not (eq traceforge-trust-ui--page 'confirm)) "Safe Mode")
+        (traceforge-trust-ui--first (traceforge-trust-ui--label traceforge-trust-ui--origin "Trust and Open Project '%s'?" 116))
+        (t "Trust Project?")))
+
+(defun traceforge-trust-ui--paths ()
+  "首次詢問的說明頁列出完整的可選目錄。"
+  (when traceforge-trust-ui--first
+    (list (concat "專案  " (traceforge-trust-ui--literal traceforge-trust-ui--origin))
+          (when traceforge-trust-ui--parent (concat "上層  " (traceforge-trust-ui--literal traceforge-trust-ui--parent))))))
+
 (defun traceforge-trust-ui--body ()
   "回傳目前頁面的純文字。"
   (if (eq traceforge-trust-ui--page 'confirm)
       (string-join (delq nil (list (and traceforge-trust-ui--wait "請停止按鍵一秒後再確認")
                                    traceforge-trust-ui--error traceforge-trust-ui--warning)) "\n")
-    (string-join (append (delq nil (list traceforge-trust-ui--issue
-                                         (unless traceforge-trust-ui--allowed traceforge-trust-ui--limit)))
+    (string-join (append (delq nil (append (list traceforge-trust-ui--issue (unless traceforge-trust-ui--allowed traceforge-trust-ui--limit))
+                                               (traceforge-trust-ui--paths)))
                          traceforge-trust-ui--guide) "\n")))
 
 (defun traceforge-trust-ui--break (text width)
@@ -191,49 +236,73 @@
       (while (> (length line) 0)
         (let ((end (traceforge-trust-ui--break line width)))
           (push (substring line 0 end) rows)
-          (setq line (string-trim-left (substring line end))))))
+          (setq line (if (and traceforge-trust-ui--first (eq traceforge-trust-ui--page 'details)) (substring line end)
+                       (string-trim-left (substring line end)))))))
     (nreverse rows)))
 
 (defun traceforge-trust-ui--align (distance)
   "以 DISTANCE 邏輯像素自右側對齊。"
   (propertize " " 'display `(space :align-to (- right (,(traceforge-trust-ui--px distance))))))
 
+(defun traceforge-trust-ui--face (id)
+  "依焦點和主題決定 ID 的邊框及底色。"
+  (let* ((dark (equal (plist-get (traceforge-appearance-current) :theme) "Islands Dark"))
+         (edge (cond ((eq id traceforge-trust-ui--focus) (if dark "#f7f8f9" "#191a1c"))
+                     ((eq id 'parent) (face-background 'mode-line))
+                     (t (if dark "#40434a" "#d1d3d9"))))
+         (width (traceforge-trust-ui--px (if (eq id traceforge-trust-ui--focus) 2 1))))
+    `(:box (:line-width ,(- width) :color ,edge)
+           ,@(when (eq id 'trust) (list :foreground "#ffffff" :background traceforge-trust-ui--blue)))))
+
 (defun traceforge-trust-ui--button (id label width)
   "將 LABEL 置中於 WIDTH 邏輯像素的 ID 按鈕。"
-  (let* ((side (traceforge-trust-ui--space (/ (- (traceforge-trust-ui--px width) (traceforge-trust-ui--measure label)) 2) 25))
-         (dark (equal (plist-get (traceforge-appearance-current) :theme) "Islands Dark"))
-         (edge (if (eq id traceforge-trust-ui--focus)
-                   (if dark "#f7f8f9" "#191a1c")
-                 (if dark "#40434a" "#d1d3d9")))
-         (face `(:box (:line-width ,(- (traceforge-trust-ui--px (if (eq id traceforge-trust-ui--focus) 2 1))) :color ,edge)
-                       ,@(when (eq id 'trust) (list :foreground "#ffffff" :background traceforge-trust-ui--blue)))))
-    (propertize (concat side label side) 'face face 'traceforge-trust-ui-button id
-                'pointer 'hand 'mouse-face '(:underline t))))
+  (let ((side (traceforge-trust-ui--space (/ (- (traceforge-trust-ui--px width) (traceforge-trust-ui--measure label)) 2) 25)))
+    (propertize (concat side label side) 'face (traceforge-trust-ui--face id) 'traceforge-trust-ui-button id
+                'pointer 'hand)))
 
 (defun traceforge-trust-ui--title ()
-  "繪製警告圖示、標題與關閉按鈕。"
-  (insert (traceforge-trust-ui--space (traceforge-trust-ui--px 20) traceforge-trust-ui--title-height)
-          (traceforge-trust-ui--icon 18) (traceforge-trust-ui--space (traceforge-trust-ui--px 12) traceforge-trust-ui--title-height)
-          (propertize (if (eq traceforge-trust-ui--page 'confirm) "Trust Project?" "Safe Mode")
-                      'face '(:weight semi-bold))
-          (traceforge-trust-ui--align 24)
-          (propertize "×" 'traceforge-trust-ui-button 'close 'pointer 'hand
-                      'face '(:height 130) 'mouse-face 'highlight 'display '(raise 0.63))
-          "\n"))
+  "繪製警告圖示、標題及適用的關閉按鈕。"
+  (let ((height (if traceforge-trust-ui--first traceforge-trust-ui--first-height traceforge-trust-ui--title-height)))
+    (insert (traceforge-trust-ui--space (traceforge-trust-ui--px 20) height)
+            (traceforge-trust-ui--icon 18) (traceforge-trust-ui--space (traceforge-trust-ui--px (if traceforge-trust-ui--first 18 12)) height)
+            (propertize (traceforge-trust-ui--heading) 'face '(:weight semi-bold))))
+  (unless traceforge-trust-ui--first
+    (insert (traceforge-trust-ui--align 24)
+            (propertize "×" 'traceforge-trust-ui-button 'close 'pointer 'hand
+                        'face '(:height 130) 'mouse-face 'highlight 'display '(raise 0.63))))
+  (insert "\n"))
+
+(defun traceforge-trust-ui--checkbox ()
+  "繪製首次詢問的上層目錄核取框。"
+  (let* ((face (traceforge-trust-ui--face 'parent))
+         (glyph (append face '(:family "Segoe Fluent Icons" :height 114)))
+         (icon (propertize (if traceforge-trust-ui--checked "\ue73a" "\ue739") 'face glyph 'display '(raise -0.1)))
+         (label (traceforge-trust-ui--label traceforge-trust-ui--parent "Trust all projects in '%s' folder" 122))
+         (row (concat icon (propertize (concat (traceforge-trust-ui--space (traceforge-trust-ui--px 8) traceforge-trust-ui--line) label) 'face face))))
+    (insert (traceforge-trust-ui--space (traceforge-trust-ui--px (traceforge-trust-ui--indent)) traceforge-trust-ui--line)
+            (propertize row 'traceforge-trust-ui-button 'parent
+                        'pointer 'hand)
+            "\n" (traceforge-trust-ui--space 1 18) "\n")))
 
 (defun traceforge-trust-ui--footer ()
   "繪製固定在內文下方的操作按鈕。"
-  (if (eq traceforge-trust-ui--page 'confirm)
-      (insert (traceforge-trust-ui--space (traceforge-trust-ui--px 20) 26)
-              (traceforge-trust-ui--button 'help "?" 24)
-              (traceforge-trust-ui--align 285) (traceforge-trust-ui--button 'trust "Trust Project" 107)
-              (traceforge-trust-ui--space (traceforge-trust-ui--px 18) 26)
-              (traceforge-trust-ui--button 'stay "Stay in Safe Mode" 140))
-    (insert (traceforge-trust-ui--align 110) (traceforge-trust-ui--button 'back "Back" 90))))
+  (cond
+   ((not (eq traceforge-trust-ui--page 'confirm))
+    (insert (traceforge-trust-ui--align 110) (traceforge-trust-ui--button 'back "Back" 90)))
+   (traceforge-trust-ui--first
+    (when traceforge-trust-ui--parent (traceforge-trust-ui--checkbox))
+    (insert (traceforge-trust-ui--space (traceforge-trust-ui--px 22) 26) (traceforge-trust-ui--button 'help "?" 24)
+            (traceforge-trust-ui--align 388) (traceforge-trust-ui--button 'trust "Trust Project" 99)
+            (traceforge-trust-ui--space (traceforge-trust-ui--px 12) 26) (traceforge-trust-ui--button 'preview "Preview in Safe Mode" 150)
+            (traceforge-trust-ui--space (traceforge-trust-ui--px 12) 26) (traceforge-trust-ui--button 'exit "Don't Open" 95)))
+   (t
+    (insert (traceforge-trust-ui--space (traceforge-trust-ui--px 20) 26) (traceforge-trust-ui--button 'help "?" 24)
+            (traceforge-trust-ui--align 285) (traceforge-trust-ui--button 'trust "Trust Project" 107)
+            (traceforge-trust-ui--space (traceforge-trust-ui--px 18) 26) (traceforge-trust-ui--button 'stay "Stay in Safe Mode" 140)))))
 
 (defun traceforge-trust-ui--indent ()
   "依彈窗寬度決定說明內文的縮排。"
-  (if (>= (car traceforge-trust-ui--room) 400) 59 12))
+  (cond ((< (car traceforge-trust-ui--room) 400) 12) (traceforge-trust-ui--first 64) (t 59)))
 
 (defun traceforge-trust-ui--paint ()
   "保留標題與按鈕，只顯示捲動範圍內的內文。"
@@ -264,12 +333,15 @@
 (defun traceforge-trust-ui--render ()
   "依目前頁面調整視窗及重排內文。"
   (let* ((size (cond ((not (eq traceforge-trust-ui--page 'confirm)) '(540 . 360))
+                     ((and traceforge-trust-ui--first traceforge-trust-ui--error) '(637 . 320))
+                     (traceforge-trust-ui--first (cons 637 (+ (if traceforge-trust-ui--parent 180 142) (if traceforge-trust-ui--wait 22 0))))
                      (traceforge-trust-ui--error '(520 . 320))
                      (traceforge-trust-ui--wait '(440 . 200))
                      (t '(440 . 180))))
-         (room (traceforge-popup-size traceforge-trust-ui--frame size)))
+         (room (traceforge-popup-size traceforge-trust-ui--frame size))
+         (reserved (if (and traceforge-trust-ui--parent (eq traceforge-trust-ui--page 'confirm)) 2 0)))
     (setq traceforge-trust-ui--room (cons (round (car room) traceforge-trust-ui--scale) (round (cdr room) traceforge-trust-ui--scale))
-          traceforge-trust-ui--count (max 0 (/ (- (cdr traceforge-trust-ui--room) 82) traceforge-trust-ui--line))
+          traceforge-trust-ui--count (max 0 (- (/ (- (cdr traceforge-trust-ui--room) 82) traceforge-trust-ui--line) reserved))
           traceforge-trust-ui--lines
           (traceforge-trust-ui--wrap (max 1 (- (car room) (traceforge-trust-ui--px (+ (traceforge-trust-ui--indent) 20)))))
           traceforge-trust-ui--offset
@@ -285,10 +357,19 @@
   "子視窗關閉後釋放本次確認狀態。"
   (let ((buffer traceforge-trust-ui--buffer))
     (setq traceforge-trust-ui--buffer nil traceforge-trust-ui--frame nil traceforge-trust-ui--page nil
+          traceforge-trust-ui--first nil traceforge-trust-ui--parent nil traceforge-trust-ui--checked nil
           traceforge-trust-ui--origin nil traceforge-trust-ui--error nil traceforge-trust-ui--focus nil
           traceforge-trust-ui--wait nil traceforge-trust-ui--last nil traceforge-trust-ui--offset 0
           traceforge-trust-ui--room nil traceforge-trust-ui--lines nil traceforge-trust-ui--count 0)
     (when (buffer-live-p buffer) (kill-buffer buffer))))
+
+(defun traceforge-trust-ui--cancel ()
+  "取消本次詢問。首次詢問明確拒絕開啟時執行正常存檔與退出流程。"
+  (interactive)
+  (let ((exit traceforge-trust-ui--first))
+    (when exit (discard-input))
+    (traceforge-trust-ui--close)
+    (when exit (save-buffers-kill-emacs))))
 
 (defun traceforge-trust-ui--back ()
   "從說明回到確認頁，直接開啟的說明或確認頁則取消。"
@@ -297,7 +378,7 @@
       (progn
         (setq traceforge-trust-ui--page 'confirm traceforge-trust-ui--focus 'help traceforge-trust-ui--offset 0)
         (traceforge-trust-ui--render))
-    (traceforge-trust-ui--close)))
+    (traceforge-trust-ui--cancel)))
 
 (defun traceforge-trust-ui--scroll ()
   "上下與換頁鍵只捲動內文。"
@@ -310,15 +391,18 @@
     (traceforge-trust-ui--paint)))
 
 (defun traceforge-trust-ui--move ()
-  "在決定之間切換，Tab 類按鍵另可移至說明。"
+  "左右方向鍵只切換決定，Tab 類按鍵移動到每個可操作項目。"
   (interactive)
-  (let ((tab (memq last-input-event '(tab backtab S-tab))))
-    (when (and (eq traceforge-trust-ui--page 'confirm) (or tab (not (eq traceforge-trust-ui--focus 'help))))
-      (let ((step (if (memq last-input-event '(left backtab S-tab)) -1 1))
-            (index (cl-position traceforge-trust-ui--focus traceforge-trust-ui--order)))
-        (setq traceforge-trust-ui--focus (nth (mod (+ index step) (if tab (length traceforge-trust-ui--order) 2))
-                          traceforge-trust-ui--order))
-        (traceforge-trust-ui--paint)))))
+  (let* ((tab (memq last-input-event '(tab backtab S-tab)))
+         (order (cond ((not traceforge-trust-ui--first) traceforge-trust-ui--order)
+                      (traceforge-trust-ui--parent '(trust preview exit parent help))
+                      (t '(trust preview exit help))))
+         (limit (cond (tab (length order)) (traceforge-trust-ui--first 3) (t 2)))
+         (index (cl-position traceforge-trust-ui--focus order))
+         (step (if (memq last-input-event '(left backtab S-tab)) -1 1)))
+    (when (and (eq traceforge-trust-ui--page 'confirm) index (< index limit))
+      (setq traceforge-trust-ui--focus (nth (mod (+ index step) limit) order))
+      (traceforge-trust-ui--paint))))
 
 (defun traceforge-trust-ui--fail (reason)
   "保留目前專案的安全提示以及保存失敗原因 REASON。"
@@ -326,36 +410,89 @@
   (setq traceforge-trust-ui--error reason traceforge-trust-ui--offset 0)
   (traceforge-trust-ui--render))
 
+(defun traceforge-trust-ui--check ()
+  "重新查詢信任狀態並核對本次要求的範圍。"
+  (let ((choice (traceforge-trust-ui--read)))
+    (when traceforge-trust-ui--issue (user-error "%s" traceforge-trust-ui--issue))
+    (unless traceforge-trust-ui--allowed (user-error "%s" traceforge-trust-ui--limit))
+    (when (and traceforge-trust-ui--checked (not (and traceforge-trust-ui--parent (equal traceforge-trust-ui--parent (traceforge-trust-parent traceforge-trust-ui--origin)))))
+      (user-error "可信任的上層目錄已改變，請取消後重試"))
+    choice))
+
+(defun traceforge-trust-ui--trust-choice ()
+  "確認本次信任選擇，回傳最終狀態或失敗原因。"
+  (let ((choice (traceforge-trust-ui--check)))
+    (cond
+     ((eq choice 'trusted) 'trusted)
+     ((and traceforge-trust-ui--first (eq choice 'preview)) 'preview)
+     (t
+      (traceforge-trust-update (list (cons (if traceforge-trust-ui--checked traceforge-trust-ui--parent traceforge-trust-ui--origin) 'trusted)))
+      (let ((after (traceforge-trust-ui--read)))
+        (cond (traceforge-trust-ui--issue traceforge-trust-ui--issue)
+              ((eq after 'trusted) 'trusted)
+              ((and traceforge-trust-ui--first (eq after 'preview)) 'overridden)
+              (t "重新查詢後尚未信任專案，請重試")))))))
+
+(defun traceforge-trust-ui--result (result)
+  "依信任 RESULT 完成回應或保留錯誤。"
+  (cond
+   ((stringp result) (traceforge-trust-ui--fail result))
+   (t
+    (traceforge-trust-ui--notice (eq result 'trusted))
+    (let ((parent traceforge-trust-ui--checked))
+      (traceforge-trust-ui--close)
+      (pcase result
+        ('preview (message "其他工作階段已選擇安全預覽"))
+        ('overridden (message (if parent "已保存上層選擇，目前專案仍為安全預覽"
+                               "保存後的最新選擇為安全預覽"))))))))
+
 (defun traceforge-trust-ui--save ()
-  "只保存本次明確選擇的專案根，保存成功後依重新查詢的結果決定是否關窗。"
-  (let ((result
-         (condition-case err
-             (progn
-               (unless (equal traceforge-trust-ui--origin (traceforge-workbench-root)) (user-error "工作台已更換專案，請取消後重試"))
-               (unless (traceforge-trust-ui--read)
-                 (traceforge-trust-update (list (cons traceforge-trust-ui--origin 'trusted))))
-               (unless (traceforge-trust-ui--read)
-                 (or traceforge-trust-ui--issue "重新查詢後尚未信任專案，請重試")))
-           (error (error-message-string err))
-           (quit "確認中止，請重新檢查信任選擇"))))
+  "核對專案，保存信任並依重新查詢的結果決定是否關窗。"
+  (let ((result (condition-case err
+                    (traceforge-trust-ui--trust-choice)
+                  (error (error-message-string err))
+                  (quit "確認中止，請重新檢查信任選擇"))))
+    (discard-input)
+    (when traceforge-trust-ui--frame (traceforge-trust-ui--result result))))
+
+(defun traceforge-trust-ui--preview ()
+  "只保存目前專案為預覽，即使保存失敗仍維持安全模式。"
+  (let ((failure (condition-case err
+                     (progn (traceforge-trust-update (list (cons traceforge-trust-ui--origin 'preview))) nil)
+                   (error (error-message-string err))
+                   (quit "保存中止"))))
     (discard-input)
     (when traceforge-trust-ui--frame
-      (if result (traceforge-trust-ui--fail result)
-        (traceforge-trust-ui--notice t)
-        (traceforge-trust-ui--close)))))
+      (traceforge-trust-ui--notice nil)
+      (traceforge-trust-ui--close)
+      (when failure (message "本次安全預覽未保存，下次可能再次詢問。%s" failure)))))
 
-(defun traceforge-trust-ui--act (button)
-  "執行已確認焦點或點擊位置的 BUTTON。"
-  (pcase button
-    ('trust (traceforge-trust-ui--save))
-    ('help (setq traceforge-trust-ui--page 'details traceforge-trust-ui--focus 'back traceforge-trust-ui--offset 0)
-           (traceforge-trust-ui--render))
-    ('back (traceforge-trust-ui--back))
-    ((or 'stay 'close) (traceforge-trust-ui--close))))
+(defun traceforge-trust-ui--decide (decision)
+  "確保 DECISION 仍對應開窗時的專案。"
+  (cond ((not (equal traceforge-trust-ui--origin (traceforge-workbench-root))) (traceforge-trust-ui--fail "工作台已更換專案，請取消後重試"))
+        ((eq decision 'preview) (traceforge-trust-ui--preview))
+        (t (traceforge-trust-ui--save))))
 
 (defun traceforge-trust-ui--now ()
   "取得用於判斷重複按鍵的目前秒數。"
   (float-time))
+
+(defun traceforge-trust-ui--toggle ()
+  "點擊上層核取框時移入焦點，更新選擇並重新計時。"
+  (setq traceforge-trust-ui--checked (not traceforge-trust-ui--checked) traceforge-trust-ui--focus 'parent traceforge-trust-ui--wait nil)
+  (traceforge-trust-ui--render)
+  (setq traceforge-trust-ui--last (traceforge-trust-ui--now)))
+
+(defun traceforge-trust-ui--act (button)
+  "執行已確認焦點或點擊位置的 BUTTON。"
+  (pcase button
+    ((or 'trust 'preview) (traceforge-trust-ui--decide button))
+    ('help (setq traceforge-trust-ui--page 'details traceforge-trust-ui--focus 'back traceforge-trust-ui--offset 0)
+           (traceforge-trust-ui--render))
+    ('back (traceforge-trust-ui--back))
+    ('exit (traceforge-trust-ui--cancel))
+    ('parent (traceforge-trust-ui--toggle))
+    ((or 'stay 'close) (traceforge-trust-ui--close))))
 
 (defun traceforge-trust-ui--press ()
   "只觸發目前焦點，在鍵盤連按時延後確認。"
@@ -386,7 +523,7 @@
       (traceforge-trust-ui--act button))))
 
 (defconst traceforge-trust-ui--map
-  (define-keymap "<escape>" #'traceforge-trust-ui--back "M-<f4>" #'traceforge-trust-ui--close
+  (define-keymap "<escape>" #'traceforge-trust-ui--back "M-<f4>" #'traceforge-trust-ui--cancel
                  "<tab>" #'traceforge-trust-ui--move "<backtab>" #'traceforge-trust-ui--move "S-<tab>" #'traceforge-trust-ui--move
                  "<left>" #'traceforge-trust-ui--move "<right>" #'traceforge-trust-ui--move
                  "<return>" #'traceforge-trust-ui--press "SPC" #'traceforge-trust-ui--press "<mouse-1>" #'traceforge-trust-ui--click
@@ -403,24 +540,26 @@
     (unwind-protect
         (progn
           (setq traceforge-trust-ui--buffer (generate-new-buffer " *Project Trust*")
-                traceforge-trust-ui--origin traceforge-trust-ui--root traceforge-trust-ui--page page
-                traceforge-trust-ui--focus (if (eq page 'confirm) 'trust 'back))
+                traceforge-trust-ui--origin traceforge-trust-ui--root traceforge-trust-ui--first (eq page 'first)
+                traceforge-trust-ui--parent (and traceforge-trust-ui--first (traceforge-trust-parent traceforge-trust-ui--root))
+                traceforge-trust-ui--page (if traceforge-trust-ui--first 'confirm page)
+                traceforge-trust-ui--focus (if (eq traceforge-trust-ui--page 'confirm) 'trust 'back))
           (with-current-buffer traceforge-trust-ui--buffer
             (special-mode)
             (setq-local mode-line-format nil header-line-format nil truncate-lines t
-                        cursor-type nil display-line-numbers nil)
+                        cursor-type nil display-line-numbers nil bidi-display-reordering nil)
             (face-remap-add-relative 'default traceforge-trust-ui--font 'mode-line))
           (set-window-buffer (frame-selected-window traceforge-trust-ui--frame) traceforge-trust-ui--buffer)
           (traceforge-trust-ui--render)
           (traceforge-popup-show traceforge-trust-ui--frame traceforge-trust-ui--map)
-          (setq traceforge-trust-ui--last (unless mouse (traceforge-trust-ui--now)) done t))
+          (setq traceforge-trust-ui--last (when (or traceforge-trust-ui--first (not mouse)) (traceforge-trust-ui--now)) done t))
       (unless done (traceforge-trust-ui--close)))))
 
 (defun traceforge-trust-ui--ask ()
   "重新查詢專案選擇，只有目前可記錄且尚未信任才要求決定。"
   (interactive)
   (unless traceforge-trust-ui--root (user-error "請先啟用專案信任提示"))
-  (let ((trusted (traceforge-trust-ui--read)))
+  (let ((trusted (traceforge-trust-ui--trusted-p)))
     (traceforge-trust-ui--notice trusted)
     (cond (trusted (message "目前專案已受信任"))
           (traceforge-trust-ui--issue (traceforge-trust-ui--show 'guide))
@@ -432,6 +571,17 @@
   (interactive)
   (unless traceforge-trust-ui--root (user-error "請先啟用專案信任提示"))
   (traceforge-trust-ui--show 'guide))
+
+(defun traceforge-trust-ui-prompt ()
+  "只在工作台專案尚無選擇且允許信任時開啟首次詢問。"
+  (unless (and traceforge-trust-ui--root (equal traceforge-trust-ui--root (traceforge-workbench-root)))
+    (user-error "請先在目前工作台啟用專案信任提示"))
+  (unless (frame-live-p traceforge-trust-ui--frame)
+    (let ((choice (traceforge-trust-ui--read)))
+      (traceforge-trust-ui--notice (eq choice 'trusted))
+      (when (and traceforge-trust-ui--allowed (not choice) (not traceforge-trust-ui--issue))
+        (traceforge-trust-ui--show 'first))))
+  nil)
 
 (defvar traceforge-trust-ui-mode)
 

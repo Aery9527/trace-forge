@@ -65,6 +65,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['TF_PROBE'] = $report
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
+    $info.Environment['TF_VC_SECOND'] = $script:vcSecond
     $info.Environment['PATH'] = $SearchPath
     foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
         $info.ArgumentList.Add($arg)
@@ -202,6 +203,22 @@ Test-LaunchCase '隔離個人設定及專案區域變數' {
         if (!$path -or ![IO.Path]::GetFullPath($path).StartsWith($prefix, 'OrdinalIgnoreCase')) {
             throw "設定未隔離 $path"
         }
+    }
+}
+
+Test-LaunchCase '初始檔及後續開檔均停用內建版本控制後端' {
+    $script:vcSecond = 'vc-second.txt'
+    $second = Join-Path $workspace $script:vcSecond
+    [IO.File]::WriteAllText($second, '第二份文件')
+    try {
+        $view = Read-LaunchWindow $fromFile
+        Assert-SamePath $view.vc.initial.file $inputFile
+        Assert-SamePath $view.vc.second.file $second
+        foreach ($state in @($view.vc.initial, $view.vc.second)) {
+            if (!$state.off -or !$state.defaultOff) { throw "開檔時仍啟用 VC $state" }
+        }
+    } finally {
+        $script:vcSecond = $null
     }
 }
 

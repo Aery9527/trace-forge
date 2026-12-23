@@ -159,6 +159,7 @@
 
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
+      vc-handled-backends nil
       enable-local-variables nil
       enable-local-eval nil
       enable-dir-local-variables nil)

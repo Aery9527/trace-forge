@@ -162,6 +162,25 @@
                 :opened (and inspect (traceforge-test-find-open key))))
       ((error quit) (list :issue (error-message-string failure))))))
 
+(defvar-local traceforge-test-vc-state nil "檔案開啟時的版本控制設定。")
+
+(defun traceforge-test-record-vc ()
+  "記下檔案剛開啟時是否停用目前與預設的版本控制後端。"
+  (setq traceforge-test-vc-state
+        (list :file buffer-file-name :off (null vc-handled-backends)
+              :defaultOff (null (default-value 'vc-handled-backends)))))
+
+(add-hook 'find-file-hook #'traceforge-test-record-vc -90)
+
+(defun traceforge-test-vc ()
+  "在指定的驗收案例中另開一檔，回報兩次開檔時的版本控制設定。"
+  (when-let* ((name (getenv "TF_VC_SECOND"))
+              ((not (string-empty-p name))))
+    (let ((initial traceforge-test-vc-state))
+      (traceforge-workbench-open (expand-file-name name traceforge-project-root))
+      (with-current-buffer (window-buffer (traceforge-workbench-editor-window))
+        (list :initial initial :second traceforge-test-vc-state)))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (when (equal (getenv "TF_APPLY") "yes")
@@ -210,7 +229,7 @@
                                       auto-save-list-file-prefix
                                       (cdar backup-directory-alist)
                                       (cadar auto-save-file-name-transforms))
-                       :dock (traceforge-test-find-window)))))
+                       :dock (traceforge-test-find-window) :vc (traceforge-test-vc)))))
           (write-region summary nil (concat report ".part") nil 'silent)
           (rename-file (concat report ".part") report)))
     (kill-emacs)))

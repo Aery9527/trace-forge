@@ -245,8 +245,20 @@
       (let ((overwrite-mode (and (not replace) overwrite-mode)))
         (call-interactively this-command)))))
 
+(defun traceforge-editing--edge ()
+  "依原移動命令前往選取開頭或結尾，並解除反白。"
+  (interactive)
+  (goto-char (if (eq real-this-command 'left-char) (region-beginning) (region-end)))
+  (deactivate-mark))
+
 (defun traceforge-editing--prepare ()
-  "讓鍵入文字或換行取代反白時使用同一個復原步驟。"
+  "依目前選取調整左右移動與輸入取代的行為。"
+  (when (and (memq this-command '(left-char right-char))
+             (eq this-command real-this-command)
+             (not this-command-keys-shift-translated)
+             (use-region-p)
+             (traceforge-actions-available-p "$SelectAll"))
+    (setq this-command #'traceforge-editing--edge))
   ;; Emacs 在命令前掛鉤執行完畢後才加入復原分界，將刪除延到命令內。
   (when (and (memq this-command traceforge-editing--replacers)
              (eq this-command real-this-command)

@@ -1034,6 +1034,21 @@
     (execute-kbd-macro [end ?x])
     (should (equal (concat tf-find-sample "x") (tf-find-text file)))))
 
+(ert-deftest tf-find-field-edges ()
+  "尋找欄全選後可按左右鍵分別在開頭與結尾輸入。"
+  (tf-find tf-find-sample
+    (tf-find-key tf-find-open)
+    (execute-kbd-macro "ab")
+    (execute-kbd-macro (kbd tf-find-all))
+    (execute-kbd-macro [left ?x])
+    (should (equal "xab" (buffer-string)))
+    (should (= 2 (point)))
+    (execute-kbd-macro (kbd tf-find-all))
+    (execute-kbd-macro [right ?y])
+    (should (equal "xaby" (buffer-string)))
+    (should (= 5 (point)))
+    (should (equal tf-find-sample (tf-find-text file)))))
+
 (ert-deftest tf-find-hit-left ()
   "關閉尋找後用向左鍵解除選取，再輸入只會多一個字。"
   (tf-find tf-find-sample

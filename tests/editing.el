@@ -382,6 +382,171 @@
   "全選後按左鍵再輸入，保留原文。"
   (tf-edit-visible (tf-edit-follow "C-a <left>")))
 
+(defun tf-edit-edge (keys position text)
+  "執行 KEYS 到 POSITION，確認解除反白後輸入 x 得到 TEXT。"
+  (should (use-region-p))
+  (execute-kbd-macro keys)
+  (should (= position (point)))
+  (should-not (region-active-p))
+  (should (eq t transient-mark-mode))
+  (execute-kbd-macro "x")
+  (should (equal text (buffer-string)))
+  (should (= (1+ position) (point))))
+
+(ert-deftest tf-edit-edge-all-left ()
+  "全選後按左鍵，輸入文字會插在文件開頭。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a"))
+    (tf-edit-edge [left] 1 "xabcde")))
+
+(ert-deftest tf-edit-edge-all-right ()
+  "全選後按右鍵，不越過文件末端。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a"))
+    (tf-edit-edge [right] 6 "abcdex")))
+
+(ert-deftest tf-edit-edge-forward-left ()
+  "正向選取後按左鍵回到選取開頭。"
+  (tf-edit-visible
+    (tf-edit-select 2 5)
+    (tf-edit-edge [left] 2 "axbcde")))
+
+(ert-deftest tf-edit-edge-forward-right ()
+  "正向選取後按右鍵停在選取結尾。"
+  (tf-edit-visible
+    (tf-edit-select 2 5)
+    (tf-edit-edge [right] 5 "abcdxe")))
+
+(ert-deftest tf-edit-edge-reverse-left ()
+  "反向選取後按左鍵停在選取開頭。"
+  (tf-edit-visible
+    (tf-edit-select 5 2)
+    (tf-edit-edge [left] 2 "axbcde")))
+
+(ert-deftest tf-edit-edge-reverse-right ()
+  "反向選取後按右鍵回到選取結尾。"
+  (tf-edit-visible
+    (tf-edit-select 5 2)
+    (tf-edit-edge [right] 5 "abcdxe")))
+
+(defun tf-edit-edge-lines (start end)
+  "將測試文字分為兩行，再暫時反白 START 到 END。"
+  (goto-char 3)
+  (insert "\n")
+  (tf-edit-select start end)
+  (traceforge-editing-temporary-selection))
+
+(ert-deftest tf-edit-edge-lines-forward-left ()
+  "正向跨行後按左鍵移至第一行選取開頭。"
+  (tf-edit-visible
+    (tf-edit-edge-lines 2 6)
+    (tf-edit-edge [left] 2 "axb\ncde")))
+
+(ert-deftest tf-edit-edge-lines-forward-right ()
+  "正向跨行後按右鍵停在第二行選取結尾。"
+  (tf-edit-visible
+    (tf-edit-edge-lines 2 6)
+    (tf-edit-edge [right] 6 "ab\ncdxe")))
+
+(ert-deftest tf-edit-edge-lines-reverse-left ()
+  "反向跨行後按左鍵停在第一行選取開頭。"
+  (tf-edit-visible
+    (tf-edit-edge-lines 6 2)
+    (tf-edit-edge [left] 2 "axb\ncde")))
+
+(ert-deftest tf-edit-edge-lines-reverse-right ()
+  "反向跨行後按右鍵移至第二行選取結尾。"
+  (tf-edit-visible
+    (tf-edit-edge-lines 6 2)
+    (tf-edit-edge [right] 6 "ab\ncdxe")))
+
+(ert-deftest tf-edit-edge-repeat-left ()
+  "第二次按左鍵才向左移動一字。"
+  (tf-edit-visible
+    (tf-edit-select 2 5)
+    (tf-edit-edge [left left] 1 "xabcde")))
+
+(ert-deftest tf-edit-edge-repeat-right ()
+  "第二次按右鍵才向右移動一字。"
+  (tf-edit-visible
+    (tf-edit-select 5 2)
+    (tf-edit-edge [right right] 6 "abcdex")))
+
+(ert-deftest tf-edit-edge-read-only ()
+  "唯讀文件仍可解除反白並移到兩端。"
+  (tf-edit-visible
+    (let ((buffer-read-only t))
+      (tf-edit-select 2 5)
+      (execute-kbd-macro [left])
+      (should (= 2 (point)))
+      (should-not (region-active-p))
+      (tf-edit-select 5 2)
+      (execute-kbd-macro [right])
+      (should (= 5 (point)))
+      (should-not (region-active-p))
+      (should (equal tf-edit-word (buffer-string))))))
+
+(ert-deftest tf-edit-edge-shift ()
+  "按住 Shift 時兩個方向都以同一個起點調整選取。"
+  (tf-edit-visible
+    (tf-edit-select 2 5)
+    (traceforge-editing-temporary-selection)
+    (execute-kbd-macro (kbd "S-<left>"))
+    (should (use-region-p))
+    (should (equal '(2 4) (list (mark) (point))))
+    (execute-kbd-macro (kbd "S-<right>"))
+    (should (use-region-p))
+    (should (equal '(2 5) (list (mark) (point))))))
+
+(ert-deftest tf-edit-edge-word ()
+  "按住 Ctrl 時仍依單字移動。"
+  (tf-edit-visible
+    (tf-edit-select 2 5)
+    (traceforge-editing-temporary-selection)
+    (execute-kbd-macro (kbd "C-<left>"))
+    (should (= 1 (point)))
+    (tf-edit-select 5 2)
+    (traceforge-editing-temporary-selection)
+    (execute-kbd-macro (kbd "C-<right>"))
+    (should (= 6 (point)))))
+
+(ert-deftest tf-edit-edge-empty ()
+  "沒有選取時仍一次移動一字。"
+  (tf-edit-visible
+    (goto-char 3)
+    (execute-kbd-macro [left])
+    (should (= 2 (point)))
+    (execute-kbd-macro [right])
+    (should (= 3 (point)))))
+
+(ert-deftest tf-edit-edge-disabled ()
+  "停用編輯動作後保留原生左鍵。"
+  (tf-edit-visible
+    (traceforge-editing-mode -1)
+    (tf-edit-select 2 5)
+    (traceforge-editing-temporary-selection)
+    (tf-edit-edge [left] 4 "abcxde")))
+
+(ert-deftest tf-edit-edge-outside ()
+  "沒有檔名的基本模式緩衝區沿用原生右鍵。"
+  (tf-edit-visible
+    (fundamental-mode)
+    (should-not (traceforge-actions-available-p "$SelectAll"))
+    (tf-edit-select 5 2)
+    (traceforge-editing-temporary-selection)
+    (tf-edit-edge [right] 3 "abxcde")))
+
+(ert-deftest tf-edit-edge-rebound ()
+  "左右方向鍵改綁其他命令時執行新命令。"
+  (tf-edit-visible
+    (use-local-map (define-keymap "<left>" #'end-of-line "<right>" #'beginning-of-line))
+    (tf-edit-select 2 5)
+    (execute-kbd-macro [left])
+    (should (= 6 (point)))
+    (tf-edit-select 5 2)
+    (execute-kbd-macro [right])
+    (should (= 1 (point)))))
+
 (ert-deftest tf-edit-select-repeat ()
   "連續全選後移動能解除反白並還原選取模式。"
   (tf-edit-visible (tf-edit-follow "C-a C-a <end>")))

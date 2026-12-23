@@ -803,6 +803,146 @@
     (traceforge-find-replace-one)
     (should (equal (tf-find-text file) (tf-find-late-text "xb")))))
 
+(defconst tf-find-reload-text "aa" "重新載入前的兩筆符合。")
+(defconst tf-find-reload-query "a" "重新載入前後要搜尋的字元。")
+
+(defun tf-find-reload-setup ()
+  "在兩筆符合的文件開啟尋找並回到編輯區。"
+  (tf-find-key tf-find-open)
+  (tf-find-write tf-find-reload-query)
+  (should (equal (traceforge-find--status) tf-find-start))
+  (traceforge-workbench-focus))
+
+(defun tf-find-reload-edit ()
+  "只保留一個文件監聽，新增字元後須出現第三筆。"
+  (tf-find-wait)
+  (should (= 1 (cl-count #'traceforge-find--file-changed after-change-functions)))
+  (should traceforge-find--active)
+  (insert tf-find-reload-query)
+  (tf-find-wait)
+  (should (string-suffix-p "/3" (traceforge-find--status)))
+  (should (= 3 (length traceforge-find--hits))))
+
+(ert-deftest tf-find-reload-count ()
+  "重新讀檔或切換模式後，計數仍會隨編輯更新。"
+  (dolist (kind '(reload preserve mode))
+    (tf-find tf-find-reload-text
+      (tf-find-reload-setup)
+      (pcase kind
+        ('reload (revert-buffer t t))
+        ('preserve (revert-buffer t t t))
+        ('mode (emacs-lisp-mode)))
+      (tf-find-reload-edit))))
+
+(ert-deftest tf-find-reload-point ()
+  "重載後以目前游標決定項目，不選取文字或移動文件游標。"
+  (tf-find tf-find-sample
+    (tf-find-key tf-find-open)
+    (tf-find-write tf-find-hello)
+    (traceforge-workbench-focus)
+    (should mark-active)
+    (let ((before (point)))
+      (revert-buffer t t)
+      (tf-find-wait)
+      (should (eq file (current-buffer)))
+      (should (= before (point)))
+      (should-not mark-active)
+      (should (equal (traceforge-find--status) tf-find-end)))))
+
+(ert-deftest tf-find-reload-query ()
+  "焦點留在查詢欄，磁碟內容改變後更新計數。"
+  (tf-find tf-find-sample
+    (tf-find-key tf-find-open)
+    (tf-find-write tf-find-hello)
+    (let ((query (current-buffer)) (window (selected-window)))
+      (with-temp-file path (insert tf-find-hello))
+      (with-current-buffer file (revert-buffer t t))
+      (tf-find-wait)
+      (should (eq query (current-buffer)))
+      (should (eq window (selected-window)))
+      (should (equal (tf-find-text query) tf-find-hello))
+      (should (equal (traceforge-find--status) tf-find-single)))))
+
+(ert-deftest tf-find-reload-replace ()
+  "保留取代欄、焦點與選項，清除舊範圍、排除及標記。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 6)
+    (tf-find-pair tf-find-hello tf-find-reload-query)
+    (traceforge-find-toggle-scope)
+    (traceforge-find-toggle-case)
+    (traceforge-find-toggle-word)
+    (traceforge-find-toggle-regexp)
+    (traceforge-find-exclude)
+    (should traceforge-find--excluded)
+    (should traceforge-find--scope)
+    (let ((old traceforge-find--marks) (field (current-buffer)))
+      (should old)
+      (should (eq field traceforge-find--replacement))
+      (with-current-buffer file (revert-buffer t t))
+      (tf-find-wait)
+      (should (eq field (current-buffer)))
+      (should (equal (tf-find-text field) tf-find-reload-query))
+      (should (equal (tf-find-text traceforge-find--query) tf-find-hello))
+      (should (and traceforge-find--case traceforge-find--word traceforge-find--regexp))
+      (should-not traceforge-find--selection)
+      (should-not traceforge-find--scope)
+      (should-not traceforge-find--excluded)
+      (should-not (cl-some #'overlay-buffer old))
+      (should (= 2 (length traceforge-find--hits))))))
+
+(ert-deftest tf-find-reload-save-as ()
+  "另存為不同副檔名，主模式切換後繼續監聽。"
+  (tf-find tf-find-reload-text
+    (tf-find-reload-setup)
+    (write-file (expand-file-name "after.el" root))
+    (should (derived-mode-p 'emacs-lisp-mode))
+    (tf-find-reload-edit)))
+
+(ert-deftest tf-find-reload-close ()
+  "重載後關閉最後分頁，取消未完成的計數並清除標記。"
+  (tf-find (make-string tf-find-many ?a)
+    (tf-find-key tf-find-open)
+    (tf-find-write tf-find-reload-query)
+    (with-current-buffer file (revert-buffer t t))
+    (should traceforge-find--timer)
+    (let ((marks traceforge-find--marks))
+      (should marks)
+      (traceforge-workbench-close)
+      (should-not traceforge-find--timer)
+      (should-not traceforge-find--file)
+      (should-not (cl-some #'overlay-buffer marks))
+      (should-not (buffer-live-p file)))))
+
+(defun tf-find-unmanaged-clean (buffer)
+  "非工作台的 BUFFER 不可收到其他文件的監聽與標記。"
+  (with-current-buffer buffer
+    (should-not traceforge-find--active)
+    (should (= (point) (point-max)))
+    (should-not (memq #'traceforge-find--file-changed after-change-functions))
+    (should-not (memq buffer (mapcar #'overlay-buffer traceforge-find--marks)))))
+
+(ert-deftest tf-find-reload-native-switch ()
+  "原生切換後在背景重讀，回到分頁時只監聽正確文件。"
+  (tf-find tf-find-reload-text
+    (tf-find-reload-setup)
+    (let ((other (generate-new-buffer " tf-unmanaged")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer other)
+            (insert tf-find-reload-text)
+            (with-temp-file path (insert "a a"))
+            (with-current-buffer file (revert-buffer t t))
+            (tf-find-wait)
+            (should (eq (window-buffer (traceforge-workbench-editor-window)) other))
+            (tf-find-unmanaged-clean other)
+            (traceforge-workbench-open path)
+            (should (eq file (current-buffer)))
+            (should (= 2 (length traceforge-find--hits)))
+            (tf-find-reload-edit)
+            (traceforge-find-close)
+            (tf-find-unmanaged-clean other))
+        (kill-buffer other)))))
+
 (defun tf-find-run ()
   "在原生 GUI 執行檔內尋找與取代測試。"
   (prefer-coding-system 'utf-8)

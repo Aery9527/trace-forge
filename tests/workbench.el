@@ -1010,6 +1010,85 @@
       (should (derived-mode-p 'traceforge-workbench-project-mode))
       (should (equal (traceforge-workbench-history) (list first other))))))
 
+(defconst tf-wb-reloads '(reload preserve mode) "重新讀檔或切換主模式。")
+
+(defun tf-wb-reload (kind)
+  "在目前分頁執行 KIND 指定的操作。"
+  (pcase kind
+    ('reload (revert-buffer t t))
+    ('preserve (revert-buffer t t t))
+    ('mode (emacs-lisp-mode))))
+
+(defun tf-wb-decorated ()
+  "核對分頁、狀態列、行號與兩個監聽。"
+  (should tab-line-mode)
+  (should display-line-numbers)
+  (should (equal mode-line-format '((:eval (traceforge-workbench--status)))))
+  (should (= 1 (cl-count #'traceforge-workbench--edited after-change-functions)))
+  (should (= 1 (cl-count #'traceforge-workbench--tab-changed window-buffer-change-functions))))
+
+(ert-deftest tf-workbench-reload-decoration ()
+  "重新讀檔或切換模式後保留工作台，不將磁碟變化記為編輯。"
+  (dolist (kind tf-wb-reloads)
+    (tf-workspace t
+      (unless (eq kind 'mode) (with-temp-file first (insert "新的內容")))
+      (tf-wb-reload kind)
+      (tf-wb-decorated)
+      (should-not (traceforge-workbench-history t))
+      (put-text-property 1 2 'face 'bold)
+      (should-not (traceforge-workbench-history t))
+      (insert "!")
+      (should (equal (traceforge-workbench-history t) (list first)))
+      (tf-wb-reload kind)
+      (tf-wb-decorated)
+      (should (equal (traceforge-workbench-history t) (list first))))))
+
+(ert-deftest tf-workbench-reload-notify ()
+  "操作完成後只通知一次，輸入列保持焦點。"
+  (dolist (kind tf-wb-reloads)
+    (tf-workspace t
+      (tf-wb-fields
+        (let ((file (current-buffer)) (bar (traceforge-workbench-show-bar query)))
+          (with-current-buffer file (tf-wb-reload kind))
+          (should (equal events (list file)))
+          (should (eq bar (selected-window)))
+          (should (eq query (current-buffer))))))))
+
+(ert-deftest tf-workbench-reload-background ()
+  "背景分頁重讀不影響輸入列、最近順序與中央分頁。"
+  (tf-workspace t
+    (let ((background (current-buffer)))
+      (traceforge-workbench-open other)
+      (tf-wb-fields
+        (let ((current (current-buffer)) (bar (traceforge-workbench-show-bar query)))
+          (with-current-buffer background
+            (revert-buffer t t)
+            (tf-wb-decorated))
+          (should (equal (traceforge-workbench-history) (list other first)))
+          (should-not (traceforge-workbench-history t))
+          (should (eq bar (selected-window)))
+          (should (eq current (window-buffer editor)))
+          (should-not events))))))
+
+(ert-deftest tf-workbench-reload-unmanaged ()
+  "不接管其他檔案。停止時移除兩個全域監聽。"
+  (tf-workspace t
+    (let ((file (current-buffer)))
+      (with-current-buffer (find-file-noselect other)
+        (revert-buffer t t)
+        (emacs-lisp-mode)
+        (should-not traceforge-workbench--saved)
+        (should-not (memq #'traceforge-workbench--edited after-change-functions)))
+      (traceforge-workbench-stop)
+      (dolist (hook '(after-change-major-mode-hook after-revert-hook))
+        (should-not (cl-find-if (lambda (fn)
+                                  (and (symbolp fn) (string-prefix-p "traceforge-workbench-" (symbol-name fn))))
+                                (default-value hook))))
+      (with-current-buffer file
+        (emacs-lisp-mode)
+        (should-not traceforge-workbench--saved)
+        (should-not (memq #'traceforge-workbench--edited after-change-functions))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

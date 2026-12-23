@@ -250,10 +250,20 @@
   (cl-loop for (path . changed) in traceforge-workbench--history
            when (or (not edited) changed) collect (copy-sequence path)))
 
+(defun traceforge-workbench--reverting-p ()
+  "檢查目前是否正在重新讀檔，相容於 Emacs 30 的舊變數名稱。"
+  (if (boundp 'revert-buffer-in-progress)
+      revert-buffer-in-progress
+    (bound-and-true-p revert-buffer-in-progress-p)))
+
+(defun traceforge-workbench--reset-baseline (entry)
+  "依最近紀錄 ENTRY 記下本次讀取或選取後的文字版本。"
+  (setq traceforge-workbench--baseline (unless (cdr entry) (buffer-chars-modified-tick))))
+
 (defun traceforge-workbench--remember ()
   "將目前文件移到最近紀錄首位，保留曾經編輯的狀態。"
   (let ((entry (assoc-string buffer-file-name traceforge-workbench--history t)))
-    (setq traceforge-workbench--baseline (unless (cdr entry) (buffer-chars-modified-tick)))
+    (traceforge-workbench--reset-baseline entry)
     (when entry
       (setq traceforge-workbench--history (delq entry traceforge-workbench--history)))
     (push (cons (copy-sequence buffer-file-name) (cdr entry)) traceforge-workbench--history)))
@@ -302,6 +312,7 @@
 (defun traceforge-workbench--edited (&rest _)
   "記下分頁的第一次編輯。復原、儲存或關閉分頁不清除紀錄。"
   (when-let* ((baseline traceforge-workbench--baseline)
+              (_ (not (traceforge-workbench--reverting-p)))
               (_ (/= baseline (buffer-chars-modified-tick)))
               (path buffer-file-name)
               (entry (assoc-string path traceforge-workbench--history t)))
@@ -326,6 +337,22 @@
     (tab-line-mode 1)
     (hl-line-mode 1)))
 
+(defun traceforge-workbench--rebind ()
+  "重建目前分頁的顯示與編輯監聽，保持最近順序。"
+  (when (and buffer-file-name (memq (current-buffer) traceforge-workbench--tabs))
+    (traceforge-workbench--decorate)
+    (traceforge-workbench--reset-baseline
+     (assoc-string buffer-file-name traceforge-workbench--history t))
+    (when (and (eq (current-buffer) traceforge-workbench--bar-file)
+               (window-live-p traceforge-workbench--editor)
+               (eq (current-buffer) (window-buffer traceforge-workbench--editor)))
+      (traceforge-workbench--notify-bar (current-buffer)))))
+
+(defun traceforge-workbench--mode-changed ()
+  "切換主模式時重建分頁。重新讀檔時只在整份文件就緒後重建一次。"
+  (unless (traceforge-workbench--reverting-p)
+    (traceforge-workbench--rebind)))
+
 (defun traceforge-workbench--path-changed ()
   "分頁更名後恢復主模式重設的顯示與監聽，改用新路徑記錄。"
   (when (and buffer-file-name (memq (current-buffer) traceforge-workbench--tabs))
@@ -348,14 +375,16 @@
 (defun traceforge-workbench--select (buffer)
   "在中央開啟 BUFFER，已存在的分頁維持位置。"
   (traceforge-workbench-focus)
-  (switch-to-buffer buffer)
-  (unless (memq buffer traceforge-workbench--tabs)
-    (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
-  (traceforge-workbench--decorate)
-  (traceforge-workbench--remember)
-  (when (and traceforge-workbench--bar-file (not (eq buffer traceforge-workbench--bar-file)))
-    (setq traceforge-workbench--bar-file buffer)
-    (traceforge-workbench--notify-bar buffer))
+  (let ((previous (window-buffer traceforge-workbench--editor)))
+    (switch-to-buffer buffer)
+    (unless (memq buffer traceforge-workbench--tabs)
+      (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
+    (traceforge-workbench--decorate)
+    (traceforge-workbench--remember)
+    (when (and traceforge-workbench--bar-file
+               (or (not (eq buffer previous)) (not (eq buffer traceforge-workbench--bar-file))))
+      (setq traceforge-workbench--bar-file buffer)
+      (traceforge-workbench--notify-bar buffer)))
   (force-mode-line-update t))
 
 (defun traceforge-workbench-open (file)
@@ -755,6 +784,8 @@
         traceforge-workbench--right (traceforge-workbench--rail 'right))
   (traceforge-workbench--make-tree)
   (traceforge-workbench--show-project)
+  (add-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
+  (add-hook 'after-revert-hook #'traceforge-workbench--rebind)
   (add-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
   (add-hook 'window-size-change-functions #'traceforge-workbench--resize)
   (add-hook 'window-setup-hook #'traceforge-workbench--initial-size 80)
@@ -792,6 +823,8 @@
   (interactive)
   (when traceforge-workbench--previous
     (traceforge-workbench--finish-bar)
+    (remove-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
+    (remove-hook 'after-revert-hook #'traceforge-workbench--rebind)
     (remove-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)

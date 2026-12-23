@@ -351,8 +351,10 @@
   "外部編輯立即使舊位置失效，待輸入暫停後再計數。"
   (unless traceforge-find--writing
     (traceforge-find--clear)
-    (setq traceforge-find--excluded nil
-          traceforge-find--timer (run-at-time 0.1 nil #'traceforge-find--refresh nil t))))
+    (setq traceforge-find--excluded nil)
+    (when-let* ((editor (traceforge-workbench-editor-window))
+                (_ (eq (window-buffer editor) traceforge-find--file)))
+      (setq traceforge-find--timer (run-at-time 0.1 nil #'traceforge-find--refresh nil t)))))
 
 (defun traceforge-find--manual-selection-p ()
   "確認編輯區有別於目前自動反白項目的手動選取。"
@@ -373,15 +375,16 @@
           (erase-buffer)
           (insert text))))))
 
-(defun traceforge-find--attach (file &optional switched)
-  "記住 FILE 的游標與選取。切換文件 SWITCHED 時保留查詢。"
+(defun traceforge-find--attach (file &optional reason)
+  "監聽 FILE。省略 REASON 時採用目前選取，switch 保留查詢，reload 另保留游標。"
   (with-selected-window (traceforge-workbench-editor-window)
     (add-hook 'after-change-functions #'traceforge-find--file-changed nil t)
     (setq traceforge-find--file file traceforge-find--active t
           traceforge-find--origin (point-marker)
           traceforge-find--selection nil traceforge-find--scope nil)
-    (when (and (not switched) (use-region-p)) (traceforge-find--capture nil)))
-  (traceforge-find--refresh))
+    (cond ((eq reason 'reload) (deactivate-mark))
+          ((and (not reason) (use-region-p)) (traceforge-find--capture nil))))
+  (traceforge-find--refresh nil (eq reason 'reload)))
 
 (defun traceforge-find--make-field (kind)
   "建立用途為 KIND 的可編輯輸入欄。"
@@ -458,11 +461,12 @@
         traceforge-find--scope nil traceforge-find--selection nil))
 
 (defun traceforge-find--switch (file)
-  "輸入列切換至 FILE 或即將從工作台移除。"
+  "輸入列切換至 FILE、重新綁定原文件或即將從工作台移除。"
   (when traceforge-find--file
-    (traceforge-find--detach)
-    (if file (traceforge-find--attach file t)
-      (setq traceforge-find--expanded nil))))
+    (let ((reason (if (eq file traceforge-find--file) 'reload 'switch)))
+      (traceforge-find--detach)
+      (if file (traceforge-find--attach file reason)
+        (setq traceforge-find--expanded nil)))))
 
 (defun traceforge-find--disable ()
   "移除本模組已註冊的動作。"

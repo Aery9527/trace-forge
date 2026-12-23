@@ -438,6 +438,16 @@
       (traceforge-actions-register tf-action-check #'ignore nil)
       (traceforge-actions-unregister tf-action-check))))
 
+(ert-deftest tf-actions-label-class ()
+  "類別導覽名稱與預設鍵使用 IDEA 的表示方式。"
+  (should (equal (traceforge-actions-name "GotoClass") "Go to Class…"))
+  (should (equal (traceforge-actions-key-name "C-n") "Ctrl+N")))
+
+(ert-deftest tf-actions-label-symbol ()
+  "符號導覽名稱與預設鍵使用 IDEA 的表示方式。"
+  (should (equal (traceforge-actions-name "GotoSymbol") "Go to Symbol…"))
+  (should (equal (traceforge-actions-key-name "C-M-S-n") "Ctrl+Alt+Shift+N")))
+
 (ert-deftest tf-actions-label-names ()
   "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
   (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")

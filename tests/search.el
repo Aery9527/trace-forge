@@ -1,0 +1,1007 @@
+;;; code-mereology-leaf: lisp/sd-leaf-search.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-editing)
+(require 'traceforge-workbench)
+(require 'traceforge-search)
+
+(defconst tf-search-all "SearchEverywhere" "全域搜尋動作。")
+(defconst tf-search-files "C-S-n" "依檔名搜尋。")
+(defconst tf-search-actions "C-S-a" "搜尋動作。")
+(defconst tf-search-recent "C-e" "最近檔案。")
+(defconst tf-search-escape "<escape>" "關閉搜尋。")
+(defconst tf-search-enter "<return>" "確認項目。")
+(defconst tf-search-down "<down>" "下一筆。")
+(defconst tf-search-up "<up>" "上一筆。")
+(defconst tf-search-tab "<tab>" "下一個分頁。")
+(defconst tf-search-main "README.md" "啟動時開啟的檔名。")
+(defconst tf-search-other "src/資料 甲.txt" "最近使用的第二個檔案。")
+(defconst tf-search-third "test/資料 甲.txt" "不同資料夾內的同名檔案。")
+(defconst tf-search-query "資料 甲" "含空白的中文查詢。")
+(defconst tf-search-copy "Duplicate Line or Selection" "複製行動作的顯示名稱。")
+
+(defun tf-search-create (root relative)
+  "在 ROOT 內建立 RELATIVE，以路徑為內容。"
+  (let ((path (expand-file-name relative root)))
+    (make-directory (file-name-directory path) t)
+    (with-temp-file path (insert relative))
+    path))
+
+(defconst tf-search-plugin "Sample.Tool" "測試外掛的動作識別碼。")
+(defconst tf-search-profile "Custom" "個人方案。")
+(defconst tf-search-recent-id "RecentFiles" "最近檔案的識別碼。")
+(defconst tf-search-left "<left>" "移至工具欄。")
+(defconst tf-search-paste "C-v" "貼上命令。")
+
+(defmacro tf-search (&rest body)
+  "建立獨立工作台，在主檔、兩個同名檔案和初始視窗可用時執行 BODY。"
+  (declare (indent 0))
+  `(let* ((root (make-temp-file "tf-search " t))
+          (main (tf-search-create root tf-search-main))
+          (other (tf-search-create root tf-search-other))
+          (third (tf-search-create root tf-search-third))
+          (create-lockfiles nil) (kill-ring nil) (kill-ring-yank-pointer nil)
+          (interprogram-cut-function nil) (interprogram-paste-function nil)
+          (transient-mark-mode t) (last-command nil) (home (selected-frame))
+          (file (find-file-noselect main))
+          (original (traceforge-actions-snapshot)))
+     (unwind-protect
+         (progn
+           (traceforge-appearance-apply (traceforge-appearance-defaults))
+           (traceforge-actions-mode 1)
+           (traceforge-editing-mode 1)
+           (traceforge-workbench-start root file)
+           (traceforge-search-mode 1)
+           ,@body)
+       (when (bound-and-true-p traceforge-search-mode) (traceforge-search-mode -1))
+       (select-frame home)
+       (dolist (buffer (traceforge-workbench-tabs))
+         (with-current-buffer buffer (set-buffer-modified-p nil)))
+       (let ((tabs (traceforge-workbench-tabs)))
+         (traceforge-workbench-stop)
+         (mapc #'kill-buffer tabs))
+       (traceforge-editing-mode -1)
+       (traceforge-actions-restore original)
+       (traceforge-actions-mode -1)
+       (delete-directory root t))))
+
+(defun tf-search-key (key)
+  "從目前視窗查詢並執行 KEY。"
+  (let ((this-command (key-binding (kbd key))))
+    (should (commandp this-command))
+    (undo-boundary)
+    (call-interactively this-command)
+    (setq last-command this-command)))
+
+(defun tf-search-wait ()
+  "等待本次列舉與查詢完成。"
+  (let ((until (+ (float-time) 5)))
+    (while (and (or traceforge-search--process traceforge-search--timer)
+                (< (float-time) until))
+      (accept-process-output nil 0.02))
+    (should-not traceforge-search--process)
+    (should-not traceforge-search--timer)
+    (redisplay t)))
+
+(defun tf-search-paths ()
+  "只取目前結果中的檔案路徑。"
+  (cl-loop for (kind . value) in traceforge-search--items when (eq kind 'file) collect value))
+
+(defun tf-search-settle ()
+  "等待已到達的資料完成篩選，不等待列舉行程。"
+  (let ((until (+ (float-time) 5)))
+    (while (and traceforge-search--timer (< (float-time) until))
+      (accept-process-output nil 0.02))
+    (should-not traceforge-search--timer)))
+
+(defun tf-search-input (query)
+  "取代查詢為 QUERY，不等畫面更新。"
+  (deactivate-mark)
+  (erase-buffer)
+  (insert query)
+  (undo-boundary))
+
+(defun tf-search-write (query)
+  "取代查詢為 QUERY，等待畫面更新。"
+  (tf-search-input query)
+  (tf-search-wait))
+
+(defun tf-search-screen ()
+  "擷取結果窗格內的文字。"
+  (with-current-buffer traceforge-search--results
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun tf-search-history (other third main)
+  "先編輯 OTHER，再開啟 THIRD，最後回主檔 MAIN。"
+  (traceforge-workbench-open other)
+  (goto-char (point-max))
+  (insert "!")
+  (traceforge-workbench-open third)
+  (traceforge-workbench-open main))
+
+(ert-deftest tf-search-bindings ()
+  "Windows 預設鍵只註冊一次，停用時撤回本模組的動作。"
+  (tf-search
+    (traceforge-search-mode 1)
+    (should (assoc tf-search-all (traceforge-actions-catalog)))
+    (should-not (traceforge-actions-keys tf-search-all))
+    (dolist (pair `(("GotoFile" . ,tf-search-files) ("GotoAction" . ,tf-search-actions)
+                    (,tf-search-recent-id . ,tf-search-recent)))
+      (should (equal (traceforge-actions-keys (car pair)) (list (cdr pair)))))
+    (traceforge-search-mode -1)
+    (traceforge-search-mode -1)
+    (dolist (id (list tf-search-all "GotoFile" "GotoAction" tf-search-recent-id))
+      (should-not (assoc id (traceforge-actions-catalog))))
+    (should (assoc "$Copy" (traceforge-actions-catalog)))))
+
+(ert-deftest tf-search-abort-registration ()
+  "中途遇到既有動作時回復登記前的動作清單。"
+  (tf-search
+    (traceforge-search-mode -1)
+    (traceforge-actions-register tf-search-recent-id #'ignore nil)
+    (let ((before (traceforge-actions-catalog)))
+      (unwind-protect
+          (progn
+            (should-error (traceforge-search-mode 1) :type 'user-error)
+            (should-not traceforge-search-mode)
+            (should (equal before (traceforge-actions-catalog))))
+        (traceforge-actions-unregister tf-search-recent-id)))))
+
+(ert-deftest tf-search-escape-selection ()
+  "Escape 保留來源文件的選取，並釋放彈窗資源。"
+  (tf-search
+    (goto-char 4)
+    (push-mark 2 t t)
+    (let ((origin (selected-window)))
+      (tf-search-key tf-search-files)
+      (let ((popup (selected-frame)) (query (current-buffer))
+            (results traceforge-search--results))
+        (should (eq home (frame-parent popup)))
+        (tf-search-write "readme")
+        (tf-search-key tf-search-escape)
+        (should-not (frame-live-p popup))
+        (should-not (buffer-live-p query))
+        (should-not (buffer-live-p results)))
+      (should (eq (selected-window) origin))
+      (should (eq file (current-buffer)))
+      (should (equal (buffer-string) tf-search-main))
+      (should mark-active)
+      (should (= (mark) 2))
+      (should (= (point) 4)))))
+
+(ert-deftest tf-search-action-context ()
+  "從專案樹進入時停用編輯命令，Enter 提示原因並留在彈窗。"
+  (tf-search
+    (traceforge-workbench-project)
+    (let ((origin (selected-window)))
+      (tf-search-key tf-search-actions)
+      (tf-search-write tf-search-copy)
+      (should (string-search tf-search-copy (tf-search-screen)))
+      (should (string-search "Disabled" (tf-search-screen)))
+      (should-error (tf-search-key tf-search-enter) :type 'user-error)
+      (should (eq home (frame-parent)))
+      (tf-search-key tf-search-escape)
+      (should (eq origin (selected-window)))
+      (should-not (buffer-modified-p file)))))
+
+(ert-deftest tf-search-action-execute ()
+  "按動作名稱搜尋時顯示已改綁的快捷鍵，確認後作用於原文件。"
+  (tf-search
+    (traceforge-actions-copy tf-search-profile)
+    (traceforge-actions-bind "EditorDuplicate" '("C-k C-d"))
+    (tf-search-key tf-search-actions)
+    (tf-search-write "duplicate line")
+    (should (string-search tf-search-copy (tf-search-screen)))
+    (should (string-search "Ctrl+K, Ctrl+D" (tf-search-screen)))
+    (tf-search-key tf-search-enter)
+    (should (eq home (selected-frame)))
+    (should (eq file (current-buffer)))
+    (should (equal (buffer-string) (concat tf-search-main "\n" tf-search-main)))))
+
+(ert-deftest tf-search-all-empty ()
+  "All 空查詢顯示最近檔案，跳過目前檔案。"
+  (tf-search
+    (tf-search-history other third main)
+    (traceforge-actions-execute tf-search-all)
+    (tf-search-wait)
+    (should (eq traceforge-search--tab 'all))
+    (should (equal (tf-search-paths) (list third other)))
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name third))))
+
+(ert-deftest tf-search-all-contents ()
+  "All 可同時顯示檔案和動作。"
+  (tf-search
+    (let ((path (tf-search-create root "Duplicate.txt")))
+      (traceforge-actions-execute tf-search-all)
+      (tf-search-write "duplica")
+      (should (member path (tf-search-paths)))
+      (should (string-search tf-search-copy (tf-search-screen))))))
+
+(ert-deftest tf-search-files-order ()
+  "不分大小寫，檔名相同、開頭、包含、目錄、flex 依序排列。"
+  (tf-search
+    (let ((paths (mapcar (lambda (s) (tf-search-create root s))
+                         '("Z/Needle" "b/needle.txt" "c/needle.txt" "a/Needles"
+                           "a/xNeedle" "Needle/test.txt" "a/needLittleExample"))))
+      (tf-search-key tf-search-files)
+      (tf-search-write "NEEDLE")
+      (should (equal (tf-search-paths) (list (nth 0 paths) (nth 3 paths) (nth 1 paths)
+                                             (nth 2 paths) (nth 4 paths) (nth 5 paths)
+                                             (nth 6 paths)))))))
+
+(ert-deftest tf-search-files-cycle ()
+  "同名檔案列出所在目錄。上鍵到最後一筆，下鍵回第一筆，再按下鍵開第二筆。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (should (equal (tf-search-paths) (list other third)))
+    (dolist (dir '("src" "test")) (should (string-search dir (tf-search-screen))))
+    (should (equal (traceforge-search--selected) (cons 'file other)))
+    (tf-search-key tf-search-up)
+    (should (equal (traceforge-search--selected) (cons 'file third)))
+    (tf-search-key tf-search-down)
+    (should (equal (traceforge-search--selected) (cons 'file other)))
+    (tf-search-key tf-search-down)
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name third))))
+
+(ert-deftest tf-search-explicit-paths ()
+  "支援本機絕對路徑與反斜線相對路徑，變更查詢時預選第一筆。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-down)
+    (tf-search-write "src\\資料")
+    (should (equal (traceforge-search--selected) (cons 'file other)))
+    (tf-search-write (convert-standard-filename third))
+    (should (equal (tf-search-paths) (list third)))))
+
+(ert-deftest tf-search-unsaved ()
+  "開啟尚未儲存的分頁時保留內容與分頁數。"
+  (tf-search
+    (tf-search-history other third main)
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name other))
+    (should (equal (buffer-string) (concat tf-search-other "!")))
+    (should (buffer-modified-p))
+    (should (= (length (traceforge-workbench-tabs)) 3))))
+
+(ert-deftest tf-search-missing-file ()
+  "結果消失時原文件和彈窗保留，提示開檔失敗。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (delete-file other)
+    (should-error (tf-search-key tf-search-enter) :type 'user-error)
+    (should (eq home (frame-parent)))
+    (tf-search-key tf-search-escape)
+    (should (eq file (current-buffer)))))
+
+(ert-deftest tf-search-ignore ()
+  "遵守忽略規則、排除 .git，其他隱藏檔案可查。"
+  (tf-search
+    (tf-search-create root ".git/sample.txt")
+    (tf-search-create root "ignore/sample.txt")
+    (with-temp-file (expand-file-name ".gitignore" root) (insert "ignore/\n"))
+    (let ((hidden (tf-search-create root ".hidden/.sample.txt")))
+      (tf-search-key tf-search-files)
+      (tf-search-write "sample")
+      (should (equal (tf-search-paths) (list hidden))))))
+
+(ert-deftest tf-search-recent-open ()
+  "最近清單含目前檔案，預選第二筆，已關閉檔案可再開啟。"
+  (tf-search
+    (traceforge-workbench-open other)
+    (traceforge-workbench-close)
+    (should-not (get-file-buffer other))
+    (tf-search-key tf-search-recent)
+    (should (equal (tf-search-paths) (list main other)))
+    (should (equal (traceforge-search--selected) (cons 'file other)))
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name other))))
+
+(ert-deftest tf-search-recent-toggle ()
+  "再次執行最近檔案切換 Show edited only，不重建彈窗。"
+  (tf-search
+    (tf-search-history other third main)
+    (tf-search-key tf-search-recent)
+    (let ((popup (selected-frame)))
+      (tf-search-key tf-search-recent)
+      (should (eq popup (selected-frame)))
+      (should (equal (tf-search-paths) (list other)))
+      (tf-search-key tf-search-recent)
+      (should (equal (tf-search-paths) (list main third other))))))
+
+(ert-deftest tf-search-recent-tools ()
+  "左右方向鍵切換最近清單與工具列，按 Enter 聚焦 Project。"
+  (tf-search
+    (traceforge-workbench-project)
+    (let ((project (selected-window)))
+      (traceforge-workbench-focus)
+      (tf-search-key tf-search-recent)
+      (should (equal (traceforge-search--selected) (cons 'file main)))
+      (tf-search-key tf-search-left)
+      (should (string-search "Project" (tf-search-screen)))
+      (tf-search-key "<right>")
+      (should (equal (traceforge-search--selected) (cons 'file main)))
+      (tf-search-key tf-search-left)
+      (tf-search-key tf-search-enter)
+      (should (eq (selected-frame) home))
+      (should-not (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should (eq (selected-window) project)))))
+
+(ert-deftest tf-search-recent-plugin ()
+  "啟用中的外掛工具可藉最近清單左欄叫用。"
+  (tf-search
+    (let (called)
+      (traceforge-actions-register tf-search-plugin (lambda () (interactive) (setq called (current-buffer))) nil)
+      (unwind-protect
+          (cl-letf (((symbol-function 'traceforge-plugins-tools)
+                     (lambda () (list (list "Extra Pane" 'right tf-search-plugin)))))
+            (tf-search-key tf-search-recent)
+            (should (string-search "Extra Pane" (tf-search-screen)))
+            (tf-search-key tf-search-left)
+            (tf-search-key tf-search-down)
+            (tf-search-key tf-search-enter)
+            (should (eq called file)))
+        (traceforge-actions-unregister tf-search-plugin)))))
+
+(ert-deftest tf-search-action-plugin ()
+  "動作搜尋可經外掛識別碼找出命令並在來源執行。"
+  (tf-search
+    (let (called)
+      (traceforge-actions-register tf-search-plugin (lambda () (interactive) (setq called (current-buffer))) nil)
+      (unwind-protect
+          (progn
+            (tf-search-key tf-search-actions)
+            (tf-search-write tf-search-plugin)
+            (should (string-search tf-search-plugin (tf-search-screen)))
+            (tf-search-key tf-search-enter)
+            (should (eq called file)))
+        (traceforge-actions-unregister tf-search-plugin)))))
+
+(ert-deftest tf-search-switch ()
+  "相同彈窗切換各入口，切換用途時不留下多個彈窗。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-key tf-search-actions)
+    (should (eq traceforge-search--tab 'actions))
+    (tf-search-key tf-search-recent)
+    (should (eq traceforge-search--tab 'recent))
+    (should (= 1 (cl-count home (frame-list) :key #'frame-parent)))
+    (tf-search-key tf-search-escape)
+    (should-not (cl-find home (frame-list) :key #'frame-parent))))
+
+(ert-deftest tf-search-remap ()
+  "使用者改綁最近檔案後，新按鍵也能篩選已編輯的檔案。"
+  (tf-search
+    (let ((key "C-k C-e"))
+      (traceforge-actions-copy tf-search-profile)
+      (traceforge-actions-bind tf-search-recent-id (list key))
+      (tf-search-key key)
+      (should (equal (tf-search-paths) (list main)))
+      (tf-search-key key)
+      (should-not (tf-search-paths)))))
+
+(ert-deftest tf-search-editing ()
+  "只編輯查詢，剪貼、復原與單行限制保留。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key "C-a")
+    (tf-search-key "C-x")
+    (should (zerop (buffer-size)))
+    (tf-search-key tf-search-paste)
+    (should (equal (buffer-string) tf-search-query))
+    (tf-search-key "C-z")
+    (should (zerop (buffer-size)))
+    (kill-new "a\nb")
+    (should-error (tf-search-key tf-search-paste) :type 'user-error)
+    (should-not (buffer-modified-p file))))
+
+(ert-deftest tf-search-memory ()
+  "各分頁都有上次查詢，重開即全選，停用後清空。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-actions)
+    (should (zerop (buffer-size)))
+    (tf-search-write tf-search-copy)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-files)
+    (should (use-region-p))
+    (should (equal (buffer-substring (region-beginning) (region-end)) tf-search-query))
+    (traceforge-search-mode -1)
+    (should (eq (selected-frame) home))
+    (traceforge-search-mode 1)
+    (tf-search-key tf-search-files)
+    (should (zerop (buffer-size)))))
+
+(ert-deftest tf-search-tabs ()
+  "Tab 和 Shift+Tab 循環切換並保留文字。"
+  (tf-search
+    (traceforge-actions-execute tf-search-all)
+    (tf-search-write tf-search-query)
+    (dolist (tab '(files actions all))
+      (tf-search-key tf-search-tab)
+      (should (eq traceforge-search--tab tab))
+      (should (equal (buffer-string) tf-search-query)))
+    (tf-search-key "<backtab>")
+    (should (eq traceforge-search--tab 'actions))
+    (should (equal (buffer-string) tf-search-query))))
+
+(defun tf-search-click (buffer label)
+  "透過滑鼠鍵位點擊 BUFFER 中的 LABEL。"
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-min))
+      (should (search-forward label nil t))
+      (let* ((pos (1- (point)))
+             (window (get-buffer-window buffer t))
+             (event (list 'mouse-1 (list window pos '(1 . 1) 0)))
+             (cmd (key-binding [mouse-1] nil nil pos))
+             (last-input-event event))
+        (should window)
+        (should (commandp cmd))
+        (call-interactively cmd nil (vector event))))))
+
+(ert-deftest tf-search-click-tabs ()
+  "點擊分頁沿用輸入，點擊第二筆結果直接開檔。"
+  (tf-search
+    (traceforge-actions-execute tf-search-all)
+    (tf-search-write tf-search-query)
+    (tf-search-click traceforge-search--header "Files")
+    (tf-search-wait)
+    (should (eq traceforge-search--tab 'files))
+    (should (equal (buffer-string) tf-search-query))
+    (tf-search-click traceforge-search--results "test")
+    (should (eq home (selected-frame)))
+    (should (equal (window-buffer (selected-window)) (get-file-buffer third)))))
+
+(ert-deftest tf-search-click-recent ()
+  "核取方塊可反覆切換編輯過的檔案。"
+  (tf-search
+    (tf-search-history other third main)
+    (tf-search-key tf-search-recent)
+    (let ((label "Show edited only"))
+      (tf-search-click traceforge-search--header label)
+      (should (equal (tf-search-paths) (list other)))
+      (tf-search-click traceforge-search--header label)
+      (should (equal (tf-search-paths) (list main third other))))))
+
+(ert-deftest tf-search-click-away ()
+  "在主視窗按下滑鼠會關閉彈窗。"
+  (tf-search
+    (let ((window (selected-window)))
+      (tf-search-key tf-search-actions)
+      (let ((popup (selected-frame))
+            (last-input-event (list 'down-mouse-1 (list window 1 '(0 . 0) 0))))
+        (run-hooks 'pre-command-hook)
+        (should-not (frame-live-p popup))
+        (should (eq (selected-frame) home))))))
+
+(defun tf-search-dimension (actual logical)
+  "確認 ACTUAL 在 LOGICAL 邏輯像素的容許誤差內。"
+  (let ((scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)))
+    (should (<= (abs (- (/ actual scale) logical)) 4))))
+
+(defun tf-search-centered (home)
+  "彈窗須完整落在 HOME 內且維持置中。"
+  (pcase-let ((`(,x ,y ,right ,bottom) (frame-edges home 'native-edges))
+              (`(,a ,b ,c ,d) (frame-edges nil 'outer-edges)))
+    (should (<= x a c right))
+    (should (<= y b d bottom))
+    (tf-search-dimension (- (+ x right) (+ a c)) 0)
+    (tf-search-dimension (- (+ y bottom) (+ b d)) 0)))
+
+(ert-deftest tf-search-layout ()
+  "標準大小下置中，分頁列高 42，兩筆結果的行距為 24。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-centered home)
+    (tf-search-dimension (frame-outer-width) 700)
+    (tf-search-dimension (frame-outer-height) 600)
+    (tf-search-dimension (window-pixel-height (get-buffer-window traceforge-search--header)) 42)
+    (let ((window (get-buffer-window traceforge-search--results)))
+      (with-current-buffer traceforge-search--results
+        (goto-char (point-min))
+        (search-forward tf-search-query)
+        (let ((first (cdr (posn-x-y (posn-at-point (point) window)))))
+          (search-forward tf-search-query)
+          (tf-search-dimension (- (cdr (posn-x-y (posn-at-point (point) window))) first) 24))))))
+
+(ert-deftest tf-search-recent-layout ()
+  "最近檔案彈窗置中，標準為 500 × 659。"
+  (tf-search
+    (tf-search-key tf-search-recent)
+    (redisplay t)
+    (tf-search-centered home)
+    (tf-search-dimension (frame-outer-width) 500)
+    (tf-search-dimension (frame-outer-height) 659)))
+
+(ert-deftest tf-search-resize ()
+  "主視窗縮小時彈窗一併縮小且保持置中。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (unwind-protect
+        (progn
+          (set-frame-size home 78 23)
+          (redisplay t)
+          (tf-search-wait)
+          (tf-search-centered home))
+      (set-frame-size home 185 49)
+      (redisplay t))))
+
+(ert-deftest tf-search-more ()
+  "長清單提示尚有結果。移動到下一頁仍可確認。"
+  (tf-search
+    (dotimes (i 50) (tf-search-create root (format "many/item%02d.txt" i)))
+    (tf-search-key tf-search-files)
+    (tf-search-write "item")
+    (should (string-search "more" (tf-search-screen)))
+    (dotimes (_ 25) (tf-search-key tf-search-down))
+    (should (string-search "item25" (tf-search-screen)))
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name (expand-file-name "many/item25.txt" root)))))
+
+(defconst tf-search-missing "找不到 rg" "未安裝列舉工具的提示。")
+(defconst tf-search-failed "檔案列舉失敗" "啟動或執行失敗的提示。")
+
+(defconst tf-search-empty "No matches" "查無結果時的提示。")
+
+(ert-deftest tf-search-no-files ()
+  "找不到任何檔案時顯示空結果，查詢中的特殊符號視為文字。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write "[none].txt")
+    (should-not (tf-search-paths))
+    (should (string-search tf-search-empty (tf-search-screen)))
+    (should-error (tf-search-key tf-search-enter) :type 'user-error)
+    (should (eq home (frame-parent)))
+    (should-not (buffer-modified-p file))))
+
+(ert-deftest tf-search-no-program ()
+  "沒有 rg 時仍可用 All 查動作和最近檔案。"
+  (tf-search
+    (tf-search-history other third main)
+    (cl-letf (((symbol-function 'traceforge-search--rg) (lambda () nil)))
+      (traceforge-actions-execute tf-search-all)
+      (tf-search-wait)
+      (should (equal (tf-search-paths) (list third other)))
+      (tf-search-write tf-search-copy)
+      (should (string-search tf-search-missing (tf-search-screen)))
+      (should (string-search tf-search-copy (tf-search-screen)))
+      (tf-search-key tf-search-enter)
+      (should (buffer-modified-p file)))))
+
+(ert-deftest tf-search-cannot-start ()
+  "工具存在但無法啟動，彈窗仍能取消。"
+  (tf-search
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (signal 'file-error '("拒絕啟動")))))
+      (tf-search-key tf-search-files)
+      (tf-search-write tf-search-query)
+      (should (string-search tf-search-failed (tf-search-screen)))
+      (tf-search-key tf-search-escape)
+      (should (eq home (selected-frame))))))
+
+(defun tf-search-command (start args options)
+  "保留 ARGS 內的原程式與回呼，以 START 啟動，僅改用 OPTIONS。"
+  (let ((program (car (plist-get args :command))))
+    (apply start (plist-put args :command (cons program options)))))
+
+(ert-deftest tf-search-program-error ()
+  "工具回傳非零失敗代碼時與查無結果區分。"
+  (tf-search
+    (let ((start (symbol-function 'make-process)))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (tf-search-command start args '("--no-config" "--nonexistent-tf-option")))))
+        (tf-search-key tf-search-files)
+        (tf-search-write tf-search-query)
+        (should (string-search tf-search-failed (tf-search-screen)))
+        (should-not (tf-search-paths))))))
+
+(ert-deftest tf-search-shim ()
+  "只接受既有 rg.exe 的絕對路徑，無法辨識時仍用原程式。"
+  (let* ((root (make-temp-file "tf-shim " t))
+         (exe (tf-search-create root "rg.exe"))
+         (actual (tf-search-create root "含 空白/rg.exe"))
+         (shim (expand-file-name "rg.shim" root)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) exe)))
+          (should (equal (traceforge-search--rg) exe))
+          (dolist (bad '("unexpected" "path = \"sub/rg.exe\"" "path = \"C:/no-such-tf/rg.exe\""))
+            (with-temp-file shim (insert bad))
+            (should (equal (traceforge-search--rg) exe)))
+          (with-temp-file shim (insert "path = \"" (subst-char-in-string ?/ ?\\ actual) "\"\n"))
+          (should (equal (expand-file-name (traceforge-search--rg)) actual)))
+      (delete-directory root t))))
+
+(defmacro tf-search-stream (&rest body)
+  "讓 rg 等待標準輸入，BODY 以 FILTER 控制非同步輸出。"
+  (declare (indent 0))
+  `(let ((start (symbol-function 'make-process)) args proc filter)
+     (cl-letf (((symbol-function 'make-process)
+                (lambda (&rest props)
+                  (setq args (plist-get props :command))
+                  (tf-search-command start props '("--no-config" "-F" "tf-control" "-")))))
+       (tf-search-key tf-search-files)
+       (tf-search-input tf-search-query)
+       (setq proc traceforge-search--process)
+       (should (process-live-p proc))
+       (setq filter (process-filter proc))
+       ,@body)))
+
+(ert-deftest tf-search-late-output ()
+  "確認程序與參數，取消時結束行程。遲到的片段不得寫入新彈窗。"
+  (tf-search
+    (tf-search-stream
+      (should (member "--no-config" args))
+      (should (member "--files" args))
+      (should-not (member tf-search-query args))
+      (tf-search-key tf-search-escape)
+      (should-not (process-live-p proc))
+      (tf-search-key tf-search-actions)
+      (tf-search-wait)
+      (let ((before (tf-search-screen)))
+        (funcall filter proc "src/遲到.txt\0")
+        (tf-search-wait)
+        (should (equal before (tf-search-screen)))))))
+
+(ert-deftest tf-search-more-files ()
+  "處理分段路徑，插入排序更前的項目時保留使用者移到的結果。"
+  (tf-search
+    (tf-search-stream
+      (funcall filter proc (concat tf-search-other "\0test/資"))
+      (funcall filter proc "料 甲.txt\0")
+      (tf-search-settle)
+      (should (equal (tf-search-paths) (list other third)))
+      (tf-search-key tf-search-down)
+      (let ((first (tf-search-create root "a/資料 甲.txt")))
+        (funcall filter proc "a/資料 甲.txt\0")
+        (tf-search-settle)
+        (should (equal (tf-search-paths) (list first other third)))
+        (should (equal (traceforge-search--selected) (cons 'file third))))
+      (traceforge-search-mode -1)
+      (should-not (process-live-p proc))
+      (should-not traceforge-search--timer))))
+
+(ert-deftest tf-search-latest ()
+  "快速變更查詢只繪製最後一次的結果，過期查詢不覆蓋新清單。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-input tf-search-query)
+    (tf-search-write tf-search-main)
+    (should (equal (tf-search-paths) (list main)))))
+
+(ert-deftest tf-search-invalid-tab ()
+  "指定未知分頁時不留下子視窗。"
+  (tf-search
+    (should-error (traceforge-search-open 'unknown) :type 'user-error)
+    (should-not (cl-find home (frame-list) :key #'frame-parent))))
+
+(ert-deftest tf-search-highlight ()
+  "兩列結果都標示符合部分，選取列背景與其他列有別，底部顯示路徑。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (with-current-buffer traceforge-search--results
+      (goto-char (point-min))
+      (search-forward tf-search-query)
+      (let ((first (get-char-property (1- (point)) 'face)))
+        (should first)
+        (should-not (equal first (get-char-property (point) 'face)))
+        (search-forward tf-search-query)
+        (should (get-char-property (1- (point)) 'face))
+        (should-not (equal first (get-char-property (1- (point)) 'face))))
+      (should (string-search tf-search-query
+                             (format-mode-line mode-line-format nil (get-buffer-window (current-buffer))))))))
+
+(ert-deftest tf-search-minimize ()
+  "最小化主視窗時收起彈窗，還原後可正常再開。"
+  (tf-search
+    (tf-search-key tf-search-actions)
+    (let ((popup (selected-frame)))
+      (unwind-protect
+          (progn
+            (iconify-frame home)
+            (let ((until (+ (float-time) 3)))
+              (while (and (frame-live-p popup) (< (float-time) until))
+                (accept-process-output nil 0.05)
+                (redisplay t))))
+        (make-frame-visible home)
+        (select-frame-set-input-focus home))
+      (should-not (frame-live-p popup))
+      (tf-search-key tf-search-actions)
+      (should (eq home (frame-parent))))))
+
+(ert-deftest tf-search-current-project ()
+  "從 Project 開啟最近清單，再選 Project 仍顯示並聚焦該窗格。"
+  (tf-search
+    (traceforge-workbench-project)
+    (let ((project (selected-window)))
+      (tf-search-key tf-search-recent)
+      (tf-search-key tf-search-left)
+      (tf-search-key tf-search-enter)
+      (should (window-live-p project))
+      (should (eq project (selected-window))))))
+
+(ert-deftest tf-search-empty-project ()
+  "rg 沒有列出任何檔案時會回傳 1，應顯示查無結果。"
+  (tf-search
+    (let ((start (symbol-function 'make-process)))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (tf-search-command start args '("--no-config" "--files" "-g" "absent-*" "--" ".")))))
+        (tf-search-key tf-search-files)
+        (tf-search-write tf-search-query)
+        (should (string-search tf-search-empty (tf-search-screen)))
+        (should-not (string-search tf-search-failed (tf-search-screen)))))))
+
+(ert-deftest tf-search-partial-project ()
+  "rg 部分失敗回傳 2，保留有效結果並提示。"
+  (tf-search
+    (let ((start (symbol-function 'make-process)))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (tf-search-command start args '("--no-config" "--files" "--null" "--" "src" "missing")))))
+        (tf-search-key tf-search-files)
+        (tf-search-write tf-search-query)
+        (should (string-search tf-search-failed (tf-search-screen)))
+        (should (equal (tf-search-paths) (list other)))
+        (tf-search-key tf-search-enter)
+        (should (equal buffer-file-name other))))))
+
+(defconst tf-search-close-key "C-<f4>" "關閉分頁的預設按鍵。")
+(defconst tf-search-save "C-s" "儲存全部的預設按鍵。")
+
+(defun tf-search-blocked (key)
+  "確認 KEY 被攔截，執行後仍停在目前彈窗。"
+  (let ((popup (selected-frame)))
+    (should (eq (key-binding (kbd key)) #'ignore))
+    (tf-search-key key)
+    (should (eq (selected-frame) popup))))
+
+(ert-deftest tf-search-modal-background ()
+  "Files 和 Recent 的左右兩欄不允許關閉或儲存背景分頁。"
+  (tf-search
+    (insert "!")
+    (tf-search-key tf-search-files)
+    (dolist (key (list nil tf-search-recent tf-search-left))
+      (when key (tf-search-key key))
+      (tf-search-blocked tf-search-close-key)
+      (tf-search-blocked tf-search-save)
+      (should (buffer-modified-p file))
+      (should (equal (traceforge-workbench-tabs) (list file))))))
+
+(ert-deftest tf-search-modal-personal ()
+  "攔截改綁後的關閉鍵，原關閉和已解除的儲存鍵也不回落。"
+  (tf-search
+    (let ((new "C-k C-w"))
+      (traceforge-actions-copy tf-search-profile)
+      (traceforge-actions-bind "CloseContent" (list new))
+      (traceforge-actions-bind "SaveAll" nil)
+      (tf-search-key tf-search-files)
+      (tf-search-blocked new)
+      (tf-search-blocked tf-search-close-key)
+      (tf-search-blocked tf-search-save))))
+
+(ert-deftest tf-search-modal-clipboard ()
+  "改綁的貼上鍵可貼上與復原重做，保留單行限制，在最近清單中停用。"
+  (tf-search
+    (let ((key "C-k C-v"))
+      (traceforge-actions-copy tf-search-profile)
+      (traceforge-actions-bind "$Paste" (list key))
+      (tf-search-key tf-search-files)
+      (kill-new tf-search-query)
+      (tf-search-key key)
+      (should (equal (buffer-string) tf-search-query))
+      (tf-search-key "C-z")
+      (should (zerop (buffer-size)))
+      (tf-search-key "C-S-z")
+      (should (equal (buffer-string) tf-search-query))
+      (kill-new "one\ntwo")
+      (should-error (tf-search-key key) :type 'user-error)
+      (tf-search-key tf-search-recent)
+      (tf-search-blocked key))))
+
+(ert-deftest tf-search-modal-context ()
+  "外掛編輯動作與導覽同鍵時，搜尋欄內執行導覽。"
+  (tf-search
+    (let (called)
+      (traceforge-actions-register tf-search-plugin (lambda () (interactive) (setq called t))
+                                   (list :keys (list tf-search-recent) :context 'editor))
+      (unwind-protect
+          (progn
+            (tf-search-key tf-search-files)
+            (tf-search-key tf-search-recent)
+            (should-not called)
+            (should (eq traceforge-search--tab 'recent)))
+        (traceforge-actions-unregister tf-search-plugin)))))
+
+(ert-deftest tf-search-modal-empty-area ()
+  "點擊結果區空白處，焦點回查詢欄並可按 Esc 離開。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (let* ((query (current-buffer))
+           (window (get-buffer-window traceforge-search--results))
+           (pos (with-current-buffer traceforge-search--results (point-max)))
+           (event (list 'mouse-1 (list window pos '(12 . 212) 0)))
+           (last-input-event event))
+      (select-window window)
+      (call-interactively (key-binding [mouse-1] nil nil pos) nil (vector event))
+      (should (eq (window-buffer) query))
+      (let ((last-command-event ?a))
+        (call-interactively (key-binding "a")))
+      (should (equal (buffer-string) (concat tf-search-query "a")))
+      (tf-search-key tf-search-escape)
+      (should (eq file (current-buffer))))))
+
+(defun tf-search-footer ()
+  "取得目前結果的底部顯示文字。"
+  (with-current-buffer traceforge-search--results
+    (let ((window (get-buffer-window (current-buffer))))
+      (string-trim (format-mode-line mode-line-format nil window)))))
+
+(ert-deftest tf-search-footer-resize ()
+  "縮小後從前端省略路徑，保留中文檔名與百分號，放大後還原。"
+  (tf-search
+    (let* ((name "項目100%.txt")
+           (path (tf-search-create root (concat "deep/dir/extra/folder/" name))))
+      (tf-search-key tf-search-files)
+      (tf-search-write name)
+      (should (equal (tf-search-footer) path))
+      (unwind-protect
+          (progn
+            (set-frame-size home 58 29)
+            (redisplay t)
+            (tf-search-wait)
+            (let ((short (tf-search-footer))
+                  (window (get-buffer-window traceforge-search--results)))
+              (should (string-prefix-p "…" short))
+              (should (string-suffix-p name short))
+              (should (< (string-pixel-width short) (window-body-width window t)))))
+        (set-frame-size home 185 49)
+        (redisplay t))
+      (tf-search-wait)
+      (should (equal (tf-search-footer) path)))))
+
+(defconst tf-search-folded 87 "沒有查詢與結果時的邏輯高度。")
+(defconst tf-search-full 600 "展開結果時的邏輯高度。")
+
+(ert-deftest tf-search-fold-height ()
+  "沒有查詢及項目時收合，頂端固定。重開有上次查詢時直接展開。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (let ((top (nth 1 (frame-edges nil 'outer-edges))))
+      (tf-search-dimension (frame-outer-height) tf-search-folded)
+      (tf-search-write tf-search-query)
+      (tf-search-dimension (frame-outer-height) tf-search-full)
+      (should (= top (nth 1 (frame-edges nil 'outer-edges))))
+      (tf-search-write "")
+      (tf-search-dimension (frame-outer-height) tf-search-folded)
+      (should (= top (nth 1 (frame-edges nil 'outer-edges))))
+      (tf-search-write "no-such-file")
+      (tf-search-dimension (frame-outer-height) tf-search-full)
+      (tf-search-key tf-search-escape)
+      (tf-search-key tf-search-files)
+      (tf-search-dimension (frame-outer-height) tf-search-full))))
+
+(ert-deftest tf-search-fold-resize ()
+  "收合期間縮放主視窗，隨後展開仍在主視窗內。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (unwind-protect
+        (progn
+          (set-frame-size home 82 25)
+          (redisplay t)
+          (tf-search-wait)
+          (tf-search-dimension (frame-outer-height) tf-search-folded)
+          (tf-search-write tf-search-query)
+          (tf-search-centered home))
+      (set-frame-size home 185 49)
+      (redisplay t))))
+
+(ert-deftest tf-search-long-input ()
+  "長查詢按 Home 和 End 不捲走搜尋框，游標可見，完整文字不變。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (let ((text (make-string 400 ?資)))
+      (tf-search-write text)
+      (dolist (key '("<home>" "<end>"))
+        (tf-search-key key)
+        (run-hooks 'post-command-hook)
+        (redisplay t)
+        (should (= (point) (if (equal key "<home>") (point-min) (point-max))))
+        (should (zerop (window-hscroll)))
+        (should (pos-visible-in-window-p (point)))
+        (should (equal text (buffer-string)))))))
+
+(ert-deftest tf-search-bar-outside ()
+  "頂欄放開放大鏡時保留搜尋，再次按下頂欄才收合。"
+  (tf-search
+    (traceforge-actions-execute tf-search-all)
+    (let* ((origin traceforge-search--origin)
+           (position (list home '(tab-bar) '(0 . 0) 0))
+           (popup (selected-frame))
+           (last-input-event (list 'mouse-1 position)))
+      (run-hooks 'pre-command-hook)
+      (should (frame-live-p popup))
+      (setq last-input-event (list 'down-mouse-1 position))
+      (run-hooks 'pre-command-hook)
+      (should-not (frame-live-p popup))
+      (should (eq home (selected-frame)))
+      (should (eq origin (selected-window))))))
+
+(defun tf-search-large-update ()
+  "選取第二個同名檔案後加入一批未篩選的路徑。"
+  (traceforge-actions-execute tf-search-all)
+  (tf-search-write tf-search-query)
+  (tf-search-key tf-search-down)
+  (setq traceforge-search--paths
+        (nconc (cl-loop for i below 2000 collect (format "item%d.txt" i))
+               traceforge-search--paths)))
+
+(ert-deftest tf-search-interrupt-current ()
+  "同一分頁和查詢仍可用 Enter 開啟更新前已選取的項目。"
+  (tf-search
+    (tf-search-large-update)
+    (let ((unread-command-events (list 'return))
+          (screen (tf-search-screen)))
+      (traceforge-search--update)
+      (should traceforge-search--timer)
+      (should (equal screen (tf-search-screen)))
+      (should (equal (traceforge-search--selected) (cons 'file third))))
+    (tf-search-key tf-search-enter)
+    (should (equal buffer-file-name third))
+    (should-not traceforge-search--timer)))
+
+(defun tf-search-retry ()
+  "確認過期列不可選後，處理視窗切換事件並等新結果。"
+  (should traceforge-search--timer)
+  (should-not (traceforge-search--selected))
+  (should-not (string-search tf-search-query (tf-search-screen)))
+  (should-error (tf-search-key tf-search-enter) :type 'user-error)
+  (should (frame-live-p traceforge-search--frame))
+  (while (read-event nil nil 0.01))
+  (tf-search-wait))
+
+(ert-deftest tf-search-interrupt-input ()
+  "輸入變更時篩選被中斷，不得打開舊結果。"
+  (tf-search
+    (tf-search-large-update)
+    (let ((unread-command-events (list ?z)))
+      (insert "z"))
+    (tf-search-retry)
+    (should (string-search tf-search-empty (tf-search-screen)))))
+
+(ert-deftest tf-search-interrupt-tab ()
+  "文字相同但換了分頁時篩選被中斷，不得打開舊結果。"
+  (tf-search
+    (tf-search-large-update)
+    (let ((unread-command-events (list 'return)))
+      (tf-search-key tf-search-tab)
+      (should (eq traceforge-search--tab 'files)))
+    (tf-search-retry)
+    (should (equal (tf-search-paths) (list other third)))
+    (should (equal (traceforge-search--selected) (cons 'file other)))))
+
+(defun tf-search-run ()
+  "在原生視窗執行全域導覽測試。"
+  (prefer-coding-system 'utf-8)
+  (set-frame-size nil 185 49)
+  (let ((stats (ert-run-tests-batch "^tf-search-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-search-run 95)

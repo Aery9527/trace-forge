@@ -66,6 +66,8 @@
       (traceforge-open-workspace)
       (load (expand-file-name "../lisp/traceforge-find.el" (file-name-directory load-file-name)) nil t t)
       (traceforge-find-mode 1)
+      (load (expand-file-name "../lisp/traceforge-search.el" (file-name-directory load-file-name)) nil t t)
+      (traceforge-search-mode 1)
       (traceforge-settings-enable)
       (traceforge-launch-plugins))
   (error

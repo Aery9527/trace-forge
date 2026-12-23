@@ -21,6 +21,28 @@
         (goto-char (point-min))
         (and (text-property-search-forward 'help-echo "Sample Tool" t) t)))))
 
+(defun traceforge-test-action-key (id key)
+  "確認目前窗格的 KEY 確實執行 ID 登記的命令。"
+  (let ((command (cadr (assoc id traceforge-actions--registry))))
+    (and command (eq (key-binding (kbd key)) command))))
+
+(defun traceforge-test-navigation ()
+  "確認全域導覽登記、目前實際鍵位與外部工具狀態。"
+  (when (bound-and-true-p traceforge-search-mode)
+    (let ((defaults '(("GotoFile" "C-S-n") ("GotoAction" "C-S-a") ("RecentFiles" "C-e"))))
+      (list :defaults
+            (and (assoc "SearchEverywhere" (traceforge-actions-catalog))
+                 (cl-every (lambda (entry)
+                             (and (equal (traceforge-actions-find (cadr entry)) (list (car entry)))
+                                  (traceforge-test-action-key (car entry) (cadr entry))))
+                           defaults))
+            :custom (and (equal (traceforge-actions-keys "GotoFile") '("C-k C-u"))
+                         (not (traceforge-actions-keys "RecentFiles"))
+                         (traceforge-test-action-key "GotoFile" "C-k C-u")
+                         (eq (key-binding (kbd "C-S-n")) #'ignore)
+                         (eq (key-binding (kbd "C-e")) #'ignore))
+            :hasRg (executable-find "rg")))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (when (equal (getenv "TF_APPLY") "yes")
@@ -36,7 +58,7 @@
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
                        :windows (length (window-list nil 'no-minibuffer))
-                       :appearance style
+                       :appearance style :navigation (traceforge-test-navigation)
                        :message (current-message)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)

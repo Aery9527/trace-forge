@@ -142,15 +142,20 @@
                                 (gethash (traceforge-symbols--identity entry) seen))
                               others))))
 
+(defconst traceforge-symbols--syntax-span 2048
+  "語法快取的間距上限，以字元計。間距太大時，反向掃描會反覆解析同一段文字。")
+
 (defun traceforge-symbols--index (version)
   "依主模式的索引來源取得 VERSION 的項目。"
   (cond ((and (eq major-mode 'java-mode)
               (eq imenu-create-index-function #'imenu-default-create-index-function))
-         (traceforge-symbols--java version))
+         (let ((syntax-ppss-max-span (min syntax-ppss-max-span traceforge-symbols--syntax-span)))
+           (traceforge-symbols--java version)))
         ((and (derived-mode-p 'python-mode)
               (eq imenu-create-index-function 'python-imenu-create-index))
-         (traceforge-symbols--containers
-          (traceforge-symbols--python (funcall imenu-create-index-function) version)))
+         (let ((syntax-ppss-max-span (min syntax-ppss-max-span traceforge-symbols--syntax-span)))
+           (traceforge-symbols--containers
+            (traceforge-symbols--python (funcall imenu-create-index-function) version))))
         (t (traceforge-symbols--items (traceforge-symbols--imenu) version))))
 
 (defun traceforge-symbols--collect ()

@@ -13,7 +13,7 @@
     - [文字搜尋](../lisp/sd-leaf-text-search.md): 定位 ripgrep，依搜尋條件取得磁碟檔案的文字命中與診斷。
     - [共用彈窗](../lisp/sd-leaf-popup.md): 管理暫時子視窗、位置、焦點與背景動作攔截。
     - [全域導覽](../lisp/sd-leaf-search.md): 依檔名、類別、符號、最近開啟紀錄與動作定位目標。
-    - [跨檔搜尋](../lisp/sd-leaf-find-in-path.md) (planned): 在指定範圍搜尋文字，預覽並選擇跨檔取代項目。
+    - [跨檔搜尋](../lisp/sd-leaf-find-in-path.md): 在指定範圍搜尋文字，預覽並選擇跨檔取代項目。
     - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

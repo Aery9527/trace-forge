@@ -27,6 +27,32 @@
   (delete-region (region-beginning) (region-end))
   (deactivate-mark))
 
+(defun traceforge-editing--paste-line ()
+  "貼上純文字，移除尾端換行，若仍有多行則保留選取並提示。"
+  (interactive "*")
+  (let ((text (replace-regexp-in-string "[\r\n]+\\'" ""
+                                        (substring-no-properties (current-kill 0)))))
+    (when (string-match-p "[\r\n]" text) (user-error "此欄位只接受單行文字"))
+    (atomic-change-group
+      (when (use-region-p) (delete-region (region-beginning) (region-end)))
+      (insert text))
+    (deactivate-mark)))
+
+(defun traceforge-editing-single-line-map ()
+  "建立獨立的單行輸入欄鍵位表。"
+  (define-keymap
+    "<remap> <traceforge-editing-paste>" #'traceforge-editing--paste-line
+    "<remap> <traceforge-editing-duplicate>" #'ignore
+    "<remap> <traceforge-editing-delete-line>" #'ignore
+    "<remap> <traceforge-editing-newline>" #'ignore
+    "<remap> <traceforge-editing-before>" #'ignore
+    "<remap> <traceforge-editing-join>" #'ignore
+    "<remap> <traceforge-editing-comment>" #'ignore
+    "<remap> <newline>" #'ignore
+    "<remap> <open-line>" #'ignore
+    "<remap> <electric-newline-and-maybe-indent>" #'ignore
+    "<remap> <default-indent-new-line>" #'ignore))
+
 (defun traceforge-editing-paste ()
   "以最新剪貼文字取代選取，整行內容插在目前行之前。"
   (interactive "*")

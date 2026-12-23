@@ -15,6 +15,7 @@
 ```mermaid
 flowchart LR
     Registry[動作表] --> Edit[文字編輯]
+    Field[單行輸入欄] -->|限制行動作與貼上| Edit
     Edit --> Selection[選取文字或目前行]
     Selection <--> Clipboard[系統剪貼簿]
     Selection --> Buffer[編輯區與復原紀錄]
@@ -26,6 +27,8 @@ flowchart LR
 
 [文字編輯](traceforge-editing.el) 提供啟用與停用入口。啟用時註冊同版 Windows 動作，停用時移除自己的動作並還原原有選取替換方式。
 無選取時複製並選中整行，剪下後停在被刪除範圍的起點。貼上整行時插入目前行之前，必要時補上換行。有選取時貼上取代選取。複製行保留游標欄位，複製選取時選中複本。儲存全部只處理這個工作階段中已修改且有檔名的緩衝區。
+
+提供獨立的單行輸入欄鍵位表。呼叫端負責啟用鍵位表，並可自行指定 Enter、Tab 及 Escape。透過編輯動作貼上純文字時去除尾端換行，內容仍含換行則提示並保留原選取。停用複製行、刪除行、行前後新增、合併行和切換行註解。停用 Emacs 原生換行命令 newline、open-line、electric-newline-and-maybe-indent 和 default-indent-new-line。其餘編輯動作沿用目前方案。此介面不限制程式直接寫入緩衝區。
 
 ## 限制與錯誤
 

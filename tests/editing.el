@@ -253,6 +253,74 @@
           (with-current-buffer buf (set-buffer-modified-p nil))
           (kill-buffer buf))))))
 
+(defconst tf-edit-field-paste "C-v" "單行欄位預設貼上按鍵。")
+(defconst tf-edit-field-text "甲乙丙" "單行輸入的原文。")
+
+(defmacro tf-edit-field (&rest body)
+  "以獨立的單行鍵位表執行欄位操作 BODY。"
+  (declare (indent 0))
+  `(tf-edit tf-edit-field-text
+     (let* ((map (traceforge-editing-single-line-map))
+            (emulation-mode-map-alists (cons (list (cons t map)) emulation-mode-map-alists)))
+       ,@body)))
+
+(ert-deftest tf-edit-field-independent ()
+  "呼叫端可獨立設定 Enter、Tab 和 Escape，不污染其他欄位。"
+  (tf-edit-field
+    (let ((other (traceforge-editing-single-line-map)))
+      (dolist (key '("<return>" "<tab>" "<escape>"))
+        (keymap-set map key #'forward-char)
+        (should (eq (key-binding (kbd key)) #'forward-char))
+        (should-not (lookup-key other (kbd key)))))))
+
+(ert-deftest tf-edit-field-paste ()
+  "貼上純文字移除尾端換行，復原可一次回到原文。"
+  (tf-edit-field
+    (tf-edit-select 2 3)
+    (kill-new (propertize "新\r\n\n" 'face 'bold))
+    (tf-edit-key tf-edit-field-paste)
+    (should (equal (buffer-string) "甲新丙"))
+    (should-not (get-text-property 2 'face))
+    (tf-edit-key "C-z")
+    (should (equal (buffer-string) tf-edit-field-text))))
+
+(ert-deftest tf-edit-field-reject ()
+  "多行貼上不刪除原有文字和選取。"
+  (tf-edit-field
+    (tf-edit-select 1 3)
+    (dolist (text '("一\n二" "一\r二" "一\r\n二\n"))
+      (kill-new text)
+      (should-error (tf-edit-key tf-edit-field-paste) :type 'user-error)
+      (should (equal (buffer-string) tf-edit-field-text))
+      (should (use-region-p))
+      (should (equal (list (region-beginning) (region-end)) '(1 3))))))
+
+(ert-deftest tf-edit-field-remapped ()
+  "使用個人方案改綁貼上後仍遵守單行規則。"
+  (tf-edit-field
+    (let ((snapshot (traceforge-actions-snapshot)) (key "C-k C-v"))
+      (unwind-protect
+          (progn
+            (traceforge-actions-copy "單行輸入")
+            (traceforge-actions-bind "$Paste" (list key))
+            (kill-new "多\n行")
+            (should-error (tf-edit-key key) :type 'user-error)
+            (kill-new "字\n")
+            (tf-edit-key key)
+            (should (equal (buffer-string) (concat "字" tf-edit-field-text))))
+        (traceforge-actions-restore snapshot)))))
+
+(ert-deftest tf-edit-field-lines ()
+  "停用行動作與原生換行，不影響一般編輯鍵。"
+  (tf-edit-field
+    (dolist (key '("C-d" "C-y" "S-<return>" "C-M-<return>" "C-S-j" "C-/"
+                   "C-j" "C-o" "C-m" "M-j"))
+      (should (eq (key-binding (kbd key)) #'ignore))
+      (tf-edit-key key))
+    (tf-edit-key "C-a")
+    (should (use-region-p))
+    (should (equal (buffer-string) tf-edit-field-text))))
+
 (ert-deftest tf-edit-lifecycle ()
   "啟停須還原原生選取模式，衝突時不可殘留先前註冊的動作。"
   (tf-edit ""

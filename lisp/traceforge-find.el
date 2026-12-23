@@ -412,31 +412,14 @@
       (traceforge-find--focus traceforge-find--replacement)
     (traceforge-find--focus traceforge-find--query)))
 
-(defun traceforge-find--paste ()
-  "貼上純文字，移除尾端換行，不把多行資料截斷。"
-  (interactive)
-  (let ((text (replace-regexp-in-string "[\r\n]+\\'" ""
-                                        (substring-no-properties (current-kill 0)))))
-    (when (string-match-p "[\r\n]" text) (user-error "尋找與取代欄只接受單行"))
-    (atomic-change-group
-      (when (use-region-p) (delete-region (region-beginning) (region-end)))
-      (insert text))
-    (deactivate-mark)))
-
 (defconst traceforge-find--maps
   `((traceforge-find--field .
-     ,(define-keymap "<escape>" #'traceforge-find-close
+     ,(define-keymap :parent (traceforge-editing-single-line-map)
+                     "<escape>" #'traceforge-find-close
                      "<tab>" #'traceforge-find--tab "<backtab>" #'traceforge-find--tab
                      "S-<tab>" #'traceforge-find--tab
                      "<return>" #'traceforge-find--enter
-                     "S-<return>" #'traceforge-find-previous
-                     "<remap> <traceforge-editing-paste>" #'traceforge-find--paste
-                     "<remap> <traceforge-editing-duplicate>" #'ignore
-                     "<remap> <traceforge-editing-delete-line>" #'ignore
-                     "<remap> <traceforge-editing-newline>" #'ignore
-                     "<remap> <traceforge-editing-before>" #'ignore
-                     "<remap> <traceforge-editing-join>" #'ignore
-                     "<remap> <traceforge-editing-comment>" #'ignore))
+                     "S-<return>" #'traceforge-find-previous))
     (traceforge-find--active . ,(define-keymap "<escape>" #'traceforge-find-close)))
   "尋找欄優先處理焦點切換，編輯器只在顯示搜尋列時接管 Escape。")
 

@@ -32,6 +32,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-workbench.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-symbols.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-search.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
@@ -262,6 +263,19 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
         } finally {
             [IO.File]::Delete($settings)
         }
+    }
+}
+Test-LaunchCase '文件符號載入失敗時顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-symbols.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::AppendAllText($module, [Environment]::NewLine + '(error "文件符號載入失敗")')
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '文件符號載入失敗' -or $view.windows -ne 1) {
+            throw "主視窗未顯示符號載入錯誤，視窗數 $($view.windows)，文字 $($view.text)"
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
     }
 }
 Test-LaunchCase '全域導覽啟用失敗時顯示原因' {

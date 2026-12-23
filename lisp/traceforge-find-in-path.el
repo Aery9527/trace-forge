@@ -101,6 +101,7 @@
          (guard (traceforge-popup-guards actions editable))
          (keys (define-keymap
                  "<escape>" #'traceforge-find-in-path--escape
+                 "M-<f4>" #'traceforge-find-in-path-close
                  "<return>" #'traceforge-find-in-path--confirm
                  "<down>" (lambda () (interactive) (traceforge-find-in-path--move 1))
                  "<up>" (lambda () (interactive) (traceforge-find-in-path--move -1))

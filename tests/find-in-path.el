@@ -830,6 +830,58 @@
   (should (tf-path-menu))
   (mapcar #'string-trim (split-string (tf-path-text 'history) "\n" nil)))
 
+(defconst tf-path-window-close "M-<f4>" "Windows 關窗快捷鍵。")
+
+(defun tf-path-only-close ()
+  "按關窗快捷鍵只關閉搜尋，不向系統要求關閉主視窗。"
+  (let ((frame traceforge-find-in-path--frame) sent)
+    (should (frame-live-p frame))
+    (cl-letf (((symbol-function 'w32-send-sys-command) (lambda (&rest args) (push args sent))))
+      (tf-path-key tf-path-window-close))
+    (should-not sent)
+    (should-not (frame-live-p frame))
+    (should-not traceforge-find-in-path--frame)
+    (should-not traceforge-find-in-path--ticket)
+    (should-not traceforge-find-in-path--buffers)))
+
+(ert-deftest tf-find-in-path-window-close-fields ()
+  "從三種輸入欄關閉搜尋都回原分頁，保留原選取。"
+  (tf-path
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (dolist (role '(query mask directory))
+      (tf-path-key tf-path-key)
+      (unless (eq role 'query) (tf-path-click role))
+      (tf-path-focused role)
+      (tf-path-only-close)
+      (should (eq (selected-frame) home))
+      (should (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should (equal tf-path-welcome (tf-path-selected))))))
+
+(ert-deftest tf-find-in-path-window-close-history ()
+  "開著歷史清單時一次關閉搜尋，焦點回到原來的 Project。"
+  (tf-path
+    (tf-path-memorize tf-path-word)
+    (tf-path-key tf-path-project)
+    (let ((origin (selected-window)))
+      (tf-path-key tf-path-key)
+      (tf-path-key tf-path-history-key)
+      (should (tf-path-menu))
+      (tf-path-only-close)
+      (should (eq origin (selected-window))))))
+
+(ert-deftest tf-find-in-path-window-close-conflict ()
+  "關窗鍵優先於方案對搜尋入口設定的完整鍵與連續按鍵前綴。"
+  (tf-path
+    (traceforge-actions-copy "關窗測試")
+    (dolist (key (list tf-path-window-close (concat tf-path-window-close " C-k")))
+      (traceforge-actions-bind tf-path-id (list tf-path-key key))
+      (tf-path-search)
+      (dolist (buffer (mapcar #'cdr traceforge-find-in-path--buffers))
+        (with-current-buffer buffer
+          (should (eq (key-binding (kbd tf-path-window-close)) #'traceforge-find-in-path-close))))
+      (tf-path-only-close))))
+
 (ert-deftest tf-find-in-path-history-order ()
   "包含空白查詢，區分大小寫，重複字串移到最上面，停用後清除。"
   (tf-path

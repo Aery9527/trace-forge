@@ -844,6 +844,172 @@
       (should (buffer-live-p query))
       (should-not (traceforge-workbench-editor-window)))))
 
+(defconst tf-wb-search-id "SearchEverywhere" "全域搜尋動作。")
+(defconst tf-wb-recent-id "RecentFiles" "最近檔案動作。")
+(defconst tf-wb-view "View" "工作台顯示選單。")
+(defconst tf-wb-recent-label "Recent Files" "最近檔案選單文字。")
+
+(ert-deftest tf-workbench-history-empty ()
+  "未開檔時仍有專案根目錄。停用時不再提供根目錄。"
+  (tf-workspace nil
+    (should (equal (traceforge-workbench-root) root))
+    (should-not (traceforge-workbench-history))
+    (should-not (traceforge-workbench-history t))
+    (traceforge-workbench-stop)
+    (should-not (traceforge-workbench-root))))
+
+(ert-deftest tf-workbench-history-tabs ()
+  "重複開啟同名檔案與鍵盤切換時，最近使用順序獨立於分頁排列。"
+  (tf-workspace t
+    (should (equal (traceforge-workbench-history) (list first)))
+    (traceforge-workbench-open other)
+    (traceforge-workbench-open other)
+    (should (equal (traceforge-workbench-history) (list other first)))
+    (traceforge-workbench-previous)
+    (should (equal (traceforge-workbench-history) (list first other)))
+    (should (equal (mapcar #'buffer-file-name (traceforge-workbench-tabs)) (list first other)))
+    (should-not (traceforge-workbench-history t))))
+
+(ert-deftest tf-workbench-history-native ()
+  "原生分頁點選路徑也必須更新最近紀錄。"
+  (tf-workspace t
+    (traceforge-workbench-open other)
+    (redisplay t)
+    (tab-line-select-tab-buffer (get-file-buffer first) (selected-window))
+    (redisplay t)
+    (should (equal (traceforge-workbench-history) (list first other)))))
+
+(ert-deftest tf-workbench-history-edit ()
+  "復原、儲存及關閉不會抹掉編輯紀錄。"
+  (tf-workspace t
+    (insert "a")
+    (undo-boundary)
+    (undo-only 1)
+    (should-not (buffer-modified-p))
+    (should (equal (traceforge-workbench-history t) (list first)))
+    (traceforge-workbench-open other)
+    (insert "b")
+    (save-buffer)
+    (traceforge-workbench-close)
+    (should (equal (traceforge-workbench-history t) (list first other)))
+    (traceforge-workbench-close)
+    (should (equal (traceforge-workbench-history) (list first other)))
+    (traceforge-workbench-stop)
+    (should-not (traceforge-workbench-history t))
+    (should-not (traceforge-workbench-history))))
+
+(ert-deftest tf-workbench-history-snapshot ()
+  "回傳值不可改動工作台狀態，停用後的編輯不影響下次啟動。"
+  (tf-workspace t
+    (aset (traceforge-workbench-root) 0 ?X)
+    (aset (car (traceforge-workbench-history)) 0 ?X)
+    (should (equal (traceforge-workbench-root) root))
+    (should (equal (traceforge-workbench-history) (list first)))
+    (let ((file (current-buffer)))
+      (traceforge-workbench-stop)
+      (with-current-buffer file (insert "x"))
+      (traceforge-workbench-start root file)
+      (should-not (traceforge-workbench-history t)))))
+
+(defun tf-wb-view-item (label)
+  "取得 View 選單中的 LABEL 命令。"
+  (let (item)
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu)
+                 (setq item (cdr (assoc label (cdr (assoc tf-wb-view (cdr menu))))))
+                 nil)))
+      (traceforge-workbench-menu))
+    item))
+
+(ert-deftest tf-workbench-history-search-entry ()
+  "搜尋動作註冊後才有頂欄和選單入口，兩者呼叫同一動作。"
+  (tf-workspace t
+    (let ((entry (lambda () (assq 'search (tab-bar-format-list tab-bar-format))))
+          (label "Search Everywhere") (calls 0))
+      (should-not (funcall entry))
+      (should-not (tf-wb-view-item label))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register tf-wb-search-id (lambda () (interactive) (cl-incf calls)) nil)
+            (should (commandp (nth 3 (funcall entry))))
+            (call-interactively (nth 3 (funcall entry)))
+            (call-interactively (tf-wb-view-item label))
+            (should (= calls 2)))
+        (traceforge-actions-unregister tf-wb-search-id))
+      (should-not (funcall entry))
+      (should-not (tf-wb-view-item label)))))
+
+(ert-deftest tf-workbench-history-recent-entry ()
+  "選單和右側入口開啟最近檔案，移除動作後回到原開檔清單。"
+  (tf-workspace t
+    (let ((calls 0) (fallback "Open Files"))
+      (should-not (tf-wb-view-item tf-wb-recent-label))
+      (should (commandp (tf-wb-view-item fallback)))
+      (with-current-buffer (window-buffer traceforge-workbench--right)
+        (should (equal (get-text-property 2 'help-echo) fallback)))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register tf-wb-recent-id (lambda () (interactive) (cl-incf calls)) nil)
+            (traceforge-workbench-refresh-tools)
+            (should (commandp (tf-wb-view-item tf-wb-recent-label)))
+            (call-interactively (tf-wb-view-item tf-wb-recent-label))
+            (with-current-buffer (window-buffer traceforge-workbench--right)
+              (should (equal (get-text-property 2 'help-echo) tf-wb-recent-label))
+              (call-interactively (lookup-key (get-text-property 2 'keymap) [mouse-1])))
+            (should (= calls 2)))
+        (traceforge-actions-unregister tf-wb-recent-id))
+      (should-not (tf-wb-view-item tf-wb-recent-label))
+      (traceforge-workbench-refresh-tools)
+      (traceforge-workbench-open other)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (buffer-name (get-file-buffer first)))))
+        (call-interactively (tf-wb-view-item fallback))
+        (should (equal buffer-file-name first))
+        (traceforge-workbench-open other)
+        (let ((rail (window-buffer traceforge-workbench--right)))
+          (should (equal (get-text-property 2 'help-echo rail) fallback))
+          (call-interactively (lookup-key (get-text-property 2 'keymap rail) [mouse-1])))
+        (should (equal buffer-file-name first))))))
+
+(ert-deftest tf-workbench-history-style ()
+  "只變更外觀不算編輯，之後真正改動文字才列入。"
+  (tf-workspace t
+    (put-text-property (point-min) (point-max) 'face 'bold)
+    (should-not (traceforge-workbench-history t))
+    (insert "a")
+    (should (equal (traceforge-workbench-history t) (list first)))))
+
+(ert-deftest tf-workbench-history-save-as ()
+  "另存為新的文字或程式檔後，立即列出新路徑，繼續編輯時歸入新路徑。"
+  (dolist (name '("after.txt" "after.java"))
+    (tf-workspace t
+      (let ((path (expand-file-name name root)) (file (current-buffer)))
+        (unwind-protect
+            (progn
+              (goto-char (point-max))
+              (insert "a\n")
+              (write-file path)
+              (should (equal (traceforge-workbench-history) (list path first)))
+              (should (equal (traceforge-workbench-history t) (list first)))
+              (should tab-line-mode)
+              (should (string-search name (format-mode-line mode-line-format)))
+              (put-text-property (point-min) (point-max) 'face 'bold)
+              (should (equal (traceforge-workbench-history t) (list first)))
+              (insert "b")
+              (should (equal (traceforge-workbench-history t) (list path first))))
+          (with-current-buffer file (set-buffer-modified-p nil))
+          (traceforge-workbench-close file))))))
+
+(ert-deftest tf-workbench-history-background-tab ()
+  "在 Project 緩衝區收到編輯視窗的分頁變更通知，也須採用視窗顯示的檔案。"
+  (tf-workspace t
+    (traceforge-workbench-open other)
+    (let ((editor (selected-window)))
+      (traceforge-workbench-project)
+      (set-window-buffer editor (get-file-buffer first))
+      (traceforge-workbench--tab-changed editor)
+      (should (derived-mode-p 'traceforge-workbench-project-mode))
+      (should (equal (traceforge-workbench-history) (list first other))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

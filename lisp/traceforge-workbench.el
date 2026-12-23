@@ -237,6 +237,27 @@
            (goto-char (point-max))
            (insert (error-message-string failure))))))))
 
+(defvar traceforge-workbench--history nil "依最近使用排序的路徑，每筆記下是否編輯過。")
+
+(defvar-local traceforge-workbench--baseline nil "尚未編輯的檔案在最近一次選取時的文字版本。")
+
+(defun traceforge-workbench-root ()
+  "取得本次專案根目錄，未啟動時為 nil。"
+  (copy-sequence traceforge-workbench--root))
+
+(defun traceforge-workbench-history (&optional edited)
+  "取得最近使用的完整路徑清單，EDITED 非空時限已編輯檔案。"
+  (cl-loop for (path . changed) in traceforge-workbench--history
+           when (or (not edited) changed) collect (copy-sequence path)))
+
+(defun traceforge-workbench--remember ()
+  "將目前文件移到最近紀錄首位，保留曾經編輯的狀態。"
+  (let ((entry (assoc-string buffer-file-name traceforge-workbench--history t)))
+    (setq traceforge-workbench--baseline (unless (cdr entry) (buffer-chars-modified-tick)))
+    (when entry
+      (setq traceforge-workbench--history (delq entry traceforge-workbench--history)))
+    (push (cons (copy-sequence buffer-file-name) (cdr entry)) traceforge-workbench--history)))
+
 (defun traceforge-workbench-tabs ()
   "列出仍開啟的檔案，維持開啟順序。"
   (seq-filter #'buffer-live-p traceforge-workbench--tabs))
@@ -270,6 +291,23 @@
     hl-line-mode cursor-type truncate-lines)
   "工作台會調整的緩衝區顯示設定。")
 
+(defun traceforge-workbench--tab-changed (window)
+  "原生分頁直接切換 WINDOW 的緩衝區時，同步最近紀錄。"
+  (when (and (eq window traceforge-workbench--editor)
+             (memq (window-buffer window) traceforge-workbench--tabs))
+    (with-current-buffer (window-buffer window)
+      (when (and buffer-file-name (not (equal buffer-file-name (caar traceforge-workbench--history))))
+        (traceforge-workbench--remember)))))
+
+(defun traceforge-workbench--edited (&rest _)
+  "記下分頁的第一次編輯。復原、儲存或關閉分頁不清除紀錄。"
+  (when-let* ((baseline traceforge-workbench--baseline)
+              (_ (/= baseline (buffer-chars-modified-tick)))
+              (path buffer-file-name)
+              (entry (assoc-string path traceforge-workbench--history t)))
+    (setcdr entry t)
+    (setq traceforge-workbench--baseline nil)))
+
 (defun traceforge-workbench--decorate ()
   "讓目前檔案顯示分頁、行號與狀態列。"
   (unless traceforge-workbench--saved
@@ -283,13 +321,24 @@
                 tab-line-close-button-show t tab-line-new-button-show nil
                 tab-line-separator (traceforge-workbench--space 4 42) display-line-numbers t cursor-type '(bar . 3)
                 line-spacing (traceforge-workbench--px 6) truncate-lines t)
+    (add-hook 'after-change-functions #'traceforge-workbench--edited nil t)
+    (add-hook 'window-buffer-change-functions #'traceforge-workbench--tab-changed nil t)
     (tab-line-mode 1)
     (hl-line-mode 1)))
+
+(defun traceforge-workbench--path-changed ()
+  "分頁更名後恢復主模式重設的顯示與監聽，改用新路徑記錄。"
+  (when (and buffer-file-name (memq (current-buffer) traceforge-workbench--tabs))
+    (traceforge-workbench--decorate)
+    (traceforge-workbench--remember)))
 
 (defun traceforge-workbench--restore-file (buffer)
   "還原 BUFFER 的原生顯示設定，不更動內容。"
   (with-current-buffer buffer
     (when traceforge-workbench--saved
+      (kill-local-variable 'traceforge-workbench--baseline)
+      (remove-hook 'after-change-functions #'traceforge-workbench--edited t)
+      (remove-hook 'window-buffer-change-functions #'traceforge-workbench--tab-changed t)
       (tab-line-mode (if (caddr (assq 'tab-line-mode traceforge-workbench--saved)) 1 -1))
       (hl-line-mode (if (caddr (assq 'hl-line-mode traceforge-workbench--saved)) 1 -1))
       (pcase-dolist (`(,name ,local ,value) traceforge-workbench--saved)
@@ -303,6 +352,7 @@
   (unless (memq buffer traceforge-workbench--tabs)
     (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
   (traceforge-workbench--decorate)
+  (traceforge-workbench--remember)
   (when (and traceforge-workbench--bar-file (not (eq buffer traceforge-workbench--bar-file)))
     (setq traceforge-workbench--bar-file buffer)
     (traceforge-workbench--notify-bar buffer))
@@ -411,6 +461,13 @@
     (insert (propertize icon 'face 'traceforge-workbench-symbol 'mouse-face 'highlight
                         'keymap map 'rear-nonsticky t 'help-echo label))))
 
+(defconst traceforge-workbench--recent-id "RecentFiles" "最近檔案動作識別碼。")
+
+(defun traceforge-workbench--recent-label ()
+  "依動作表顯示最近檔案或目前開啟的分頁。"
+  (if (assoc traceforge-workbench--recent-id (traceforge-actions-catalog))
+      "Recent Files" "Open Files"))
+
 (defun traceforge-workbench--fill-rail (window side tools)
   "重新繪製 WINDOW 內 SIDE 側的入口及 TOOLS。"
   (with-current-buffer (window-buffer window)
@@ -418,7 +475,7 @@
       (erase-buffer)
       (if (eq side 'left)
           (traceforge-workbench--rail-item "\ue8b7" "Project" #'traceforge-workbench--project-button)
-        (traceforge-workbench--rail-item "\ue8a5" "Open Files" #'traceforge-workbench--recent))
+        (traceforge-workbench--rail-item "\ue8a5" (traceforge-workbench--recent-label) #'traceforge-workbench--recent))
       (dolist (entry tools)
         (when (eq (nth 1 entry) side)
           (insert "\n")
@@ -550,8 +607,14 @@
     (traceforge-workbench--show-project)))
 
 (defun traceforge-workbench--recent ()
-  "從工作台開啟的檔案中選取分頁。"
+  "開啟最近檔案，沒有註冊動作時仍可切換現有分頁。"
   (interactive)
+  (if (assoc traceforge-workbench--recent-id (traceforge-actions-catalog))
+      (traceforge-actions-execute traceforge-workbench--recent-id)
+    (traceforge-workbench--open-files)))
+
+(defun traceforge-workbench--open-files ()
+  "從工作台開啟的檔案中選取分頁。"
   (traceforge-workbench-focus)
   (let ((choices (mapcar #'buffer-name (traceforge-workbench-tabs))))
     (unless choices (user-error "沒有開啟的檔案"))
@@ -561,6 +624,18 @@
   "透過動作表執行儲存全部。"
   (interactive)
   (traceforge-actions-execute "SaveAll"))
+
+(defconst traceforge-workbench--search-id "SearchEverywhere" "全域搜尋動作識別碼。")
+(defconst traceforge-workbench--search-label "Search Everywhere" "全域搜尋入口文字。")
+
+(defun traceforge-workbench--search ()
+  "從頂欄或選單進入全域搜尋。"
+  (interactive)
+  (traceforge-actions-execute traceforge-workbench--search-id))
+
+(defun traceforge-workbench--search-available-p ()
+  "全域搜尋動作已註冊時才顯示入口。"
+  (assoc traceforge-workbench--search-id (traceforge-actions-catalog)))
 
 (defconst traceforge-workbench--settings-id "ShowSettings" "設定視窗的動作識別碼。")
 
@@ -594,7 +669,9 @@
                               '(("Settings..." . traceforge-workbench--settings)))
                           ("Close Tab" . traceforge-workbench-close))
                          ("View" ("Project" . traceforge-workbench-project)
-                          ("Open Files" . traceforge-workbench--recent)
+                          ,@(when (traceforge-workbench--search-available-p)
+                              `((,traceforge-workbench--search-label . traceforge-workbench--search)))
+                          (,(traceforge-workbench--recent-label) . traceforge-workbench--recent)
                           ("Keymap..." . traceforge-actions-select)
                           ("Emacs Menu" . menu-bar-mode))
                          ,@(traceforge-workbench--tools-menu)))))
@@ -613,11 +690,14 @@
                traceforge-workbench-project :help "Project"))))
 
 (defun traceforge-workbench--top-end ()
-  "在右上方提供開啟檔案、選擇鍵位和設定入口。"
+  "在右上方提供開檔、鍵位、搜尋及設定入口。"
   `((open menu-item ,(propertize "  \ue8e5   " 'face 'traceforge-workbench-symbol)
           traceforge-workbench-open :help "Open File")
     (choose-keys menu-item ,(propertize "  \ue765    " 'face 'traceforge-workbench-symbol)
             traceforge-actions-select :help "Keymap")
+    ,@(when (traceforge-workbench--search-available-p)
+        `((search menu-item ,(propertize "  \ue721    " 'face 'traceforge-workbench-symbol)
+                  traceforge-workbench--search :help ,traceforge-workbench--search-label)))
     ,@(when (traceforge-workbench--settings-available-p)
         `((settings menu-item ,(propertize "  \ue713    " 'face 'traceforge-workbench-symbol)
                     traceforge-workbench--settings :help "Settings")))))
@@ -675,6 +755,7 @@
         traceforge-workbench--right (traceforge-workbench--rail 'right))
   (traceforge-workbench--make-tree)
   (traceforge-workbench--show-project)
+  (add-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
   (add-hook 'window-size-change-functions #'traceforge-workbench--resize)
   (add-hook 'window-setup-hook #'traceforge-workbench--initial-size 80)
   (dolist (entry traceforge-workbench--commands)
@@ -711,6 +792,7 @@
   (interactive)
   (when traceforge-workbench--previous
     (traceforge-workbench--finish-bar)
+    (remove-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
     (setq traceforge-workbench--width nil traceforge-workbench--extension nil)
@@ -732,7 +814,7 @@
           (remove-hook 'kill-buffer-query-functions #'traceforge-workbench--keep-tool t)
           (kill-buffer buffer))))
     (setq traceforge-workbench--installed nil traceforge-workbench--previous nil
-          traceforge-workbench--buffers nil traceforge-workbench--tabs nil
+          traceforge-workbench--buffers nil traceforge-workbench--tabs nil traceforge-workbench--history nil
           traceforge-workbench--project nil traceforge-workbench--root nil)))
 (defun traceforge-workbench-editor-window ()
   "回傳工作台編輯視窗，未啟動時回傳 nil。"

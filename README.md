@@ -686,7 +686,7 @@ foreach ($suite in 'appearance', 'workbench', 'find-window', 'find', 'popup', 's
 - [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
 - [命中預覽](lisp/sd-leaf-text-preview.md) 顯示唯讀原文或摘要，開檔前後核對命中位置。[預覽測試](tests/text-preview.el) 驗證獨立快取、檔案編碼、大小限制與未儲存修改。
 - [共用彈窗](lisp/sd-leaf-popup.md) 管理導覽與跨檔搜尋彈窗的大小、焦點和按鍵攔截。[彈窗測試](tests/popup.el) 驗證開關、按鍵轉送、替換、縮放及錯誤清理。
-- [Find 工具窗](lisp/sd-leaf-find-window.md) 提供 Alt+3、空白頁的搜尋連結、結果樹與唯讀預覽。目前須另載入此模組並呼叫查詢介面，尚未接入啟動器與 Find in Files。[工具窗測試](tests/find-window.el) 驗證入口、焦點、按鍵、欄位對齊、縮放、非同步回覆、跳轉及資源清理。
+- [Find 工具窗](lisp/sd-leaf-find-window.md) 提供 Alt+3、空白頁的搜尋連結、結果樹、工具列、重查與唯讀預覽。目前須另載入此模組並呼叫查詢介面，尚未接入啟動器與 Find in Files。[工具窗測試](tests/find-window.el) 驗證入口、焦點、按鍵、欄位對齊、縮放、非同步回覆、跳轉及資源清理。
 - [跨檔搜尋](lisp/sd-leaf-find-in-path.md) 提供 Find in Files 視窗。按 `Ctrl+Shift+F` 可在專案或指定目錄搜尋、預覽與跳轉。[跨檔搜尋測試](tests/find-in-path.el) 驗證查詢歷史、篩選、取消、部分結果、鍵鼠操作與開檔前後的文字核對。
 - [全域導覽](lisp/sd-leaf-search.md) 管理 Search Everywhere 和 Recent Files。[導覽測試](tests/search.el) 在原生視窗執行。
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
@@ -796,15 +796,19 @@ C:\Users\User\Documents\程式專案\
 
 ### Find 工具窗比對
 
-Find 工具窗已通過 65 項 GUI 測試。實測 Settings 保持在前景時，切換至 IntelliJ (Windows) 會讓後方 Find 顯示 Ctrl+Shift+F，按 Cancel 會還原原本的自訂連續鍵。在隔離工作台另行載入模組後，用桌面工具驗證 Alt+3、從 Ctrl+E 切回 Find、點擊兩個搜尋連結、左下入口和標題減號。以 1000×700 邏輯像素實測深淺主題，連續鍵 Ctrl+F9, Ctrl+Shift+F9 與說明分欄對齊。Search Everywhere 說明只列已支援的項目。
+Find 工具窗已通過 83 項 GUI 測試。實測 Settings 保持在前景時，切換至 IntelliJ (Windows) 會讓後方 Find 顯示 Ctrl+Shift+F，按 Cancel 會還原原本的自訂連續鍵。在隔離工作台另行載入模組後，用桌面工具驗證 Alt+3、從 Ctrl+E 切回 Find、點擊兩個搜尋連結、左下入口和標題減號。以 1000×700 邏輯像素實測深淺主題，連續鍵 Ctrl+F9, Ctrl+Shift+F9 與說明分欄對齊。Search Everywhere 說明只列已支援的項目。
 
 另行呼叫 `traceforge-find-window-search` 搜尋純文字 `echo`，5 處命中列成 4 筆。已實測展開、收合、同列兩處命中的預覽、F4 與雙擊跳到第 4 行第 6 欄、End 後按 Enter 跳到第 8 行第 1 欄，以及關閉查詢分頁。深淺主題都已核對選取列與編輯區、預覽的行距。
 
-在 IDEA 2026.3.2 安全模式與 TraceForge 各搜尋有 100 行命中的純文字檔。結果樹可容納 11 個完整列時，連按兩次 Page Down，選取與預覽依序為第 1、9、17 行。用滾輪捲到第 17 行離開畫面，再按 Enter，兩者都跳到第 17 行第 1 欄並保留樹的捲動位置。再按 Alt+3 和向下鍵，兩者都選取並預覽第 18 行。雙擊收合檔名右側空白會展開檔案，從第 2 行拖到第 3 行只選取並預覽第 2 行。尚未比對其他高度、Page Up、翻頁邊界、滾輪步距及開啟檔案節點後的捲動位置。
+加入頂端工具列前，在 IDEA 2026.3.2 安全模式與 TraceForge 各搜尋有 100 行命中的純文字檔。結果樹可容納 11 個完整列時，連按兩次 Page Down，選取與預覽依序為第 1、9、17 行。用滾輪捲到第 17 行離開畫面，再按 Enter，兩者都跳到第 17 行第 1 欄並保留樹的捲動位置。再按 Alt+3 和向下鍵，兩者都選取並預覽第 18 行。雙擊收合檔名右側空白會展開檔案，從第 2 行拖到第 3 行只選取並預覽第 2 行。尚未比對其他高度、Page Up、翻頁邊界、滾輪步距及開啟檔案節點後的捲動位置。
 
 只有一筆命中時，在 IDEA 和 TraceForge 選取檔案節點並按 Esc，單擊或雙擊樹下方空白都只聚焦結果樹，保留原選取。另在 TraceForge 雙擊末列右側空白，確認跳到第 100 行。雙擊只露出上半部的第 6 筆也能開啟第 6 行。部分可見列、兩次點擊落在不同列及兩擊間更換結果樹的行為尚未與 IDEA 比對。
 
-收合節點及最末列的選取底色未橫跨整欄，查詢分頁尚未做成圓角。連按 Shift、Find Usages、結果工具列、重查、Ctrl+Enter 和 Find 工具窗的啟動器整合尚未完成。
+結果樹上方工具列提供 Rerun、上一筆、下一筆、全部展開和全部收合。深淺主題都已實測連按兩次下一筆，從第 2 行跳到第 6 行。到達末筆後再按下一筆不循環。在 IDEA 與修正後的 TraceForge 都確認點擊停用的下一筆不會移走編輯區焦點。另在 TraceForge 確認按上一筆回到前一列、收合至 Unclassified、全部展開保留選取，以及拖曳標題列調整高度。
+
+點擊 Rerun 或在樹及預覽按 Ctrl+F5，可沿用查詢條件搜尋磁碟。已實測修改並儲存檔案後重查，原有 4 筆結果會更新為 0 筆。復原檔案並再次重查可恢復 4 筆。重查 0 筆的處理尚未與 IDEA 比對。Ctrl+F5 目前是窗格內的預設鍵，已登記的全域鍵位優先，尚無個別的重查鍵位設定。IDEA 的 Next Occurrence 提示含 Ctrl+Alt+Down，TraceForge 的前後跳轉尚無快捷鍵。
+
+目前工具列在樹頂端，IDEA 在左側。同樣高度約少一列，翻頁步距會受影響。收合節點及最末列的選取底色未橫跨整欄，查詢分頁尚未做成圓角。連按 Shift、Find Usages、Ctrl+Enter 和 Find 工具窗的啟動器整合尚未完成。
 
 [Back to top](#quick-navigation)
 

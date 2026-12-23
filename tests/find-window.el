@@ -1500,6 +1500,417 @@
         (should (= start (window-start tree)))
         (should (tf-fw-hidden-p tf-fw-short))))))
 
+(defconst tf-fw-run-label "Rerun" "重查按鈕名稱。")
+(defconst tf-fw-prev-label "Previous Occurrence" "上一筆按鈕名稱。")
+(defconst tf-fw-next-label "Next Occurrence" "下一筆按鈕名稱。")
+(defconst tf-fw-expand-label "Expand All" "全部展開按鈕名稱。")
+(defconst tf-fw-collapse-label "Collapse All" "全部收合按鈕名稱。")
+(defconst tf-fw-run-key "C-<f5>" "只在結果樹及預覽重查的按鍵。")
+(defconst tf-fw-zero "0 results" "重查後沒有命中列。")
+(defconst tf-fw-group "Unclassified" "收合時選取的分類。")
+
+(defun tf-fw-controls ()
+  "依畫面順序取得控制項的提示與滑鼠命令，停用時命令為 nil。"
+  (with-current-buffer traceforge-find-window--tree
+    (let* ((window (get-buffer-window (current-buffer)))
+           (line (format-mode-line header-line-format 'header-line window))
+           (pos 0) controls)
+      (should (> (window-header-line-height window) 0))
+      (while (< pos (length line))
+        (let ((label (get-text-property pos 'help-echo line))
+              (map (get-text-property pos 'keymap line)))
+          (when label
+            (push (cons (string-remove-suffix " (Ctrl+F5)" label) (and map (lookup-key map [header-line mouse-1]))) controls)))
+        (setq pos (next-single-property-change pos 'help-echo line (length line))))
+      (nreverse controls))))
+
+(defun tf-fw-button (label)
+  "讀取標示為 LABEL 的按鈕命令，停用時為 nil。"
+  (let ((pair (assoc label (tf-fw-controls))))
+    (should pair)
+    (cdr pair)))
+
+(defun tf-fw-press (label)
+  "按下結果工具列中的 LABEL，依使用者操作重畫。"
+  (let ((command (tf-fw-button label)))
+    (should (commandp command))
+    (call-interactively command)
+    (redisplay t)))
+
+(defconst tf-fw-buttons
+  (list tf-fw-run-label tf-fw-prev-label tf-fw-next-label tf-fw-expand-label tf-fw-collapse-label)
+  "工具列由左至右的提示。")
+
+(ert-deftest tf-find-window-tools-order ()
+  "五鈕在水平與垂直捲動後固定在同一列，兩端停用對應按鈕。"
+  (tf-fw-search
+    (tf-fw-many)
+    (should (equal tf-fw-buttons (mapcar #'car (tf-fw-controls))))
+    (should-not (tf-fw-button tf-fw-prev-label))
+    (should (commandp (tf-fw-button tf-fw-next-label)))
+    (let ((line (format-mode-line header-line-format))
+          (height (window-header-line-height)))
+      (funcall mwheel-scroll-up-function 25)
+      (set-window-hscroll nil 3)
+      (redisplay t)
+      (should (> (window-start) 1))
+      (should (> (window-hscroll) 0))
+      (should (equal tf-fw-buttons (mapcar #'car (tf-fw-controls))))
+      (should (equal line (format-mode-line header-line-format)))
+      (should (= height (window-header-line-height))))
+    (tf-fw-key tf-fw-end)
+    (should-not (tf-fw-button tf-fw-next-label))
+    (should (commandp (tf-fw-button tf-fw-prev-label)))))
+
+(defun tf-fw-jump (label line col)
+  "按 LABEL 跳轉後，編輯區、選取及預覽必須指向 LINE，游標欄為 COL。"
+  (tf-fw-press label)
+  (should (eq (selected-window) (traceforge-workbench-editor-window)))
+  (should (= (line-number-at-pos) line))
+  (should (= (current-column) col))
+  (should-not mark-active)
+  (tf-fw-selected line)
+  (with-current-buffer traceforge-find-window--tree
+    (should (pos-visible-in-window-p (overlay-start hl-line-overlay) (get-buffer-window (current-buffer))))))
+
+(ert-deftest tf-find-window-tools-navigate ()
+  "從不同層級找最近命中，跳到編輯區且可繼續跳轉。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-home)
+    (should-not (tf-fw-button tf-fw-prev-label))
+    (tf-fw-jump tf-fw-next-label 2 0)
+    (push-mark 1 t t)
+    (tf-fw-jump tf-fw-next-label 4 5)
+    (tf-fw-jump tf-fw-prev-label 2 0)
+    (tf-fw-key)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (should (string-search (directory-file-name root) (tf-fw-line)))
+    (tf-fw-jump tf-fw-next-label 2 0)
+    (tf-fw-key)
+    (tf-fw-key tf-fw-end)
+    (tf-fw-jump tf-fw-prev-label 6 0)
+    (tf-fw-jump tf-fw-next-label 8 0)
+    (should-not (tf-fw-button tf-fw-next-label))))
+
+(ert-deftest tf-find-window-tools-away ()
+  "焦點在編輯區時從已捲離的樹選取前進，目標必須回到可見範圍。"
+  (tf-fw-search
+    (tf-fw-many)
+    (tf-fw-away)
+    (tf-fw-key tf-fw-esc)
+    (should (eq editor (current-buffer)))
+    (tf-fw-jump tf-fw-next-label 18 0)))
+
+(ert-deftest tf-find-window-tools-stale ()
+  "已變更的命中無法跳轉，仍選取該列並可再前進。"
+  (tf-fw-search
+    (tf-fw-show)
+    (unwind-protect
+        (progn
+          (with-current-buffer editor
+            (goto-char (tf-fw-pos tf-fw-double))
+            (insert "changed "))
+          (should-error (tf-fw-press tf-fw-next-label) :type 'user-error)
+          (tf-fw-selected 4)
+          (tf-fw-jump tf-fw-next-label 6 0))
+      (with-current-buffer editor (set-buffer-modified-p nil)))))
+
+(defun tf-fw-chosen-text ()
+  "即使樹已失焦也從實際選取底色讀出文字。"
+  (with-current-buffer traceforge-find-window--tree
+    (save-excursion
+      (goto-char (overlay-start hl-line-overlay))
+      (tf-fw-line))))
+
+(ert-deftest tf-find-window-tools-fold ()
+  "收合和展開保留任一焦點，保留根節點展開，選取與預覽同步。"
+  (tf-fw-search
+    (tf-fw-show)
+    (dolist (buffer (list traceforge-find-window--tree traceforge-find-window--preview editor))
+      (select-window (get-buffer-window traceforge-find-window--tree))
+      (tf-fw-key tf-fw-end)
+      (select-window (get-buffer-window buffer))
+      (tf-fw-press tf-fw-expand-label)
+      (should (eq buffer (current-buffer)))
+      (tf-fw-selected 8)
+      (tf-fw-press tf-fw-collapse-label)
+      (should (eq buffer (current-buffer)))
+      (should (string-search tf-fw-group (tf-fw-chosen-text)))
+      (tf-fw-await-preview)
+      (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))
+      (with-current-buffer traceforge-find-window--tree
+        (should-not (tf-fw-hidden-p tf-fw-title))
+        (should-not (tf-fw-hidden-p tf-fw-group))
+        (should (tf-fw-hidden-p tf-fw-main)))
+      (tf-fw-press tf-fw-expand-label)
+      (should (eq buffer (current-buffer)))
+      (should (string-search tf-fw-group (tf-fw-chosen-text)))
+      (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))
+      (with-current-buffer traceforge-find-window--tree (should-not (tf-fw-hidden-p tf-fw-short))))))
+
+(ert-deftest tf-find-window-tools-cross-file ()
+  "跨檔前進與後退只展開目標路徑，其他已收合的檔案保持不動。"
+  (tf-fw-search
+    (let* ((next (expand-file-name "next.txt" root)) (other (expand-file-name "last.txt" root)))
+      (dolist (path (list next other)) (with-temp-file path (insert tf-fw-lines)))
+      (unwind-protect
+          (progn
+            (tf-fw-submit)
+            (tf-fw-reply (list :rows (list (tf-fw-row file 2) (tf-fw-row next 4) (tf-fw-row other 8))
+                               :count 4))
+            (tf-fw-press tf-fw-collapse-label)
+            (tf-fw-jump tf-fw-next-label 2 0)
+            (should (eq editor (current-buffer)))
+            (with-current-buffer traceforge-find-window--tree
+              (should-not (tf-fw-hidden-p tf-fw-first))
+              (should (tf-fw-hidden-p tf-fw-double))
+              (should (tf-fw-hidden-p tf-fw-short)))
+            (tf-fw-jump tf-fw-next-label 4 5)
+            (should (file-equal-p next buffer-file-name))
+            (with-current-buffer traceforge-find-window--tree
+              (should-not (tf-fw-hidden-p tf-fw-double))
+              (should (tf-fw-hidden-p tf-fw-short)))
+            (tf-fw-jump tf-fw-prev-label 2 0)
+            (should (eq editor (current-buffer))))
+        (when-let* ((extra (find-buffer-visiting next))) (kill-buffer extra))))))
+
+(ert-deftest tf-find-window-tools-global-key ()
+  "全域動作已使用 Ctrl+F5 時，優先執行全域動作。"
+  (tf-fw-search
+    (traceforge-actions-register "GlobalRerun" (lambda () (interactive) (push t tf-fw-calls))
+                  (list :keys (list tf-fw-run-key)))
+    (tf-fw-show)
+    (let ((old tf-fw-job))
+      (tf-fw-key tf-fw-run-key)
+      (should (eq tf-fw-job old))
+      (should (equal '(t) tf-fw-calls))
+      (tf-fw-press tf-fw-run-label)
+      (should-not (eq tf-fw-job old)))))
+
+(ert-deftest tf-find-window-tools-rerun ()
+  "按鈕沿用原始目錄、篩選及範圍，完成前保留舊畫面。"
+  (tf-fw-search
+    (let* ((request (tf-fw-request)) (mask "*.txt"))
+      (setf (traceforge-text-request-mask request) (copy-sequence mask)
+            (traceforge-text-request-case-sensitive request) t (traceforge-text-request-regexp request) t
+            (traceforge-text-request-top-only request) t (traceforge-text-request-word request) t)
+      (traceforge-find-window-search request 'directory)
+      (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+      (tf-fw-key tf-fw-down)
+      (tf-fw-selected 4)
+      (let ((old tf-fw-job) (tree traceforge-find-window--tree))
+        (aset (traceforge-text-request-query request) 0 ?X)
+        (aset (traceforge-text-request-directory request) 0 ?X)
+        (aset (traceforge-text-request-mask request) 0 ?X)
+        (tf-fw-press tf-fw-run-label)
+        (should-not (eq old tf-fw-job))
+        (should-not (eq (car old) (car tf-fw-job)))
+        (should (equal (car old) (car tf-fw-job)))
+        (should (eq tree traceforge-find-window--tree))
+        (tf-fw-selected 4)
+        (tf-fw-reply (list :rows (last (tf-fw-rows)) :count 1))
+        (should-not (buffer-live-p tree))
+        (should (eq (current-buffer) traceforge-find-window--tree))
+        (should-not (string-search "in Project" (tf-fw-text traceforge-find-window--tree)))
+        (should-not (string-search tf-fw-first (tf-fw-text traceforge-find-window--tree)))
+        (tf-fw-selected 8)))))
+
+(ert-deftest tf-find-window-tools-shortcut ()
+  "Ctrl+F5 只在樹與預覽重查，連按只接受最後一筆回覆。"
+  (tf-fw-search
+    (let ((editor-key (key-binding (kbd tf-fw-run-key))))
+      (tf-fw-show)
+      (let ((first tf-fw-job))
+        (tf-fw-key tf-fw-run-key)
+        (should-not (eq first tf-fw-job))
+        (let ((old tf-fw-job))
+          (select-window (get-buffer-window traceforge-find-window--preview))
+          (tf-fw-key tf-fw-run-key)
+          (should (equal tf-fw-stopped (list old)))
+          (should (equal (car first) (car tf-fw-job)))
+          (tf-fw-reply (list :rows (last (tf-fw-rows)) :count 1))
+          (tf-fw-reply (list :rows (tf-fw-rows) :count 5) old)
+          (tf-fw-selected 8)))
+      (tf-fw-key tf-fw-esc)
+      (should (eq editor (current-buffer)))
+      (should (eq editor-key (key-binding (kbd tf-fw-run-key)))))))
+
+(ert-deftest tf-find-window-tools-zero ()
+  "確認零命中後移除舊列，保留查詢供再次重查。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((old tf-fw-job))
+      (tf-fw-press tf-fw-run-label)
+      (tf-fw-reply '(:count 0))
+      (let ((contents (tf-fw-text traceforge-find-window--tree)))
+        (should (string-search tf-fw-title contents))
+        (should (string-search "Found occurrences in Project" (tf-fw-line)))
+        (should (string-search tf-fw-zero (tf-fw-line)))
+        (should-not (text-property-not-all (pos-bol) (pos-eol) 'traceforge-find-window-arrow nil))
+        (should-not (string-search tf-fw-group contents))
+        (should-not (string-search tf-fw-first contents))
+        (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview))))
+      (dolist (label (list tf-fw-prev-label tf-fw-next-label tf-fw-expand-label tf-fw-collapse-label))
+        (should-not (tf-fw-button label)))
+      (tf-fw-key tf-fw-right)
+      (tf-fw-key tf-fw-enter)
+      (should (string-search tf-fw-zero (tf-fw-line)))
+      (tf-fw-press tf-fw-run-label)
+      (should (equal (car old) (car tf-fw-job)))
+      (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+      (tf-fw-selected 2))))
+
+(ert-deftest tf-find-window-tools-failure ()
+  "無有效列且有錯、略過或截斷時保留既有結果，部分命中則使用新內容。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tree traceforge-find-window--tree))
+      (dolist (reason '((:problem failed :message "failed") (:skipped 1) (:truncated t)))
+        (tf-fw-press tf-fw-run-label)
+        (should-not (string-empty-p (tf-fw-log-reply reason)))
+        (should (eq traceforge-find-window--tree tree))
+        (tf-fw-selected 2))
+      (tf-fw-press tf-fw-run-label)
+      (tf-fw-reply (list :problem 'failed :message "failed" :rows (last (tf-fw-rows)) :count 1))
+      (should-not (buffer-live-p tree))
+      (should (string-search tf-fw-partial (tf-fw-text traceforge-find-window--tree)))
+      (tf-fw-selected 8))))
+
+(ert-deftest tf-find-window-tools-new-empty ()
+  "一般新查詢零筆仍保留分頁，不能套用重查的零筆更新規則。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((old traceforge-find-window--tree))
+      (tf-fw-submit tf-fw-other)
+      (tf-fw-reply '(:count 0))
+      (should (eq old traceforge-find-window--tree))
+      (tf-fw-selected 2))))
+
+(ert-deftest tf-find-window-tools-cancel ()
+  "新查詢與重查互相取代時，只有最後的回覆有效。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-submit tf-fw-other)
+    (let ((other tf-fw-job))
+      (tf-fw-press tf-fw-run-label)
+      (should (equal tf-fw-stopped (list other)))
+      (should (equal tf-fw-word (traceforge-text-request-query (car tf-fw-job))))
+      (tf-fw-reply (list :rows (last (tf-fw-rows)) :count 1) other)
+      (tf-fw-selected 2)
+      (let ((rerun tf-fw-job))
+        (tf-fw-submit tf-fw-other)
+        (should (equal tf-fw-stopped (list rerun other)))
+        (tf-fw-reply (list :rows (list (car (tf-fw-rows))) :count 1))
+        (tf-fw-reply '(:count 0) rerun)
+        (tf-fw-selected 2)
+        (should (string-search tf-fw-other (format-mode-line tab-line-format)))))))
+
+(ert-deftest tf-find-window-tools-start-failure ()
+  "重查啟動失敗不取消前次工作或替換原樹。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tree traceforge-find-window--tree))
+      (tf-fw-submit tf-fw-other)
+      (cl-letf (((symbol-function 'traceforge-text-search-start) (lambda (&rest _) (user-error "啟動失敗"))))
+        (should-error (tf-fw-press tf-fw-run-label) :type 'user-error))
+      (should-not tf-fw-stopped)
+      (should (eq tree traceforge-find-window--tree))
+      (tf-fw-reply (list :rows (list (car (tf-fw-rows))) :count 1))
+      (should-not (buffer-live-p tree))
+      (should (string-search tf-fw-other (format-mode-line tab-line-format))))))
+
+(defun tf-fw-defer (data)
+  "切到另一個視窗後交付 DATA，必須提示就緒且保持原樹。"
+  (let ((home (selected-frame)) (other (make-frame '((width . 40) (height . 12))))
+        (old traceforge-find-window--tree))
+    (unwind-protect
+        (progn
+          (select-frame other)
+          (should (string-search "就緒" (tf-fw-log-reply data)))
+          (should (eq old traceforge-find-window--tree)))
+      (select-frame home)
+      (delete-frame other))))
+
+(ert-deftest tf-find-window-tools-pending ()
+  "重查依照顯示中的分頁，捨棄待開結果，重查零筆也會等候開啟。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-submit tf-fw-other)
+    (tf-fw-defer (list :rows (last (tf-fw-rows)) :count 1))
+    (tf-fw-press tf-fw-run-label)
+    (should (equal tf-fw-word (traceforge-text-request-query (car tf-fw-job))))
+    (tf-fw-key)
+    (should-not (get-buffer-window traceforge-find-window--tree))
+    (tf-fw-key)
+    (tf-fw-selected 2)
+    (tf-fw-defer '(:count 0))
+    (tf-fw-key)
+    (should (string-search tf-fw-zero (tf-fw-line)))
+    (should (string-search tf-fw-title (tf-fw-text traceforge-find-window--tree)))))
+
+(ert-deftest tf-find-window-tools-live ()
+  "使用原生 rg 重查已變更的磁碟內容。"
+  (tf-fw
+    (tf-fw-fill)
+    (traceforge-find-window-mode 1)
+    (tf-fw-submit)
+    (tf-fw-wait (lambda () (buffer-live-p traceforge-find-window--tree)))
+    (let ((old traceforge-find-window--tree))
+      (with-current-buffer editor
+        (goto-char (point-min))
+        (erase-buffer)
+        (insert tf-fw-short)
+        (let ((make-backup-files nil)) (save-buffer)))
+      (tf-fw-press tf-fw-run-label)
+      (tf-fw-wait (lambda () (not (eq old traceforge-find-window--tree))))
+      (should-not (string-search tf-fw-first (tf-fw-text traceforge-find-window--tree)))
+      (should (string-search tf-fw-short (tf-fw-line)))
+      (tf-fw-selected 1))))
+
+(defun tf-fw-disabled (labels)
+  "檢查 LABELS 不可操作，工具列也不將按鍵交給原生視窗切換。"
+  (should (eq (selected-window) (traceforge-workbench-editor-window)))
+  (dolist (label labels) (should-not (tf-fw-button label)))
+  (with-current-buffer traceforge-find-window--tree
+    (should (eq #'ignore (key-binding [header-line down-mouse-1])))
+    (should (eq #'ignore (key-binding [header-line mouse-1])))))
+
+(ert-deftest tf-find-window-tools-disabled ()
+  "首末筆與零筆的停用按鈕不搶編輯區焦點。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-esc)
+    (tf-fw-disabled (list tf-fw-prev-label))
+    (tf-fw-key)
+    (tf-fw-key tf-fw-end)
+    (tf-fw-key tf-fw-enter)
+    (tf-fw-disabled (list tf-fw-next-label))
+    (tf-fw-press tf-fw-run-label)
+    (tf-fw-reply '(:count 0))
+    (tf-fw-key tf-fw-esc)
+    (tf-fw-disabled (cdr tf-fw-buttons))))
+
+(ert-deftest tf-find-window-tools-closed ()
+  "工具窗關閉後不讓舊的五個按鈕誤操作編輯區或啟動搜尋。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-down)
+    (let ((buttons (tf-fw-controls)) (old tf-fw-job))
+      (traceforge-find-window-close)
+      (let ((content (buffer-string)) (at (point)) (focus (selected-window)))
+        (dolist (pair buttons)
+          (should (commandp (cdr pair)))
+          (call-interactively (cdr pair))
+          (should (eq old tf-fw-job))
+          (should (eq focus (selected-window)))
+          (should (eq editor (current-buffer)))
+          (should (equal content (buffer-string)))
+          (should (= at (point)))
+          (tf-fw-absent))))))
+
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"
   (prefer-coding-system 'utf-8)

@@ -212,15 +212,24 @@
      job (unless (and (eq (process-status child) 'exit) (zerop (process-exit-status child)))
            "Windows 路徑查詢失敗"))))
 
+(defun traceforge-go-workspace-coding (strings)
+  "回傳能原樣表示 STRINGS 的系統字碼頁編碼，無法表示時回傳 nil。"
+  (unless (and (consp strings) (proper-list-p strings) (seq-every-p #'stringp strings))
+    (user-error "請提供非空的字串清單"))
+  (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
+    (if (coding-system-p coding)
+        (and (seq-every-p (lambda (text)
+                            (equal text (decode-coding-string (encode-coding-string text coding) coding)))
+                          strings)
+             coding)
+      (and (seq-every-p (lambda (text) (string-match-p (rx bos (* ascii) eos) text)) strings)
+           'us-ascii))))
+
 (defun traceforge-go-workspace--coding (command directory)
   "核對 COMMAND 和工作目錄 DIRECTORY，選取不改變路徑的 Windows 參數編碼。"
-  (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
-    (dolist (path (cons directory command))
-      (unless (if (coding-system-p coding)
-                  (equal path (decode-coding-string (encode-coding-string path coding) coding))
-                (string-match-p (rx bos (* ascii) eos) path))
-        (user-error "Windows 系統字碼頁無法表示查詢路徑 %s" path)))
-    (cons 'binary (if (coding-system-p coding) coding 'us-ascii))))
+  (let ((coding (traceforge-go-workspace-coding (cons directory command))))
+    (unless coding (user-error "Windows 系統字碼頁無法表示查詢路徑"))
+    (cons 'binary coding)))
 
 (defun traceforge-go-workspace--start (job command)
   "以固定 COMMAND 和隔離的路徑參數啟動 JOB。"

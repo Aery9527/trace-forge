@@ -176,6 +176,135 @@
       (should (eq (plist-get args :connection-type) 'pipe))
       (should (buffer-live-p (plist-get args :stderr))))))
 
+(defconst tf-gl-profile "USERPROFILE" "供子行程使用的使用者目錄。")
+(defconst tf-gl-unavailable "😀" "在模擬的 950 字碼頁無法表示的字元。")
+(defconst tf-gl-private "tf-gl-private-" "不應出現在啟動失敗原因中的路徑片段。")
+(defconst tf-gl-code-page 950 "拒絕不支援字元時使用的 Windows 字碼頁。")
+(defconst tf-gl-unknown-page 987654 "測試未知字碼頁的模擬值。")
+(defconst tf-gl-source "var 測試 = 1\n" "用來核對 UTF-8 文件內容的程式。")
+
+(defun tf-gl-character (coding)
+  "依本機 CODING 選擇可往返的測試文字。"
+  (or (seq-find (lambda (text)
+                  (equal text (decode-coding-string (encode-coding-string text coding) coding)))
+                '("測試" "あ" "한" "Ж" "é" "ñ"))
+      "test"))
+
+(defun tf-gl-environment-values (keys)
+  "取得測試服務的 Windows 子行程實際收到的 KEYS 各項內容。"
+  (let ((program (expand-file-name "System32/cmd.exe" (getenv "SystemRoot")))
+        (process-environment (nth 2 (car tf-gl-calls)))
+        (coding-system-for-read 'utf-16le))
+    (with-temp-buffer
+      (should (zerop (call-process program nil t nil "/d" "/u" "/c" "set")))
+      (mapcar (lambda (key)
+                (goto-char (point-min))
+                (when (re-search-forward (concat "^" key "=\\([^\r\n]+\\)") nil t)
+                  (match-string 1)))
+              keys))))
+
+(ert-deftest tf-gl-encoding-values ()
+  "核對子行程收到的六個路徑和中文文件，Emacs 使用 UTF-8 時也不改變原值。"
+  (tf-gl
+    (let* ((page (intern (format "cp%d" w32-ansi-code-page)))
+           (coding (if (coding-system-p page) page 'us-ascii))
+           (text (tf-gl-character coding))
+           (runtime (expand-file-name (concat text " runtime/") base))
+           (profile (expand-file-name (concat text " user") base))
+           (temp (expand-file-name (concat text " temp") base))
+           (bin (expand-file-name (concat text "/bin") base))
+           (user-emacs-directory runtime)
+           (data (expand-file-name "cache/go" runtime))
+           (tf-gl-driver (tf-gl-write (expand-file-name "go.exe" bin) "mock"))
+           (locale-coding-system 'utf-8-unix))
+      (dolist (dir (list runtime profile temp)) (make-directory dir t))
+      (dolist (pair (list (cons tf-gl-profile profile) (cons "TEMP" temp) (cons "TMP" temp)))
+        (push (encode-coding-string (concat (car pair) "=" (cdr pair)) coding) process-environment))
+      (goto-char (point-max))
+      (insert tf-gl-source)
+      (let ((before (copy-tree process-environment)))
+        (tf-gl-ready)
+        (should (identity (equal before process-environment))))
+      (should (equal (list data data profile temp temp bin)
+                     (tf-gl-environment-values '("APPDATA" "LOCALAPPDATA" "USERPROFILE" "TEMP" "TMP" "PATH"))))
+      (with-temp-buffer
+        (insert-file-contents-literally (expand-file-name tf-gl-mode-file runtime))
+        (should (equal (buffer-string) "off")))
+      (let ((doc (plist-get (plist-get (car (tf-gl-opens)) :params) :textDocument)))
+        (should (equal (plist-get doc :text) (concat tf-gl-body tf-gl-source))))
+      (tf-gl-wait (lambda () (flymake-diagnostics)))
+      (should (string-search "型別不符" (flymake-diagnostic-text (car (flymake-diagnostics))))))))
+
+(defun tf-gl-stderr ()
+  "取得目前所有語言服務可能使用的 stderr 緩衝區。"
+  (seq-filter (lambda (buf) (string-suffix-p " stderr*" (buffer-name buf))) (buffer-list)))
+
+(defun tf-gl-refused (item)
+  "檢查無法表示的 ITEM 在建立資料或行程前被拒絕，且不顯示環境值。"
+  (let ((initial (tf-gl-stderr))
+        (offset (with-current-buffer "*Messages*" (point-max)))
+        (tf-gl-behavior 'fail))
+    (traceforge-go-lsp-start)
+    (should-not tf-gl-calls)
+    (should-not tf-gl-children)
+    (should-not (seq-difference (tf-gl-stderr) initial))
+    (should-not (file-exists-p (expand-file-name "cache/go" user-emacs-directory)))
+    (let ((cause (traceforge-go-lsp-status))
+          (log (with-current-buffer "*Messages*" (buffer-substring-no-properties offset (point-max)))))
+      (should (stringp cause))
+      (should (string-search "字碼頁" cause))
+      (should (string-search item cause))
+      (should (string-search cause log))
+      (should (equal cause traceforge-go-lsp--problem))
+      (should-not (string-search tf-gl-private cause))
+      (should-not (string-search tf-gl-private log)))
+    (insert "// edit\n")
+    (should (buffer-modified-p))))
+
+(defmacro tf-gl-encoding-retry (&rest body)
+  "用 BODY 測試不可表示的項目，復原設定後重試同一分頁。"
+  (declare (indent 0))
+  `(tf-gl
+     (let ((bad (expand-file-name (concat tf-gl-private tf-gl-unavailable "/") base))
+           (w32-ansi-code-page tf-gl-code-page))
+       ,@body)
+     (should (tf-gl-ready))))
+
+(ert-deftest tf-gl-encoding-data ()
+  "專用資料目錄無法表示時不啟動。"
+  (tf-gl-encoding-retry
+    (let ((user-emacs-directory bad))
+      (tf-gl-refused "資料"))))
+
+(ert-deftest tf-gl-encoding-program ()
+  "gopls 路徑無法表示時不啟動。"
+  (tf-gl-encoding-retry
+    (let ((tf-gl-program (expand-file-name "gopls.exe" bad)))
+      (tf-gl-refused "gopls"))))
+
+(ert-deftest tf-gl-encoding-driver ()
+  "Go 路徑無法表示時不啟動。"
+  (tf-gl-encoding-retry
+    (let ((tf-gl-driver (expand-file-name "bin/go.exe" bad)))
+      (tf-gl-refused "Go"))))
+
+(ert-deftest tf-gl-encoding-module ()
+  "模組目錄無法表示時不啟動。"
+  (tf-gl-encoding-retry
+    (make-directory bad)
+    (let ((tf-gl-folder bad))
+      (tf-gl-refused "模組"))))
+
+(ert-deftest tf-gl-encoding-profile ()
+  "無對應編碼的非 ASCII 使用者目錄不進入子行程。"
+  (tf-gl-encoding-retry
+    (let ((w32-ansi-code-page tf-gl-unknown-page)
+          (tf-gl-folder base)
+          (process-environment
+           (cons (encode-coding-string (concat tf-gl-profile "=" bad) 'utf-8-unix)
+                 process-environment)))
+      (tf-gl-refused tf-gl-profile))))
+
 (ert-deftest tf-gl-environment ()
   "只傳遞選定設定與工具目錄，不傳遞私人變數或使用者的 Go 旗標。"
   (tf-gl

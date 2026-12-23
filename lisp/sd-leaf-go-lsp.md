@@ -39,6 +39,7 @@ flowchart LR
 
 ## 執行環境
 
+- 在建立專用資料前，以 `traceforge-go-workspace-coding` 核對模組目錄、兩個工具的完整路徑、專用資料目錄和要沿用的 Windows 路徑變數。讀取 Windows 路徑變數和傳送子行程環境時使用系統字碼頁，沒有對應編碼時只接受 ASCII。無法表示時指出項目，不顯示環境變數值，保留編輯且不建立服務行程。資料進入 Emacs 前已被替換的字元無法還原。
 - 啟動 gopls 時使用模組目錄和工作區檢查提供的完整路徑，PATH 只包含 Go 的 bin 目錄。僅保留必要的 Windows 目錄與使用者位置，設定 `PATHEXT=.EXE` 及 `NoDefaultCurrentDirectoryInExePath=1`，避免 Go 從工作目錄選取同名程式。Windows 及 Emacs 可另行補入變數。
 - 將子行程的 APPDATA 及 LOCALAPPDATA 指向工作台資料目錄下的 `cache/go/`。啟動前在該處的 `go/telemetry/mode` 建立 [off 設定](https://go.dev/doc/telemetry)。已有檔案時只接受去除前後空白後完全等於 `off` 的內容。無法確認時不啟動。
 - 使用 [Go 環境設定](https://pkg.go.dev/cmd/go#hdr-Environment_variables) `GOENV=off`、`GOFLAGS=-buildvcs=false`、`CGO_ENABLED=0` 與 `GOPACKAGESDRIVER=off`。不沿用使用者的 `go env -w` 設定。預設 GOPATH 由使用者目錄決定。依賴 cgo 或自訂快取位置的專案可能無法完整分析。
@@ -47,5 +48,6 @@ flowchart LR
 ## 限制與錯誤
 
 - 驗證目標為 Windows x64、Emacs 31.1 內建 Eglot、Go 1.27.3 及 gopls v0.22.0。工具缺失、啟動失敗、逾時或異常離開不妨礙編輯。沒有自動重試。
+- 在系統字碼頁 950 下，以中文工具、模組與資料目錄實測，gopls 正確回報未宣告的中文名稱。專用目錄內有 `go-build` 與 `gopls` 快取，`mode` 維持 `off`，未產生本機計數檔。另用兩個全新暫存目錄執行 `gopls version`，只有 `local` 組產生計數檔。`off` 組與工作台的行為符合已讀取停用設定，未直接追蹤檔案讀取。其他系統字碼頁尚未實機驗證。
 - 停止時撤回歸屬，直接結束此服務的行程，清除連線緩衝區及診斷，保留已編輯文字。同步查詢中服務意外離開，仍會保留失敗原因並清理。主動停止多個模組時，即使其中一個連線跳回查詢端，仍會停止其他連線。未控制 gopls 建立的所有後代行程。
 - 這些限制不提供沙箱或網路隔離。信任專案即允許工具讀取其他原始檔、連結指向的內容、專案外的 `replace` 相依套件與本機快取。工具與專案檔案在檢查後仍可被更動。

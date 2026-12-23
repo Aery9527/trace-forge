@@ -58,11 +58,10 @@
     "GOTOOLCHAIN=local" "CGO_ENABLED=0")
   "只套用於語言服務與其工具的固定設定。")
 
-(defun traceforge-go-lsp--storage ()
-  "準備專用資料目錄，只有明確停用遙測時才回傳。"
-  (let* ((base (expand-file-name "cache/go" user-emacs-directory))
-         (file (expand-file-name "go/telemetry/mode" base))
-         (coding-system-for-write 'utf-8-unix))
+(defun traceforge-go-lsp--storage (base)
+  "準備專用資料目錄 BASE，只有明確停用遙測時才回傳。"
+  (let ((file (expand-file-name "go/telemetry/mode" base))
+        (coding-system-for-write 'utf-8-unix))
     (make-directory (file-name-directory file) t)
     (unless (file-exists-p file)
       (condition-case nil
@@ -74,18 +73,34 @@
         (user-error "請確認專用遙測設定已停用 %s" file)))
     base))
 
-(defun traceforge-go-lsp--environment (driver)
-  "建立 gopls 使用的環境，搜尋路徑只提供 DRIVER 所在目錄。"
-  (let ((base (traceforge-go-lsp--storage)))
-    (append (list (concat "APPDATA=" base) (concat "LOCALAPPDATA=" base)
-                  (concat "PATH=" (directory-file-name (file-name-directory driver))))
-            (mapcar (lambda (name)
-                      (let ((value (getenv name)))
-                        (when (or (null value) (string-empty-p value))
-                          (user-error "缺少 Windows 環境變數 %s" name))
-                        (concat name "=" value)))
-                    '("SystemRoot" "WINDIR" "USERPROFILE" "TEMP" "TMP"))
-            traceforge-go-lsp--settings)))
+(defun traceforge-go-lsp--check-string (name value)
+  "驗證 NAME 對應的 VALUE 可傳入 Windows 子行程，只以項目名稱提示。"
+  (or (traceforge-go-workspace-coding (list value))
+      (user-error "Windows 系統字碼頁無法表示 %s" name)))
+
+(defun traceforge-go-lsp--variable (name coding)
+  "以系統編碼 CODING 讀取 NAME，拒絕空值和無法傳遞的路徑。"
+  (let ((value (let ((locale-coding-system coding)) (getenv name))))
+    (when (or (null value) (string-empty-p value))
+      (user-error "缺少 Windows 環境變數 %s" name))
+    (traceforge-go-lsp--check-string name value)
+    (concat name "=" value)))
+
+(defun traceforge-go-lsp--environment (tools)
+  "核對 TOOLS 及專用路徑，準備已停用遙測的 Windows 行程環境。"
+  (traceforge-go-lsp--check-string "模組目錄" (car tools))
+  (traceforge-go-lsp--check-string "gopls" (nth 1 tools))
+  (traceforge-go-lsp--check-string "Go" (nth 2 tools))
+  (let* ((base (expand-file-name "cache/go" user-emacs-directory))
+         (coding (traceforge-go-lsp--check-string "資料目錄" base))
+         (bin (directory-file-name (file-name-directory (nth 2 tools))))
+         (paths (mapcar (lambda (key) (traceforge-go-lsp--variable key coding))
+                        '("SystemRoot" "WINDIR" "USERPROFILE" "TEMP" "TMP")))
+         (rows (append (list (concat "APPDATA=" base) (concat "LOCALAPPDATA=" base)
+                             (concat "PATH=" bin))
+                       paths traceforge-go-lsp--settings)))
+    (traceforge-go-lsp--storage base)
+    (mapcar (lambda (row) (encode-coding-string row coding)) rows)))
 
 (defconst traceforge-go-lsp--ignore
   '(:codeActionProvider :codeLensProvider :executeCommandProvider :documentFormattingProvider
@@ -357,7 +372,7 @@
                        (eq link (traceforge-go-lsp--owner))
                        (traceforge-go-lsp--eligible-p))
             (user-error "請重新檢查 Go 工作區再連線"))
-          (let ((process-environment (traceforge-go-lsp--environment (nth 2 tools))))
+          (let ((process-environment (traceforge-go-lsp--environment tools)))
             (setq child (make-process :name name :command (list (nth 1 tools))
                                       :connection-type 'pipe :coding 'utf-8-emacs-unix
                                       :noquery t :stderr stderr))

@@ -33,6 +33,7 @@ flowchart LR
 - [工作區檢查](traceforge-go-workspace.el) 提供 `traceforge-go-workspace-check`，接受一個回呼，檢查目前緩衝區。只處理專案內的 `go-mode` 和本機 `.go` 檔案。回呼至多一次，兩個參數依序為結果與失敗原因，只有一個非 nil。結果為三個字串的串列，依序是帶尾端斜線的模組目錄、gopls 與 Go 執行檔的完整路徑。工具路徑使用正斜線。前置條件不符時可立即回報。路徑查詢期間不阻塞操作，不重用前次檢查結果。
 - 每份文件只保留最新要求，取代時結束舊檢查行程。`traceforge-go-workspace-cancel` 取消目前文件的檢查，不通知回呼。沒有檢查時呼叫也不會報錯。返回時若請求已被取代、文件已關閉、檔名、模式、目前專案根、信任識別子或信任記錄已改變，捨棄結果，不呼叫回呼。重新讀取記錄失敗時亦捨棄。
 - [路徑查詢](../scripts/check-go-workspace.ps1) 由安裝端以 `traceforge-go-workspace-script` 指定完整路徑，未指定則無法檢查。僅以啟動器提供的 `TRACEFORGE_SHELL` 啟動 PowerShell 7.6 以上版本，使用 `-NoProfile -NonInteractive -File` 及工作目錄 `user-emacs-directory`。透過 `TRACEFORGE_GO_PATHS` 傳遞專案根與檔名組成的 JSON 陣列。使用 UTF-8 和 Base64 編碼，上限為 30,000 字元。回報 ASCII JSON 陣列，上限為 128 KiB。成功時依序含 `ok`、模組相對於專案根的目錄深度、專案根各段的短名稱清單、gopls 及 Go 完整路徑。沒有短名的區段以空字串表示。拒絕時只含原因代碼。專案路徑不作為指令或參數。
+- `traceforge-go-workspace-coding` 接受非空字串清單，傳回可供所有項目往返的 Windows 系統字碼頁編碼。沒有對應編碼時僅接受純 ASCII 並回傳 `us-ascii`。任一項無法表示時回傳 nil。輸入格式錯誤時回報錯誤，不顯示內容。
 - PowerShell、檢查腳本及工作目錄的完整路徑須能以 Windows 系統字碼頁原樣往返。無對應編碼時只允許 ASCII。不符時回報原因，且不建立行程。腳本參數使用系統字碼頁，回報以二進位讀取。專案與來源檔路徑透過環境變數傳送，不受這項限制。
 
 - 僅接受磁碟代號直接對應 `\Device\HarddiskVolume` 加編號的本機固定磁碟與完整長檔名。路徑不分大小寫。核對從磁碟根到來源檔的全部區段，拒絕接合點、符號連結與其他重新指定名稱的重解析點。只採用專案內最近的 `go.mod`，模組檔也須通過檢查。來源目錄至專案根之間有 `go.work` 時不提供模組目錄。

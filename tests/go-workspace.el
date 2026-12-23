@@ -278,6 +278,23 @@
       (tf-gw-local tf-gw-coding-hint)
       (should-not attempted))))
 
+(ert-deftest tf-gw-encoding-api ()
+  "只接受非空的字串清單，參數錯誤不顯示清單內容。"
+  (let ((private "sample-value"))
+    (dolist (bad (list nil private (vector private) (list private 23) (cons private t)))
+      (let ((err (should-error (traceforge-go-workspace-coding bad) :type 'user-error)))
+        (should-not (string-search private (error-message-string err)))))))
+
+(ert-deftest tf-gw-encoding-list ()
+  "所有項目均能還原才提供編碼，缺少對應字碼頁時僅提供 ASCII。"
+  (let ((w32-ansi-code-page tf-gw-unknown-page))
+    (should (eq 'us-ascii (traceforge-go-workspace-coding '("C:/bin/" "TEMP=D:/test"))))
+    (should-not (traceforge-go-workspace-coding '("C:/bin/" "資料"))))
+  (let ((w32-ansi-code-page (tf-gw-page)))
+    (should-not (traceforge-go-workspace-coding (list "C:/bin/" tf-gw-unavailable "tail"))))
+  (let ((w32-ansi-code-page tf-gw-utf8-page))
+    (should (eq 'cp65001 (traceforge-go-workspace-coding (list tf-gw-unavailable))))))
+
 (ert-deftest tf-gw-encoding-script ()
   "以系統字碼頁傳遞中文腳本位置，與 Emacs 選用的 UTF-8 無關。"
   (tf-gw

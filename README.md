@@ -498,7 +498,7 @@ Git Branch: feature/auth
 2. 從 [GNU Emacs for Windows](https://ftp.gnu.org/gnu/emacs/windows/) 取得 30 以上正式版。將 31.1 解壓至 `%LOCALAPPDATA%\TraceForge\emacs-31.1`，確認其下有 `bin\emacs.exe`。其他版本可使用 `-EmacsHome` 指定安裝目錄，或將包含原生 `emacs.exe` 的目錄加入 PATH。
 3. 在 TraceForge 儲存庫根目錄開啟 PowerShell 7。若要以 Git 取得專案，可先安裝 [Git for Windows](https://gitforwindows.org/)。
 
-TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼頁表示。Emacs 安裝目錄超出字碼頁的情況尚未驗證，建議也遵循此限制。開啟的專案與檔案可包含字碼頁以外的字元。Go 模組目錄檢查以 UTF-8 和 Base64 傳送專案與來源檔路徑，不受這項字碼頁限制。若專案路徑無法以系統字碼頁完整表示，列舉檔案時會嘗試 Windows 短路徑。短路徑也不可用時，Files 和 All 會提示原因並停止列舉，避免誤查其他目錄。此時仍可查動作和最近檔案。
+TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼頁表示。Emacs 安裝目錄超出字碼頁的情況尚未驗證，建議也遵循此限制。開啟的專案與檔案可包含字碼頁以外的字元。使用 Go 語言服務時，模組、工具與資料路徑也須能以系統字碼頁表示。不符合時仍可編輯，但不啟動語言服務。若專案路徑無法以系統字碼頁完整表示，列舉檔案時會嘗試 Windows 短路徑。短路徑也不可用時，Files 和 All 會提示原因並停止列舉，避免誤查其他目錄。此時仍可查動作和最近檔案。
 
 直接開啟目前目錄，或同時開啟專案內的檔案。
 

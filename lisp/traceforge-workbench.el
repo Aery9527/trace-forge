@@ -226,15 +226,65 @@
         (setq start end)))
     (list line)))
 
+(defconst traceforge-workbench--primary-height 86 "包含分頁的主欄邏輯高度。")
+
+(defun traceforge-workbench--size-notice (row height)
+  "為 ROW 預留 HEIGHT 像素的標頭。僅從編輯器取用空間，成功時回傳 t。"
+  (let* ((editor traceforge-workbench--editor)
+         (window-min-height 1)
+         (window-resize-pixelwise t)
+         (delta (- (+ (traceforge-workbench--px traceforge-workbench--primary-height) height)
+                   (window-pixel-height row)))
+         (available (- (window-body-height editor t) (frame-char-height (window-frame editor)))))
+    (or (zerop delta)
+        (and (or (< delta 0) (<= delta available))
+             (= delta (window-resizable row delta nil row t))
+             (progn (window-resize row delta nil row t) t)))))
+
+(defun traceforge-workbench--estimate-notice (row)
+  "以 ROW 量測提示字串高度，無提示時回傳零。"
+  (let ((header (window-parameter row 'header-line-format)))
+    (if (not (consp header)) 0
+      (with-temp-buffer
+        (setq-local truncate-lines t)
+        (insert (car header))
+        (cdr (buffer-text-pixel-size nil row t))))))
+
+(defun traceforge-workbench--fit-notice (row)
+  "為 ROW 預留提示空間，再依重繪結果校正高度。"
+  ;; 主欄過矮時標頭無法完整重繪。先放大，最小化或巨集略過重繪時保留估計值。
+  (let* ((estimate (traceforge-workbench--estimate-notice row))
+         (needed (+ (traceforge-workbench--px traceforge-workbench--primary-height) estimate)))
+    (if (and (< (window-pixel-height row) needed)
+             (not (traceforge-workbench--size-notice row estimate)))
+        (traceforge-workbench--finish-bar)
+      (force-mode-line-update t)
+      (let ((height (if (and (redisplay t) (eq (frame-visible-p (window-frame row)) t)
+                             (> estimate 0))
+                        (window-header-line-height row)
+                      estimate)))
+        (unless (traceforge-workbench--size-notice row height)
+          (traceforge-workbench--finish-bar))))))
+
+(defun traceforge-workbench--row-notice (format)
+  "在主欄顯示 FORMAT，未指定時移除提示與佔用的高度。"
+  (let ((row (car traceforge-workbench--bar))
+        (header (or format 'none)))
+    (when (and (window-live-p row) (not (eq header (window-parameter row 'header-line-format))))
+      (set-window-parameter row 'header-line-format header)
+      (traceforge-workbench--fit-notice row))))
+
 (defun traceforge-workbench--sync-notice ()
-  "僅在中央顯示文件時覆蓋標頭，歡迎頁不保留提示空間。"
+  "讓文件提示跟隨分頁列，歡迎頁不保留提示空間。"
   (let ((editor traceforge-workbench--editor))
     (when (and traceforge-workbench--notice (window-live-p editor))
-      (let ((format (if (buffer-file-name (window-buffer editor))
-                        (cdr traceforge-workbench--notice)
-                      (car traceforge-workbench--notice))))
+      (let* ((header (and (buffer-file-name (window-buffer editor)) (cdr traceforge-workbench--notice)))
+             (format (cond ((not header) (car traceforge-workbench--notice))
+                           ((window-live-p (car traceforge-workbench--bar)) 'none)
+                           (t header))))
         (unless (eq format (window-parameter editor 'header-line-format))
-          (set-window-parameter editor 'header-line-format format))))))
+          (set-window-parameter editor 'header-line-format format))
+        (traceforge-workbench--row-notice header)))))
 
 (defun traceforge-workbench--set-header (header)
   "以 HEADER 暫代標頭，清除時還原原本的視窗參數。"
@@ -246,7 +296,8 @@
       (traceforge-workbench--sync-notice)))
    (traceforge-workbench--notice
     (set-window-parameter traceforge-workbench--editor 'header-line-format (car traceforge-workbench--notice))
-    (setq traceforge-workbench--notice nil)))
+    (setq traceforge-workbench--notice nil)
+    (traceforge-workbench--row-notice nil)))
   (force-mode-line-update t))
 
 (defun traceforge-workbench--set-suffix (suffix)
@@ -616,9 +667,14 @@
 
 (defun traceforge-workbench--bottom-changed (frame)
   "FRAME 內切換文件、焦點或大小時，同步文件提示與左側入口。"
-  (when (and (window-live-p traceforge-workbench--editor)
-             (eq frame (window-frame traceforge-workbench--editor)))
-    (traceforge-workbench--sync-notice))
+  (let ((editor traceforge-workbench--editor) (row (car traceforge-workbench--bar)))
+    (when (and traceforge-workbench--notice (window-live-p editor) (eq frame (window-frame editor)))
+      ;; 重繪中的視窗變更掛鉤無法重新量測主欄。等重繪結束後，依當時的文件同步。
+      (cond
+       ((not (window-live-p row)) (traceforge-workbench--sync-notice))
+       ((not (eq (window-parameter row 'header-line-format)
+                 (if (buffer-file-name (window-buffer editor)) (cdr traceforge-workbench--notice) 'none)))
+        (run-at-time 0 nil #'traceforge-workbench--sync-notice)))))
   (let ((left traceforge-workbench--left))
     (when (and (window-live-p left) (eq frame (window-frame left)))
       (traceforge-workbench--update-rail left))))
@@ -692,8 +748,8 @@
 
 (defun traceforge-workbench--column ()
   "取得包含編輯器與輸入列的整欄，讓左右工具窗占滿高度。"
-  (if traceforge-workbench--bar (window-parent traceforge-workbench--editor)
-    traceforge-workbench--editor))
+  (let ((row (seq-find #'window-live-p traceforge-workbench--bar)))
+    (if row (window-parent row) traceforge-workbench--editor)))
 
 (defun traceforge-workbench--tool-window (side)
   "於編輯區 SIDE 建立擴充工具窗，左側與 Project 共用位置。"
@@ -1061,7 +1117,6 @@
                  (not (traceforge-workbench--bottom-uses-p field)))
       (user-error "無效的輸入欄"))))
 
-(defconst traceforge-workbench--primary-height 86 "包含分頁的主欄邏輯高度。")
 (defconst traceforge-workbench--secondary-height 34 "第二欄的邏輯高度。")
 
 (defun traceforge-workbench--measure-notice ()
@@ -1085,8 +1140,8 @@
 (defun traceforge-workbench--new-row (height)
   "緊貼編輯區上方新增邏輯高度 HEIGHT 的輸入欄。"
   (let* ((window-resize-pixelwise t)
-         ;; 主欄與編輯器須自成一組，否則側欄重開時會佔用下方工具的高度。
-         (window-combination-limit (= height traceforge-workbench--primary-height))
+         ;; 隔開側欄與下方工具。第二欄與編輯器自成一組，避免縮短主欄時第二欄也被拉高。
+         (window-combination-limit t)
          (row (split-window traceforge-workbench--editor
                             (- (traceforge-workbench--px height)) 'above t)))
     (set-window-fringes row 0 0)
@@ -1191,7 +1246,8 @@
     (setq traceforge-workbench--bar rows)
     (traceforge-workbench--set-row (car rows) primary t)
     (when secondary (traceforge-workbench--set-row (cadr rows) secondary nil))
-    (select-window (car rows))))
+    (traceforge-workbench--sync-notice)
+    (when (window-live-p (car rows)) (select-window (car rows)))))
 
 (defun traceforge-workbench-hide-bar ()
   "收起輸入列並聚焦編輯區。"
@@ -1201,7 +1257,8 @@
     (mapc #'traceforge-workbench--release-row traceforge-workbench--bar)
     (dolist (window traceforge-workbench--bar)
       (when (window-live-p window) (delete-window window)))
-    (setq traceforge-workbench--bar nil traceforge-workbench--bar-file nil)))
+    (setq traceforge-workbench--bar nil traceforge-workbench--bar-file nil)
+    (traceforge-workbench--sync-notice)))
 
 (defun traceforge-workbench-tools ()
   "提供目前工具的名稱與動作對應表。"

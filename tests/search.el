@@ -77,7 +77,8 @@
   (let ((until (+ (float-time) 5)))
     (while (and (or traceforge-search--process traceforge-search--timer)
                 (< (float-time) until))
-      (accept-process-output nil 0.02))
+      ;; 延遲抵達的視窗切換事件也須取走，否則篩選會一直等候輸入處理。
+      (read-event nil nil 0.02))
     (should-not traceforge-search--process)
     (should-not traceforge-search--timer)
     (redisplay t)))

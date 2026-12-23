@@ -1174,6 +1174,120 @@
   "提供下方測試工具的入口。"
   (traceforge-workbench-register-bottom tf-wb-bottom-id tf-wb-bottom-name tf-wb-bottom-icon))
 
+(defmacro tf-wb-on-stop (handlers &rest body)
+  "依 HANDLERS 順序登記停用通知，執行 BODY 後移除。"
+  (declare (indent 1))
+  `(let ((callbacks ,handlers))
+     (unwind-protect
+         (progn
+           (cl-loop for callback in callbacks for depth from 1
+                    do (add-hook 'traceforge-workbench-stop-hook callback depth))
+           ,@body)
+       (dolist (callback callbacks) (remove-hook 'traceforge-workbench-stop-hook callback)))))
+
+(ert-deftest tf-workbench-stop-notify ()
+  "通知時內容仍可用，接收端可註銷工具，遞迴與重複停用不重複通知。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+    (let (seen)
+      (tf-wb-on-stop
+          (list (lambda ()
+                  (push (list (eq center (traceforge-workbench-editor-window))
+                              (window-live-p (get-buffer-window main))
+                              (cdr (assoc tf-wb-bottom-name (traceforge-workbench-tools)))
+                              (traceforge-actions-find "M-1")) seen)
+                  (when (= 1 (length seen)) (traceforge-workbench-stop))
+                  (traceforge-workbench-unregister-bottom tf-wb-bottom-id)))
+        (dotimes (_ 2) (traceforge-workbench-stop)))
+      (should (equal seen (list (list t t tf-wb-bottom-id '("ActivateProjectToolWindow")))))
+      (should-not (traceforge-workbench-editor-window))
+      (should-not (get-buffer-window main))
+      (should (buffer-live-p main))
+      (should (buffer-live-p preview)))))
+
+(defconst tf-wb-stop-error "測試工具拒絕清理" "模擬的停用接收錯誤。")
+
+(defun tf-wb-stop-error ()
+  "模擬接收端失敗。"
+  (error "%s" tf-wb-stop-error))
+
+(defun tf-wb-stop-quit ()
+  "模擬接收端在通知期間取消。"
+  (signal 'quit nil))
+
+(ert-deftest tf-workbench-stop-isolation ()
+  "回傳非空值、錯誤及取消都不中斷後續通知，記錄兩種錯誤並保留修改。"
+  (tf-workspace t
+    (let ((file (current-buffer)) (log (messages-buffer)) events)
+      (insert "未存")
+      (let ((start (with-current-buffer log (point-max))))
+        (tf-wb-on-stop
+            (list (lambda () (push 'first events) t) #'tf-wb-stop-error #'tf-wb-stop-quit
+                  (lambda () (push 'last events)))
+          (traceforge-workbench-stop))
+        (should (equal events '(last first)))
+        (let ((text (with-current-buffer log (buffer-substring-no-properties start (point-max)))))
+          (dolist (expected (list "tf-wb-stop-error" tf-wb-stop-error
+                                  "tf-wb-stop-quit" (error-message-string '(quit))))
+            (should (string-search expected text)))))
+      (should-not (traceforge-workbench-editor-window))
+      (should (one-window-p t))
+      (should (buffer-modified-p file))
+      (should (equal "未存甲" (with-current-buffer file (buffer-string)))))))
+
+(ert-deftest tf-workbench-stop-retry ()
+  "動作卸下後還原文件失敗，重試可還原版面、保留修改並再次啟動。"
+  (tf-workspace t
+    (let ((file (current-buffer)) (failure '(error "測試還原失敗")) (calls 0)
+          (id "NextTab") registered)
+      (insert "保留")
+      (unwind-protect
+          (tf-wb-on-stop (list (lambda () (cl-incf calls)))
+            (cl-letf (((symbol-function 'traceforge-workbench--restore-file)
+                       (lambda (_) (signal (car failure) (cdr failure)))))
+              (should (equal failure (should-error (traceforge-workbench-stop)))))
+            (should (= 1 calls))
+            (should-not (traceforge-actions-find "M-1"))
+            (traceforge-actions-register id (lambda () (interactive) 'replacement) nil)
+            (setq registered t)
+            (traceforge-workbench-stop)
+            (should (= 2 calls))
+            (should (assoc id (traceforge-actions-catalog)))
+            (should (eq 'replacement (traceforge-actions-execute id)))
+            (traceforge-actions-unregister id)
+            (setq registered nil)
+            (should-not (traceforge-workbench-editor-window))
+            (should (one-window-p t))
+            (should (eq menu-before menu-bar-mode))
+            (should (eq top-before tab-bar-mode))
+            (should-not (buffer-local-value 'traceforge-workbench--saved file))
+            (should (buffer-modified-p file))
+            (should (equal "保留甲" (with-current-buffer file (buffer-string))))
+            (traceforge-workbench-start root file)
+            (should (eq file (window-buffer (traceforge-workbench-editor-window)))))
+        ;; 重試本身失敗時，清除失效的登記，讓測試環境仍能卸下工作台。
+        (when (and registered (assoc id (traceforge-actions-catalog)))
+          (traceforge-actions-unregister id))
+        (setq traceforge-workbench--installed
+              (seq-filter (lambda (item) (assoc item (traceforge-actions-catalog)))
+                          traceforge-workbench--installed))))))
+
+(ert-deftest tf-workbench-stop-rollback ()
+  "啟動版面失敗時仍通知並保留原錯誤，重新啟動後可再通知。"
+  (tf-workspace t
+    (let ((file (current-buffer)) (failure '(error "測試配置中斷")) seen)
+      (traceforge-workbench-stop)
+      (tf-wb-on-stop (list (lambda () (push (traceforge-workbench-root) seen)))
+        (cl-letf (((symbol-function 'traceforge-workbench--make-tree)
+                   (lambda () (signal (car failure) (cdr failure)))))
+          (should (equal failure (should-error (traceforge-workbench-start root file)))))
+        (should (equal seen (list root)))
+        (should-not (traceforge-workbench-editor-window))
+        (traceforge-workbench-start root file)
+        (traceforge-workbench-stop)
+        (should (equal seen (list root root)))))))
+
 (ert-deftest tf-workbench-bottom-registration ()
   "入口依序登記且不重複，回傳的資料可獨立修改。"
   (tf-wb-bottom

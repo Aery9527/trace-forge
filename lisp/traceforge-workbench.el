@@ -9,6 +9,8 @@
 (require 'tab-bar)
 (require 'tab-line)
 
+(defvar traceforge-workbench-stop-hook nil "工作台開始停用時，逐一呼叫不接收參數的清理函式。")
+
 (defvar traceforge-workbench-bar-hook nil "輸入列顯示中，切換文件或結束時接收新文件或 nil。")
 (defvar traceforge-workbench--bar nil "依序排列的輸入欄視窗。")
 (defvar traceforge-workbench--bar-file nil "目前輸入列對應的檔案。")
@@ -901,10 +903,36 @@
           (setq complete t))
       (unless complete (traceforge-workbench-stop)))))
 
+(defvar traceforge-workbench--stopping nil "停用期間防止重入。")
+
 (defun traceforge-workbench-stop ()
-  "卸下工作台，還原原視窗和操作方式，保留所有檔案。"
+  "通知模組後卸下工作台，還原原視窗和操作方式，保留所有檔案。"
   (interactive)
-  (when traceforge-workbench--previous
+  (when (and traceforge-workbench--previous (not traceforge-workbench--stopping))
+    (traceforge-workbench--teardown)))
+
+(defun traceforge-workbench--notify-stop (receiver)
+  "通知 RECEIVER 並回傳 nil，讓其他模組不受錯誤或取消影響。"
+  (condition-case failure
+      (funcall receiver)
+    ((error quit)
+     (message "工作台停用通知失敗  %s  %s"
+              (if (symbolp receiver) receiver "匿名函式") (error-message-string failure))))
+  nil)
+
+(defun traceforge-workbench--unregister-actions ()
+  "逐一卸下動作並移除已處理的紀錄，讓中斷後的重試只處理剩下的項目。"
+  (while traceforge-workbench--installed
+    (let ((inhibit-quit t)
+          (id (car traceforge-workbench--installed)))
+      (when (assoc id (traceforge-actions-catalog))
+        (traceforge-actions-unregister id))
+      (pop traceforge-workbench--installed))))
+
+(defun traceforge-workbench--teardown ()
+  "從開始通知到還原版面，全程避免遞迴停用。"
+  (let ((traceforge-workbench--stopping t))
+    (run-hook-wrapped 'traceforge-workbench-stop-hook #'traceforge-workbench--notify-stop)
     (traceforge-workbench--finish-bar)
     (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id)
     (remove-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
@@ -915,7 +943,7 @@
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
     (setq traceforge-workbench--width nil traceforge-workbench--extension nil
           traceforge-workbench--bottom-entries nil traceforge-workbench--bottom-state nil)
-    (dolist (id traceforge-workbench--installed) (traceforge-actions-unregister id))
+    (traceforge-workbench--unregister-actions)
     (mapc #'traceforge-workbench--restore-file (traceforge-workbench-tabs))
     (pcase-let ((`(,windows ,menu ,tools ,scroll ,top ,format ,delete ,keep)
                  traceforge-workbench--previous))
@@ -935,6 +963,7 @@
     (setq traceforge-workbench--installed nil traceforge-workbench--previous nil
           traceforge-workbench--buffers nil traceforge-workbench--tabs nil traceforge-workbench--history nil
           traceforge-workbench--project nil traceforge-workbench--root nil)))
+
 (defun traceforge-workbench-editor-window ()
   "回傳工作台編輯視窗，未啟動時回傳 nil。"
   (and traceforge-workbench--previous (window-live-p traceforge-workbench--editor)

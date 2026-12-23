@@ -37,11 +37,15 @@
       enable-local-eval nil
       enable-dir-local-variables nil)
 (prefer-coding-system 'utf-8)
+
 (condition-case failure
     (progn
       (setq traceforge-project-root
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
+      (load (expand-file-name "../lisp/traceforge-appearance.el"
+                              (file-name-directory load-file-name)) nil t t)
+      (traceforge-appearance-apply (traceforge-appearance-defaults))
       (traceforge-open-workspace))
   (error
    (switch-to-buffer (get-buffer-create "*TraceForge*"))

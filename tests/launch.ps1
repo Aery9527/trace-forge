@@ -25,6 +25,8 @@ function Initialize-LaunchFixture {
         [void][IO.Directory]::CreateDirectory($dir)
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
+    [void][IO.Directory]::CreateDirectory("$temp/lisp")
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-appearance.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -172,6 +174,26 @@ Test-LaunchCase '隔離個人設定及專案區域變數' {
     }
 }
 
+Test-LaunchCase '新視窗自動套用參照外觀' {
+    $view = Read-LaunchWindow $fromFile
+    if ($view.appearance.theme -ne 'Islands Dark' -or $view.appearance.scheme -ne 'Darcula-Aery' -or
+        $view.paper -ne '#000000' -or $view.status -ne '#26282c' -or
+        $view.font.height -ne $view.font.reference -or $view.font.preset -ne 100 -or
+        $view.appearance.size -ne 10 -or $view.font.family -ne $view.appearance.font) {
+        throw '啟動時未套用參照外觀'
+    }
+}
+Test-LaunchCase '外觀模組失敗時顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-appearance.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::WriteAllText($module, '(error "外觀測試失敗")')
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '外觀測試失敗') { throw $view.text }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
+    }
+}
 Test-LaunchCase '檔案在建立行程後消失，GUI 顯示初始化錯誤' {
     $lost = Join-Path $workspace 'lost.txt'
     [IO.File]::WriteAllText($lost, '暫存')

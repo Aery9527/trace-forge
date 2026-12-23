@@ -2,15 +2,32 @@
 (require 'json)
 (run-at-time 30 nil #'kill-emacs)
 
+(defun traceforge-test-font (appearance)
+  "重繪後的字高受像素取整影響，先記錄實際值再用同一視窗校準。"
+  (redisplay t)
+  (let ((height (face-attribute 'default :height))
+        (family (face-attribute 'default :family))
+        (preset (face-attribute 'default :height t)))
+    (set-face-attribute 'default (selected-frame) :family (plist-get appearance :font) :height 100)
+    (redisplay t)
+    (list :height height :family family :preset preset
+          :reference (face-attribute 'default :height))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (unwind-protect
       (with-current-buffer (window-buffer (selected-window))
         (let* ((coding-system-for-write 'utf-8-unix)
                (report (getenv "TF_PROBE"))
+               (style (and (fboundp 'traceforge-appearance-current)
+                           (traceforge-appearance-current)))
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
+                       :appearance style
+                       :paper (face-background 'default)
+                       :font (and style (traceforge-test-font style))
+                       :status (face-background 'mode-line)
                        :name (format-mode-line frame-title-format)
                        :root (bound-and-true-p traceforge-project-root)
                        :dir default-directory :file buffer-file-name

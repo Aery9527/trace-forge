@@ -4,7 +4,7 @@
     - [工作區啟動](../scripts/sd-leaf-launch.md): 在獨立的原生 Emacs 工作階段開啟指定專案。
     - [工作台](../lisp/sd-leaf-workbench.md) (planned): 組合專案樹、工具列、工具視窗、編輯分頁與狀態列。
     - [動作與快捷鍵](../lisp/sd-leaf-actions.md) (planned): 依操作情境提供鍵盤、滑鼠、選單和搜尋共用的動作。
-    - [外觀](../lisp/sd-leaf-appearance.md) (planned): 分開管理介面主題、編輯器配色與字型。
+    - [外觀](../lisp/sd-leaf-appearance.md): 分開管理介面主題、編輯器配色與字型。
     - [設定](../lisp/sd-leaf-settings.md) (planned): 讓使用者搜尋、調整、套用和復原個人設定。
     - [擴充套件](../lisp/sd-leaf-plugins.md) (planned): 管理本機 Emacs 模組及套件的啟用與停用。
     - [專案搜尋](../lisp/sd-leaf-search.md) (planned): 支援全域搜尋、檔案定位、文字搜尋與取代。

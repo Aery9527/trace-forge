@@ -2,6 +2,7 @@
 
 - `parts`:
 - `depends`:
+    - [外觀](../lisp/sd-leaf-appearance.md): 為新工作階段套用初始介面主題和編輯器配色。
 - `tags`:
 
 ## 職責與邊界
@@ -19,7 +20,9 @@ flowchart LR
     Request[目錄與可選檔案] --> Launcher[啟動器]
     Launcher -->|啟動前失敗| Error[診斷與非零結束碼]
     Launcher -->|建立行程| Session[獨立 GUI]
-    Session -->|初始化成功| Project[專案目錄或檔案]
+    Session -->|要求預設值| Appearance[外觀]
+    Appearance -->|初始化成功| Project[專案目錄或檔案]
+    Appearance -->|套用失敗| Alert
     Session -->|初始化失敗| Alert[顯示錯誤]
 ```
 

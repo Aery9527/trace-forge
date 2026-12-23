@@ -501,7 +501,22 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 .\scripts\start.ps1 -Project . -File README.md
 ```
 
-每次執行會開啟獨立視窗。現在使用 Emacs 內建的 Dired 或檔案編輯器。IDE 工作台、主題和快捷鍵仍待實作。
+每次執行會開啟獨立視窗。目前以 Emacs 的 Dired 或檔案編輯器開啟，預設為 Islands Dark 介面配色和 Darcula-Aery 編輯器配色。IDE 工作台、Settings 視窗及 IDE 鍵位尚未完成。
+
+### 預覽外觀
+
+目前可在 Emacs 用 `M-:` 執行下列任一行。前兩行可連續預覽。確認會保留當次工作階段的選擇，取消會還原最初的設定。重新啟動後會回到預設外觀。
+
+```elisp
+(traceforge-appearance-preview '(:theme "Islands Light" :scheme "Light"))
+(traceforge-appearance-preview '(:font "Consolas" :size 12))
+(traceforge-appearance-confirm)
+(traceforge-appearance-cancel)
+```
+
+介面主題可選 Islands Dark 或 Islands Light。編輯器另可獨立選擇 Darcula-Aery、Islands Dark 或 Light。起始字型依序選用已安裝的 JetBrains Mono、Consolas 或 Emacs 預設字型。
+
+### 啟動選項
 
 - `-Project` 接受既有目錄，預設為目前目錄。`-File` 接受既有檔案。專案外的檔案請用完整絕對路徑。
 - 指定 `-EmacsHome` 時只使用該安裝。省略時先找專用的 31.1，再找 PATH。啟動器檢查檔案主版本，請自行確認來源為正式版。
@@ -516,6 +531,14 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+
+```powershell
+$env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
+& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l tests/appearance.el
+Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
+```
+
 [Back to top](#quick-navigation)
 
 ---
@@ -524,6 +547,7 @@ pwsh -NoProfile -File .\tests\launch.ps1
 
 - [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
+- [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
 - 本機設定、套件、備份與快取在 `%LOCALAPPDATA%\TraceForge\` 下。
 
@@ -618,8 +642,8 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 19 個案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 待實作 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 21 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 10 個 GUI 外觀測試。動作、鍵位、滑鼠、設定保存與完整視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 待實作 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |

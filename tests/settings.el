@@ -426,6 +426,36 @@
       (traceforge-settings-apply)
       (should-not (equal before (tf-settings-raw file))))))
 
+(defconst tf-settings-close-key "M-<f4>" "Windows 關閉視窗鍵。")
+(defconst tf-settings-close-code #xf060 "Windows 系統關閉要求。")
+
+(ert-deftest tf-settings-close-key ()
+  "主視窗和暫停動作的設定視窗各自送出一次關閉要求，錄製快捷鍵時只擷取輸入。"
+  (tf-settings
+    (let ((key (kbd tf-settings-close-key)) sent)
+      (cl-letf (((symbol-function 'w32-send-sys-command) (lambda (&rest args) (push args sent))))
+        (call-interactively (key-binding key))
+        (should (equal sent (list (list tf-settings-close-code home))))
+        (traceforge-settings-open)
+        (should (eq (selected-frame) traceforge-settings--frame))
+        (let ((unread-command-events (append key nil)))
+          (should (equal tf-settings-close-key (traceforge-settings--capture nil))))
+        (should (equal sent (list (list tf-settings-close-code home))))
+        (call-interactively (key-binding key))
+        (should (equal sent (list (list tf-settings-close-code traceforge-settings--frame)
+                                  (list tf-settings-close-code home))))))))
+
+(ert-deftest tf-settings-close-child ()
+  "有父視窗的子視窗不可觸發系統關窗。"
+  (tf-settings
+    (let ((frame (make-frame `((parent-frame . ,home) (visibility . nil)))) sent)
+      (unwind-protect
+          (with-selected-frame frame
+            (cl-letf (((symbol-function 'w32-send-sys-command) (lambda (&rest args) (push args sent))))
+              (call-interactively (key-binding (kbd tf-settings-close-key)))
+              (should-not sent)))
+        (delete-frame frame t)))))
+
 (ert-deftest tf-settings-close-home ()
   "關閉工作台走既有的儲存流程，取消退出後仍保留兩個視窗。"
   (tf-settings

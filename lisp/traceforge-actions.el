@@ -333,9 +333,22 @@
              (not (derived-mode-p 'special-mode 'dired-mode))
              (or buffer-file-name (derived-mode-p 'text-mode 'prog-mode)))))
 
+(defun traceforge-actions-close-window ()
+  "向目前的 Windows 頂層視窗送出系統關閉要求，沿用原生的儲存與取消流程。"
+  (interactive)
+  (let ((frame (selected-frame)))
+    (when (and (eq (window-system frame) 'w32) (not (frame-parent frame)) (not (minibufferp)))
+      (w32-send-sys-command #xf060 frame))))
+
+(defun traceforge-actions--window-key (command)
+  "小緩衝區保留原按鍵，其餘情境使用視窗管理命令 COMMAND。"
+  (unless (minibufferp) command))
+
 (define-minor-mode traceforge-actions-mode
   "啟用或卸下 TraceForge 的快捷鍵層。"
   :global t :group 'editing
+  :keymap (define-keymap "M-<f4>" '(menu-item "" traceforge-actions-close-window
+                                   :filter traceforge-actions--window-key))
   (let ((hooks '(after-change-major-mode-hook find-file-hook minibuffer-setup-hook)))
     (if traceforge-actions-mode
         (progn

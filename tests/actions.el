@@ -31,6 +31,50 @@
 (defconst tf-action-next "第二份方案" "以個人方案為基礎的複製品。")
 (defconst tf-action-changed '("C-k") "個人補全按鍵。")
 
+(defconst tf-action-close "M-<f4>" "Windows 關閉視窗鍵。")
+(defconst tf-action-close-chord (concat tf-action-close " C-k") "以關窗鍵作為前綴的連續按鍵。")
+
+(ert-deftest tf-actions-close-mode ()
+  "模式停用時還原原有鍵位，暫停動作時仍可關窗，不把系統鍵列為動作。"
+  (let* ((key (kbd tf-action-close)) (original (key-binding key))
+         (global (lookup-key global-map key)))
+    (tf-with-actions
+      (dotimes (_ 2)
+        (traceforge-actions-mode 1)
+        (should (eq (key-binding key) #'traceforge-actions-close-window))
+        (should-not (traceforge-actions-catalog))
+        (should-not (traceforge-actions-find tf-action-close))
+        (traceforge-actions-suspend t)
+        (should (eq (key-binding key) #'traceforge-actions-close-window))
+        (traceforge-actions-mode -1)
+        (should (equal original (key-binding key)))
+        (should (equal global (lookup-key global-map key)))))))
+
+(ert-deftest tf-actions-close-profile ()
+  "目前方案指定的完整鍵、前綴與明確移除的原始鍵優先。"
+  (tf-with-actions
+    (traceforge-actions-select tf-action-base)
+    (traceforge-actions-register tf-action-complete #'forward-char (list :keys (list tf-action-close)))
+    (traceforge-actions-copy tf-action-copy)
+    (should (eq (key-binding (kbd tf-action-close)) #'forward-char))
+    (traceforge-actions-bind tf-action-complete (list tf-action-close-chord))
+    (should (keymapp (key-binding (kbd tf-action-close))))
+    (should (eq (key-binding (kbd tf-action-close-chord)) #'forward-char))
+    (traceforge-actions-bind tf-action-complete nil)
+    (should (eq (key-binding (kbd tf-action-close)) #'ignore))
+    (traceforge-actions-unregister tf-action-complete)
+    (should (eq (key-binding (kbd tf-action-close)) #'traceforge-actions-close-window))))
+
+(ert-deftest tf-actions-close-restricted ()
+  "批次環境和小緩衝區都不發出系統關閉要求。"
+  (let* ((mini (window-buffer (minibuffer-window))) (key (kbd tf-action-close))
+         (old (with-current-buffer mini (key-binding key))) sent)
+    (tf-with-actions
+      (cl-letf (((symbol-function 'w32-send-sys-command) (lambda (&rest args) (push args sent))))
+        (call-interactively (key-binding key))
+        (with-current-buffer mini (should (equal old (key-binding key))))
+        (should-not sent)))))
+
 (ert-deftest tf-actions-catalog ()
   "動作查詢只提供註冊中的識別碼和情境，修改結果不影響動作。"
   (tf-with-actions

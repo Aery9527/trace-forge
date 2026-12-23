@@ -276,7 +276,7 @@ Project 工具視窗須提供可展開的檔案樹、選取同步、鍵盤導覽
 
 ### 搜尋
 
-目前以 ripgrep 列舉檔案，使用 Emacs 內建補全篩選。後續可搭配 Consult、Vertico、Orderless、Marginalia 等成熟套件。
+目前以 ripgrep 列舉檔案，再用 Emacs 內建補全篩選。跨檔文字搜尋也使用 ripgrep，已可透過 Lisp 介面查詢磁碟內容。後續可搭配 Consult、Vertico、Orderless、Marginalia 等成熟套件。
 
 - Current Buffer Search。
 - Repository-wide Text Search。
@@ -476,7 +476,7 @@ Git Branch: feature/auth
 | GNU Emacs GUI | 主程式 | 必須 |
 | PowerShell 7.6+ | 啟動器 | 必須 |
 | Git for Windows | Git 操作 | 必須 |
-| ripgrep | 專案檔案列舉與後續全文搜尋 | 專案檔名搜尋需要，啟動不需要 |
+| ripgrep | 專案檔案列舉與跨檔文字搜尋 | 兩種搜尋都需要，啟動不需要 |
 | Pandoc | Markdown HTML Rendering | 文件預覽必要 |
 | Node.js LTS | Mermaid.js / Preview 工具 | 文件預覽必要 |
 | Go + gopls | Go Symbol Navigation | 按需 |
@@ -519,7 +519,7 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 ### 全域導覽與最近檔案
 
-要搜尋專案檔名，請下載 [ripgrep 的 Windows x64 版](https://github.com/BurntSushi/ripgrep/releases)，解壓後把含 `rg.exe` 的目錄加入 PATH。在新開的 PowerShell 執行 `rg --version` 確認，再啟動工作台。列舉包含隱藏檔，遵守忽略規則並排除 `.git`。缺少 rg 時仍可搜尋已開啟檔案的符號、搜尋動作和瀏覽最近檔案。
+要搜尋專案檔名或執行跨檔文字搜尋測試，請下載 [ripgrep 的 Windows x64 版](https://github.com/BurntSushi/ripgrep/releases)，解壓後把含 `rg.exe` 的目錄加入 PATH。在新開的 PowerShell 執行 `rg --version` 確認，再啟動工作台。列舉包含隱藏檔，遵守忽略規則並排除 `.git`。缺少 rg 時仍可搜尋已開啟檔案的符號、搜尋動作和瀏覽最近檔案。
 
 - 點右上角放大鏡開啟 Search Everywhere。All 預設列出目前檔案以外的最近檔案，輸入後搜尋檔案、已開啟文件的符號和動作。同級結果先列類別，再列其他符號和檔案，動作在最後。
 - 按 `Ctrl+N` 開啟 Classes。例如已開啟的 Java 文件含有 `public class Hello`，輸入 `hel` 後按 Enter 會跳到 `Hello` 的開頭。Classes 支援 Java 和 Python 的類別。
@@ -640,7 +640,7 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
-以批次模式驗證鍵位、文字編輯、本機擴充、文件符號和文字搜尋的執行檔定位與目錄檢查。
+以批次模式驗證鍵位、文字編輯、本機擴充、文件符號和文字搜尋。文字搜尋測試需要 PATH 中的 rg.exe。系統字碼頁為 950 時，若暫存目錄所在磁碟區無法為含 `😀` 的測試目錄提供可用短名，會略過對應的實機搜尋案例。
 
 ```powershell
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
@@ -668,7 +668,7 @@ foreach ($suite in 'appearance', 'workbench', 'find', 'search', 'settings') {
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
-- [文字搜尋](lisp/sd-leaf-text-search.md) 提供 ripgrep 執行檔位置與可用工作目錄。[文字搜尋測試](tests/text-search.el) 核對 Scoop 路徑設定與 Windows 字碼頁轉換。
+- [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
 - [全域導覽](lisp/sd-leaf-search.md) 管理 Search Everywhere 和 Recent Files。[導覽測試](tests/search.el) 在原生視窗執行。
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
@@ -770,7 +770,7 @@ C:\Users\User\Documents\程式專案\
 | 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 45 個啟動案例。版本 `1167c79` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 介於 1,589 至 1,734 毫秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、39 個動作與 21 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 54 個工作台、36 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
-| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 75 個全域導覽、8 個 ripgrep 定位與工作目錄檢查、21 個文件符號和 50 個檔內尋找與取代測試。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 75 個全域導覽、40 個文字搜尋、21 個文件符號和 50 個檔內尋找與取代測試。跨檔搜尋目前只查磁碟內容，尚未接上操作視窗或未儲存的分頁。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |

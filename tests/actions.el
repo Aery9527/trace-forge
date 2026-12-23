@@ -383,6 +383,61 @@
               (should (eq (key-binding (kbd "C-m")) #'ignore)))
           (delete-selection-mode (if was-enabled 1 -1)))))))
 
+(defconst tf-action-check "CheckAvailability" "只用來檢驗動作情境的識別碼。")
+
+(ert-deftest tf-actions-available-file ()
+  "檔案中的編輯動作回傳 t，不得回傳檔名或真的執行。"
+  (tf-with-actions
+    (let ((calls 0))
+      (setq buffer-file-name (expand-file-name "sample.txt" temporary-file-directory))
+      (traceforge-actions-suspend nil)
+      (traceforge-actions-register tf-action-check (lambda () (interactive) (cl-incf calls))
+                                   '(:context editor))
+      (should (eq t (traceforge-actions-available-p tf-action-check)))
+      (should (zerop calls))
+      (traceforge-actions-execute tf-action-check)
+      (should (= 1 calls)))))
+
+(ert-deftest tf-actions-available-tool ()
+  "工具視窗只允許全域動作。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register tf-action-check #'ignore nil)
+    (special-mode)
+    (should (eq t (traceforge-actions-available-p tf-action-check)))
+    (should-not (traceforge-actions-available-p tf-action-complete))
+    (should-error (traceforge-actions-execute tf-action-complete) :type 'user-error)))
+
+(ert-deftest tf-actions-available-paused ()
+  "暫停時兩種動作均不可用，恢復後依原情境判斷。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register tf-action-check #'ignore nil)
+    (traceforge-actions-suspend t)
+    (should-not (traceforge-actions-available-p tf-action-check))
+    (should-not (traceforge-actions-available-p tf-action-complete))
+    (traceforge-actions-suspend nil)
+    (should (eq t (traceforge-actions-available-p tf-action-complete)))))
+
+(ert-deftest tf-actions-available-mini ()
+  "小緩衝區不開放編輯及全域動作。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register tf-action-check #'ignore nil)
+    (with-current-buffer (window-buffer (minibuffer-window))
+      (should (minibufferp))
+      (should-not (traceforge-actions-available-p tf-action-check))
+      (should-not (traceforge-actions-available-p tf-action-complete)))))
+
+(ert-deftest tf-actions-available-unknown ()
+  "未註冊及已移除的動作與直接執行時產生相同錯誤。"
+  (tf-with-actions
+    (dotimes (_ 2)
+      (should (equal (should-error (traceforge-actions-available-p tf-action-check) :type 'user-error)
+                     (should-error (traceforge-actions-execute tf-action-check) :type 'user-error)))
+      (traceforge-actions-register tf-action-check #'ignore nil)
+      (traceforge-actions-unregister tf-action-check))))
+
 (ert-deftest tf-actions-toggle ()
   "重複啟停可還原原生快捷鍵，按名稱執行會呼叫命令。"
   (tf-with-actions

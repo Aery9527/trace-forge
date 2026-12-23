@@ -79,13 +79,22 @@
           (traceforge-actions--bindings (traceforge-actions--action id)
                                         (traceforge-actions--scheme traceforge-actions--profile))))
 
+(defun traceforge-actions--allowed-p (action)
+  "依目前緩衝區的情境判斷已註冊的 ACTION 是否可用。"
+  (and traceforge-actions--global
+       (or (eq (nth 2 action) 'global) traceforge-actions--editor)
+       t))
+
+(defun traceforge-actions-available-p (id)
+  "判斷目前緩衝區能否執行動作 ID，不呼叫命令。未註冊時提示錯誤。"
+  (traceforge-actions--allowed-p (traceforge-actions--action id)))
+
 (defun traceforge-actions-execute (id)
   "在目前情境以互動方式執行動作 ID。"
-  (pcase-let ((`(,_ ,command ,context ,_) (traceforge-actions--action id)))
-    (unless (and traceforge-actions--global
-                 (or (eq context 'global) traceforge-actions--editor))
+  (let ((action (traceforge-actions--action id)))
+    (unless (traceforge-actions--allowed-p action)
       (user-error "目前無法使用動作 %s" id))
-    (call-interactively command)))
+    (call-interactively (cadr action))))
 
 (defun traceforge-actions--install (registry copies profile)
   "先檢查候選 REGISTRY、COPIES 和 PROFILE，再一次更新。"

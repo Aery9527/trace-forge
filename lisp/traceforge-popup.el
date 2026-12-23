@@ -106,7 +106,7 @@
         (redisplay t)))))
 
 (defun traceforge-popup--switch (event)
-  "處理切換至主視窗的 EVENT，保留欄位選取。"
+  "處理從彈窗切換至其他視窗的 EVENT，保留欄位選取。"
   ;; 原命令的互動宣告 ^ 會在執行前取消滑鼠反白。
   (interactive "e")
   (handle-switch-frame event))
@@ -138,8 +138,7 @@
     (cond
      ((not traceforge-popup--keep) (traceforge-popup--dismiss))
      ((and (eq this-command #'handle-switch-frame) (eq (car-safe event) 'switch-frame)
-           (eq (cadr event) traceforge-popup--parent) (eq (selected-frame) traceforge-popup--frame)
-           (region-active-p))
+           (eq (selected-frame) traceforge-popup--frame) (region-active-p))
       (setq this-command #'traceforge-popup--switch))
      ((traceforge-popup--parent-event-p event) (setq this-command #'ignore)))))
 

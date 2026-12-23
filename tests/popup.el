@@ -872,15 +872,44 @@
       (execute-kbd-macro "x")
       (should (equal "axde" (buffer-string))))))
 
-(ert-deftest tf-popup-keep-switch-scope ()
-  "其他視窗及一般模式都沿用原本的切換命令。"
+(ert-deftest tf-popup-keep-other-return ()
+  "從彈窗切至另一個頂層視窗，不搶回焦點，返回後第一鍵取代反白。"
   (tf-popup-keep
-    (tf-popup-selection
-      (let ((other (make-frame '((visibility . nil)))))
-        (unwind-protect
-            (should (eq #'handle-switch-frame
-                        (tf-popup-pre (list 'switch-frame other) #'handle-switch-frame)))
-          (delete-frame other t)))))
+    (let ((other (make-frame)))
+      (unwind-protect
+          (progn
+            (select-frame frame)
+            (tf-popup-selection
+              (tf-popup-switch-command other)
+              (should (eq other (selected-frame)))
+              (should (with-current-buffer field (region-active-p)))
+              (should (zerop cleared))
+              (tf-popup-switch-command home)
+              (should (eq frame (selected-frame)))
+              (should (eq field (current-buffer)))
+              (execute-kbd-macro "x")
+              (should (equal "axde" (buffer-string)))))
+        (delete-frame other t)))))
+
+(ert-deftest tf-popup-keep-other-selection ()
+  "從另一個頂層視窗切回主視窗時，沿用原命令並解除該視窗的反白。"
+  (tf-popup-keep
+    (let ((other (make-frame)))
+      (unwind-protect
+          (progn
+            (tf-popup-switch-command other)
+            (should (eq other (selected-frame)))
+            (tf-popup-selection
+              (should (eq #'handle-switch-frame
+                          (tf-popup-pre (list 'switch-frame home) #'handle-switch-frame)))
+              (tf-popup-switch-command home)
+              (should (eq frame (selected-frame)))
+              (should-not (with-current-buffer field (region-active-p)))
+              (should (= 1 cleared))))
+        (delete-frame other t)))))
+
+(ert-deftest tf-popup-keep-switch-scope ()
+  "一般模式沿用原本的切換命令。"
   (tf-popup
     (tf-popup-ready)
     (tf-popup-selection

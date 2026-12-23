@@ -23,6 +23,16 @@
          (eq (car (traceforge-trust-choice traceforge-project-root)) 'preview)
          (consp header) (stringp (car header)) (string-search "Safe mode" (car header)) t)))
 
+(defun traceforge-benchmark-go-p ()
+  "確認文字檔啟動時 Go 已登記且主檔尚未載入。"
+  (and (autoloadp (symbol-function 'go-mode))
+       (not (featurep 'go-mode))
+       (eq (assoc-default "main.go" auto-mode-alist #'string-match-p) 'go-mode)
+       (with-current-buffer "*Messages*"
+         (save-excursion
+           (goto-char (point-min))
+           (not (search-forward "install-go-mode.ps1" nil t))))))
+
 (defun traceforge-benchmark-observe ()
   "回報選取視窗的工作區狀態，等外部量測取得行程資料後自行離開。"
   (sit-for 0)
@@ -33,7 +43,7 @@
            (part (concat report ".part"))
            (end (concat report ".ack"))
            (summary (list :pid (emacs-pid) :gui window-system
-                          :preview (traceforge-benchmark-preview-p)
+                          :preview (traceforge-benchmark-preview-p) :go (traceforge-benchmark-go-p)
                           :windows (length (window-list nil 'no-minibuffer))
                           :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)

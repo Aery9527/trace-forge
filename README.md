@@ -522,8 +522,16 @@ pwsh -NoProfile -File .\scripts\install-go-mode.ps1
 - 來源為 [MELPA Stable 的 go-mode 1.6.0](https://stable.melpa.org/packages/go-mode-1.6.0.tar)，[上游版本](https://github.com/dominikh/go-mode.el/tree/3273fcece5d9ab7edd4f15b2d6bce61f4e5a0666)採用 BSD-3-Clause 授權。封裝 SHA-256 為 `FEE5B3200E267EC1D4B4F7D0ABC5940E1826414F80F53AAA72FDB5837F88B752`。驗證通過後，Emacs 的 `package.el` 會在暫存目錄啟用並編譯套件。
 - 安裝位置為 `%LOCALAPPDATA%\TraceForge\packages\go-mode-1.6.0`。重跑時只核對 `go-mode.el` 摘要及必要檔案是否存在且非空，不驗證編譯內容。符合時不連網，衝突時停止。請只在自己管理的本機目錄使用。
 - 若要移除，關閉使用該套件的 TraceForge 視窗，將上述版本目錄移出 `packages`。要修復損壞的安裝，可先移出並保留原目錄，再執行安裝指令。
-- 安裝過程無需 C 或 C++ 編譯器，也不會一併安裝 Go 或 gopls。工作台尚未啟用此套件。
+- 安裝過程無需 C 或 C++ 編譯器，也不會一併安裝 Go 或 gopls。
 - 可執行 `pwsh -NoProfile -File .\tests\go-install.ps1` 驗證安裝流程。測試使用本機回送位址和替身封裝，需要專用的 GNU Emacs 31.1。
+
+### 編輯 Go 程式
+
+安裝後重新開啟工作台。開啟 `.go` 時才載入編輯模式，可用 `Ctrl+/` 切換行註解，在函式左大括號後按 Enter 自動縮排，用 `Ctrl+Alt+Shift+N` 在已開啟的檔案中找函式與型別。`go.mod` 有獨立語法標色。`go.work` 維持純文字。上游也會將 `mango.mod` 這類檔名辨識為模組定義。
+
+- 安全預覽和 `-NoPlugins` 都可使用 Go 編輯功能。工作台保留自己的快捷鍵及套件的 Index 選單，移除套件的 Go 選單與專屬快捷鍵。使用者仍可透過 Emacs 主動執行套件命令。
+- 未安裝、描述檔損壞或無法登記模式時，仍可閱讀原文。每次啟動只在首次開啟 `.go` 時提示安裝方式。主程式載入錯誤可在 `*Messages*` 查閱。請只使用可信的套件目錄。
+- 這個版本尚未接入 gopls、語意補全、重構或自動格式化。為避免開檔時呼叫編譯器，TraceForge 中的 `ffap` 不自動偵測 C、C++ 系統標頭目錄，需要時可自行設定 `ffap-c-path` 與 `ffap-c++-path`。
 
 ### 專案信任與安全模式
 
@@ -701,7 +709,7 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 
 ### 驗證啟動
 
-在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
+先依[安裝 Go 編輯套件](#安裝-go-編輯套件)準備 go-mode 1.6.0。啟動測試、Go 編輯測試與啟動量測都需要這份本機套件。請在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
 
 ```powershell
 pwsh -NoProfile -File .\tests\launch.ps1
@@ -713,10 +721,10 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/trust.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Go 編輯、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-foreach ($suite in 'appearance', 'workbench', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'go', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -751,6 +759,7 @@ foreach ($suite in 'appearance', 'workbench', 'trust-ui', 'find-window', 'find',
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
+- [Go 編輯](lisp/sd-leaf-go.md) 在開檔時啟用指定套件。[編輯測試](tests/go.el) 核對語法、鍵位與外部程式呼叫。
 - [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
 - 本機設定、套件、備份與快取在 `%LOCALAPPDATA%\TraceForge\` 下。
 
@@ -845,10 +854,10 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 91 個啟動案例。在隔離專案中實測 PATH 含空項目、`.` 與相對目錄時，略過專案內的空白同名檔案，以完整路徑啟動 Emacs，並將 ripgrep 解析為完整路徑。版本 `dcf05d3` 的[小型專案啟動量測](scripts/sd-leaf-launch-perf.md)涵蓋 16 個核心模組，分預設、個人及啟用一個外掛三組，均沿用安全預覽。已有快取時 P95 為 1,548 至 1,655 毫秒，首次編譯為 2,239 至 2,338 毫秒。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 98 個啟動案例。在隔離專案中實測 PATH 含空項目、`.` 與相對目錄時，略過專案內的空白同名檔案，以完整路徑啟動 Emacs，並將 ripgrep 解析為完整路徑。版本 `dcf05d3` 的[小型專案啟動量測](scripts/sd-leaf-launch-perf.md)涵蓋 16 個核心模組，分預設、個人及啟用一個外掛三組，均沿用安全預覽。已有快取時 P95 為 1,548 至 1,655 毫秒，首次編譯為 2,239 至 2,338 毫秒。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 18 個 GUI 外觀、48 個動作與 67 個文字編輯測試。兩種介面主題與三種編輯器配色的六種搭配皆已確認目前行只設底色。在淺色介面搭配 Darcula-Aery 的 Java 檔實測移動游標，關鍵字、字串和註解保留原色，跨檔搜尋預覽仍可讀。已用桌面工具送出 Alt+F4，確認主視窗取消關閉會保留修改、無修改時可退出、Settings 關閉會撤銷未套用的主題預覽。實體鍵盤操作尚未驗證。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的快捷鍵事件，未確認 Windows 實體輸入。用桌面工具送出 Ctrl+Space 時，本機微軟注音會切換中英輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 107 個工作台、88 個設定與 21 個本機擴充測試。在獨立的 Windows Emacs 視窗實測停用工作台，一個模組清理失敗後，另一個仍能在工具窗卸下前收到通知並註銷入口。重開後聚焦原文件，測試入口未殘留。底部工具窗已用暫存工具測試兩欄顯示、深淺主題、入口聚焦與收合、最大化與還原、拖曳調高、退出搜尋後恢復焦點，以及與雙列取代欄和 Project 共用畫面。重開時高度回到主區約 35%，尚未比對 IDEA 是否記住手動高度。狀態列仍在編輯區下方。已確認預覽淺色介面及取消時，失焦的入口底色跟著介面變化。Find 的測試結果與差異列在[工具窗比對](#find-工具窗比對)。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
-| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已實測安裝 go-mode 1.6.0 與重跑略過，通過 16 項安裝測試。Go 工作台整合待實作。已通過 58 個共用彈窗、97 個全域導覽、46 個文字搜尋、21 個文件符號和 64 個檔內尋找與取代測試。在 IDEA 2026.3.2 的安全模式暫存專案，用桌面工具確認 Alt+F4 在 All、Classes、Files、Symbols、Actions 和 Recent Files 都會關閉專案視窗，在 Find in Files 和 Settings 則只關閉各自的視窗。TraceForge 已實測在空白 Files、點擊結果區空白處、滑鼠切到 Actions 和開啟 Recent Files 後按 Alt+F4，取消退出均保留未儲存文字。左鍵點擊 Files 底部路徑後可繼續輸入，在 Files 與 Recent Files 點擊路徑後也能按 Alt+F4 叫出儲存提示。用桌面工具拖曳 Files 結果後可繼續輸入，拖曳結果或兩種導覽的標頭後也能用 Alt+F4 關窗並取消。在 Windows Emacs 31.1 以桌面工具測試跨檔搜尋，快速按 Esc、Ctrl+Shift+F 重開 40 輪、用 Alt+Tab 返回 20 輪，接著輸入的 `he` 全部進入查詢欄，原文件未變動。以實體滑鼠直接點擊背景查詢欄尚未驗證。跨檔搜尋視窗已通過 96 項測試，共用命中預覽已通過 16 項。檔案消失時標頭仍顯示所選檔名與目錄，檔案恢復後重新選取即可預覽。已用桌面工具在查詢欄及歷史清單展開時按 Alt+F4，確認原分頁選取和未儲存內容均保留。預覽與開檔前核對支援 UTF-8 及帶 BOM 的 UTF-16LE、UTF-16BE。在暫存專案另行載入模組後，實測 Ctrl+Shift+F、從 Project 帶入目錄、遮罩、大小寫、正規式錯誤、Windows 目錄選擇、清單與預覽各自捲動、雙擊跳到 Python 檔第 2 行，以及 Enter 跳到文字檔第 1,501 行。已接入啟動器。用 `start.ps1` 開啟 Java 檔後實測 Ctrl+Shift+F 搜尋 `greet`，更新完成後按 Enter 跳到 Python 檔第 1 行第 5 欄。共用預覽接入後，以啟動器另開隔離專案，在相同查詢按向下鍵切到第二筆，預覽移到第 4 行，按 Enter 跳到 `問候.py` 第 4 行第 7 欄。只查磁碟內容，預覽無語法上色。在 Windows 桌面實測用鍵盤及滑鼠套用查詢歷史、切換四個篩選及一次清除。以注音輸入「中」時亦確認歷史清單收起。Find 工具窗另設 10,000 處命中和 16 MiB 的原文與路徑上限，超限時會標明截斷。尚未支援逐批顯示、繼續搜尋確認、按註解、字串與方法分類。未儲存的內容、進階篩選及跨檔取代待實作。查詢框與圖示間距、歷史清單位置、空查詢啟用正規式時的提示與 IDEA 不同。版本 `a13cfa4` 的[跨檔搜尋量測](lisp/sd-leaf-find-in-path-perf.md)在五萬個小檔查常見文字與唯一文字，首筆預覽 P95 分別為 284 和 1,383 毫秒。連續選取 99 步，每步重繪 P95 為 17.547 毫秒。跨檔搜尋的輸入法候選與取消、極長路徑、跨螢幕縮放與實際大型專案效能尚未驗收。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已實測安裝 go-mode 1.6.0 與重跑略過，通過 16 項安裝測試。已通過 10 項 Go GUI 測試。在安全預覽與 `-NoPlugins` 下實測深淺主題、行註解、符號跳轉、換行縮排及開啟 `go.mod`，未安裝時顯示原文與提示。本機未提供原生編譯，尚未實測排除 Go 背景原生編譯。已通過 58 個共用彈窗、97 個全域導覽、46 個文字搜尋、21 個文件符號和 64 個檔內尋找與取代測試。在 IDEA 2026.3.2 的安全模式暫存專案，用桌面工具確認 Alt+F4 在 All、Classes、Files、Symbols、Actions 和 Recent Files 都會關閉專案視窗，在 Find in Files 和 Settings 則只關閉各自的視窗。TraceForge 已實測在空白 Files、點擊結果區空白處、滑鼠切到 Actions 和開啟 Recent Files 後按 Alt+F4，取消退出均保留未儲存文字。左鍵點擊 Files 底部路徑後可繼續輸入，在 Files 與 Recent Files 點擊路徑後也能按 Alt+F4 叫出儲存提示。用桌面工具拖曳 Files 結果後可繼續輸入，拖曳結果或兩種導覽的標頭後也能用 Alt+F4 關窗並取消。在 Windows Emacs 31.1 以桌面工具測試跨檔搜尋，快速按 Esc、Ctrl+Shift+F 重開 40 輪、用 Alt+Tab 返回 20 輪，接著輸入的 `he` 全部進入查詢欄，原文件未變動。以實體滑鼠直接點擊背景查詢欄尚未驗證。跨檔搜尋視窗已通過 96 項測試，共用命中預覽已通過 16 項。檔案消失時標頭仍顯示所選檔名與目錄，檔案恢復後重新選取即可預覽。已用桌面工具在查詢欄及歷史清單展開時按 Alt+F4，確認原分頁選取和未儲存內容均保留。預覽與開檔前核對支援 UTF-8 及帶 BOM 的 UTF-16LE、UTF-16BE。在暫存專案另行載入模組後，實測 Ctrl+Shift+F、從 Project 帶入目錄、遮罩、大小寫、正規式錯誤、Windows 目錄選擇、清單與預覽各自捲動、雙擊跳到 Python 檔第 2 行，以及 Enter 跳到文字檔第 1,501 行。已接入啟動器。用 `start.ps1` 開啟 Java 檔後實測 Ctrl+Shift+F 搜尋 `greet`，更新完成後按 Enter 跳到 Python 檔第 1 行第 5 欄。共用預覽接入後，以啟動器另開隔離專案，在相同查詢按向下鍵切到第二筆，預覽移到第 4 行，按 Enter 跳到 `問候.py` 第 4 行第 7 欄。只查磁碟內容，預覽無語法上色。在 Windows 桌面實測用鍵盤及滑鼠套用查詢歷史、切換四個篩選及一次清除。以注音輸入「中」時亦確認歷史清單收起。Find 工具窗另設 10,000 處命中和 16 MiB 的原文與路徑上限，超限時會標明截斷。尚未支援逐批顯示、繼續搜尋確認、按註解、字串與方法分類。未儲存的內容、進階篩選及跨檔取代待實作。查詢框與圖示間距、歷史清單位置、空查詢啟用正規式時的提示與 IDEA 不同。版本 `a13cfa4` 的[跨檔搜尋量測](lisp/sd-leaf-find-in-path-perf.md)在五萬個小檔查常見文字與唯一文字，首筆預覽 P95 分別為 284 和 1,383 毫秒。連續選取 99 步，每步重繪 P95 為 17.547 毫秒。跨檔搜尋的輸入法候選與取消、極長路徑、跨螢幕縮放與實際大型專案效能尚未驗收。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |

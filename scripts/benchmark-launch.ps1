@@ -10,6 +10,7 @@
 #>
 param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'), [switch]$FreshCache)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'install-go-mode.ps1')
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 
@@ -65,6 +66,16 @@ function Initialize-LaunchPlugin {
     [IO.File]::WriteAllText("$temp/plugin/TraceForge/settings.json", ($data | ConvertTo-Json -Depth 15 -Compress))
 }
 
+# 每種設定均使用已安裝的指定版本，無需下載。
+function Copy-BenchmarkGoMode([string]$Group) {
+    $source = Join-Path $env:LOCALAPPDATA 'TraceForge/packages/go-mode-1.6.0'
+    Assert-GoModeFiles $source
+    $dest = [IO.Directory]::CreateDirectory("$temp/$Group/TraceForge/packages/go-mode-1.6.0").FullName
+    foreach ($name in 'go-mode.el','go-mode-autoloads.el','go-mode-pkg.el','go-mode.elc') {
+        Copy-Item -LiteralPath "$source/$name" -Destination $dest
+    }
+}
+
 # 只在獨立副本附加探針，不更動真實的啟動器及個人設定。
 function Initialize-LaunchBenchmark {
     foreach ($dir in @('project', 'scripts', 'lisp', 'default/TraceForge', 'custom/TraceForge')) {
@@ -74,6 +85,7 @@ function Initialize-LaunchBenchmark {
     [IO.File]::WriteAllText("$temp/custom/TraceForge/settings.json", (New-LaunchPreferences))
     Initialize-LaunchPlugin
     foreach ($group in 'default','custom','plugin') {
+        Copy-BenchmarkGoMode $group
         $previewRoot = [IO.Path]::GetFullPath("$temp/project").Replace('\','/').TrimEnd('/') + '/'
         $record = @(1, @(,@($previewRoot, 'preview')))
         [IO.File]::WriteAllText("$temp/$group/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
@@ -103,7 +115,8 @@ function New-LaunchProcessInfo([string]$Group, [string]$Report) {
 
 # 初始檔案、介面、快捷鍵或設定不符時整輪失敗。
 function Assert-LaunchView($View, [string]$Group) {
-    if (!$View.preview -or $View.core.Count -ne 16) { throw "未載入全部核心或安全預覽 $Group" }
+    if (!$View.preview -or $View.core.Count -ne 17) { throw "未載入全部核心或安全預覽 $Group" }
+    if (!$View.go) { throw "Go 模式登記狀態不符 $Group" }
     if ($View.problems -or [bool]$View.plugin -ne ($Group -eq 'plugin')) {
         throw "外掛狀態不符 $Group $View"
     }

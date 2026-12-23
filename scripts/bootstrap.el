@@ -47,7 +47,7 @@
 (defconst traceforge-launch--modules
   '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
     "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-popup.el"
-    "traceforge-trust.el" "traceforge-settings.el"
+    "traceforge-trust.el" "traceforge-go.el" "traceforge-settings.el"
     "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
     "traceforge-search.el" "traceforge-text-preview.el"
     "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el")
@@ -152,6 +152,7 @@
          (traceforge-appearance-apply (traceforge-appearance-defaults))
          (traceforge-actions-mode 1)
          (traceforge-editing-mode 1)
+         (traceforge-go-register)
          (traceforge-open-workspace))
         ("traceforge-find.el" (traceforge-find-mode 1))
         ("traceforge-search.el" (traceforge-search-mode 1))

@@ -4,6 +4,7 @@ param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1')
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/read-launch-report.ps1')
+. (Join-Path $PSScriptRoot '../scripts/install-go-mode.ps1')
 $engine = Join-Path $PSHOME 'pwsh.exe'
 $bin = Join-Path $EmacsHome 'bin'
 $exe = Join-Path $bin 'emacs.exe'
@@ -43,6 +44,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-in-path.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
@@ -858,7 +860,7 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 }
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
-$coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','settings','find','symbols',
+$coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
                'text-search','search','text-preview','find-window','trust-ui','find-in-path')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
@@ -900,6 +902,84 @@ function Assert-CacheCount([int]$Expected) {
     $items = @(Get-ChildItem -LiteralPath $cache -Force)
     if ($items.Count -ne $Expected -or ($items | Where-Object Name -CNotMatch '^[a-f0-9]{64}$')) {
         throw "快取項目錯誤 $($items.Name)"
+    }
+}
+
+# 把固定版本的真套件複製到單一案例的隔離目錄。
+function Copy-LaunchGoMode {
+    $source = Join-Path $env:LOCALAPPDATA 'TraceForge/packages/go-mode-1.6.0'
+    Assert-GoModeFiles $source
+    $destination = Join-Path $local 'TraceForge/packages/go-mode-1.6.0'
+    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($name in 'go-mode.el','go-mode-autoloads.el','go-mode-pkg.el','go-mode.elc') {
+        Copy-Item -LiteralPath "$source/$name" -Destination $destination
+    }
+    return $destination
+}
+
+# 使用測試專用檔名，探針會在同一工作階段再開第二份 Go 程式。
+$goFile = Join-Path $workspace 'tf-first.go'
+$goText = "package main`nfunc main() {}`n"
+[IO.File]::WriteAllText($goFile, $goText)
+[IO.File]::WriteAllText("$workspace/tf-second.go", $goText)
+
+Test-LaunchCache 'Go 未安裝時開啟文字檔不提示' {
+    $view = Read-LaunchWindow $fromFile
+    Assert-TrustReady $view 'preview'
+    if ($view.core.log -match 'install-go-mode\.ps1') { throw '非 Go 檔出現安裝提示' }
+}
+
+Test-LaunchCache 'Go 已安裝時開啟文字檔只啟用指定套件的自動載入' {
+    $null = Copy-LaunchGoMode
+    $other = [IO.Directory]::CreateDirectory("$local/TraceForge/packages/other-1.0").FullName
+    [IO.File]::WriteAllText("$other/other-pkg.el", '(define-package "other" "1.0" "test")')
+    [IO.File]::WriteAllText("$other/other-autoloads.el", '(setq tf-other-loaded t)')
+    $view = Read-LaunchWindow $fromFile
+    Assert-TrustReady $view 'preview'
+    if (!$view.go.autoload -or $view.go.loaded -or $view.go.other) { throw "套件載入狀態錯誤 $($view.go)" }
+}
+
+Test-LaunchCache '安全預覽與 NoPlugins 保留 Go 初始檔模式及工作台鍵位' {
+    $null = Copy-LaunchGoMode
+    $view = Read-LaunchWindow @('-File', $goFile, '-NoPlugins')
+    Assert-TrustReady $view 'preview'
+    Assert-SamePath $view.file $goFile
+    if (!$view.skip -or !$view.go.loaded -or !$view.go.keyword -or $view.mode -ne 'go-mode' -or
+        !$view.duplicate -or !$view.save -or !$view.find -or $view.text -cne $goText) {
+        throw "Go 初始檔狀態錯誤 $($view.mode) $($view.go) $($view.text)"
+    }
+}
+
+foreach ($problem in '未安裝','描述檔損壞','缺少自動載入檔') {
+    Test-LaunchCache "Go $problem 時連開兩份檔案只提示一次" {
+        if ($problem -eq '描述檔損壞') {
+            $dir = Copy-LaunchGoMode
+            [IO.File]::WriteAllText("$dir/go-mode-pkg.el", '(')
+        } elseif ($problem -eq '缺少自動載入檔') {
+            $dir = Copy-LaunchGoMode
+            Remove-Item -LiteralPath "$dir/go-mode-autoloads.el"
+        }
+        $view = Read-LaunchWindow @('-File', $goFile)
+        Assert-TrustReady $view 'preview'
+        Assert-SamePath $view.file $goFile
+        if ($view.mode -ne 'fundamental-mode' -or $view.go.second -ne 'fundamental-mode' -or
+            $view.text -cne $goText -or
+            [regex]::Matches($view.core.log, 'install-go-mode\.ps1').Count -ne 1 -or
+            $view.core.log -match 'install-go-mode\.ps1.*\[[2-9][0-9]* times\]') {
+            throw "Go 備援錯誤 $($view.mode) $($view.core.log)"
+        }
+    }
+}
+
+Test-LaunchCache 'Go 位元組碼損壞時保留原文與錯誤原因' {
+    $dir = Copy-LaunchGoMode
+    [IO.File]::WriteAllText("$dir/go-mode.elc", '(error "Go bytecode error")')
+    $view = Read-LaunchWindow @('-File', $goFile)
+    Assert-TrustReady $view 'preview'
+    Assert-SamePath $view.file $goFile
+    if ($view.text -cne $goText -or $view.mode -eq 'go-mode' -or
+        $view.core.log -notmatch 'Go bytecode error|go-mode\.elc') {
+        throw "Go 損壞時未保留文字或診斷 $($view.core.log)"
     }
 }
 

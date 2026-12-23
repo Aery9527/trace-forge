@@ -72,7 +72,7 @@
 
 (defconst traceforge-test-core-functions
   '(traceforge-appearance-options traceforge-actions--name traceforge-editing--select
-    traceforge-plugins--name traceforge-workbench--px traceforge-settings-enable
+    traceforge-plugins--name traceforge-workbench--px traceforge-go-register traceforge-settings-enable
     traceforge-find--document traceforge-symbols--version traceforge-text-search--target
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
@@ -264,6 +264,20 @@
           :custom (and active (traceforge-test-action-key traceforge-test-trust-id "C-k C-t"))
           :choice (and active (car (traceforge-trust-choice traceforge-project-root))))))
 
+(defun traceforge-test-go ()
+  "驗證初始檔案的模式、語法標色與自動載入狀態。"
+  (let ((second (and buffer-file-name
+                     (equal (file-name-nondirectory buffer-file-name) "tf-first.go")
+                     (expand-file-name "tf-second.go" default-directory))))
+    (list :second (and second (file-regular-p second)
+                       (with-current-buffer (find-file-noselect second) major-mode))
+          :autoload (autoloadp (symbol-function 'go-mode))
+          :loaded (featurep 'go-mode)
+          :other (bound-and-true-p tf-other-loaded)
+          :keyword (and (eq major-mode 'go-mode)
+                        (progn (font-lock-ensure)
+                               (eq (get-text-property (point-min) 'face) 'font-lock-keyword-face))))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (setq traceforge-test-trust (traceforge-test-trust-state))
@@ -280,7 +294,7 @@
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
                        :trust traceforge-test-trust
-                       :core (traceforge-test-core) :tools (traceforge-test-tool-state)
+                       :go (traceforge-test-go) :core (traceforge-test-core) :tools (traceforge-test-tool-state)
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
                        :path (traceforge-test-find-in-path)

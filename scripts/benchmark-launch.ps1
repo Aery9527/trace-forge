@@ -1,0 +1,153 @@
+﻿#requires -Version 7.6
+# code-mereology-leaf: scripts/sd-leaf-launch.md
+<#
+.SYNOPSIS
+量測兩種設定各 20 次 Windows GUI 暖啟動，逐次檢查工作台並輸出統計。
+.PARAMETER EmacsHome
+含 bin/emacs.exe 的安裝目錄。
+#>
+param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+$ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+$EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
+
+# 拒絕用與受測版本不符的原始碼量測。
+function Get-LaunchRevision {
+    $rev = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE) { throw '無法取得受測版本' }
+    $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el 'lisp/*.el'
+    if ($LASTEXITCODE -or $changes) { throw "受測版本不明或程式已修改 $changes" }
+    return $rev
+}
+
+# 以十組個人鍵位與另一套配色驗證設定載入成本。
+function New-LaunchPreferences {
+    $edits = @(
+        @('EditorDuplicate', 'C-k C-d'),
+        @('EditorDeleteLine', 'C-k C-y'),
+        @('EditorJoinLines', 'C-k C-j'),
+        @('EditorStartNewLine', 'C-k C-n'),
+        @('EditorStartNewLineBefore', 'C-k C-p')
+    )
+    $copies = foreach ($index in 1..10) { ,@("Profile $index", @(), $edits) }
+    return @{
+        version=1
+        appearance=@{theme='Islands Light'; scheme='Light'; font='Consolas'; size=10}
+        keymap=@('Profile 10', $copies)
+    } | ConvertTo-Json -Compress -Depth 15
+}
+
+# 只在獨立副本附加探針，不更動真實的啟動器及個人設定。
+function Initialize-LaunchBenchmark {
+    foreach ($dir in @('project', 'scripts', 'lisp', 'default/TraceForge', 'custom/TraceForge')) {
+        [void][IO.Directory]::CreateDirectory("$temp/$dir")
+    }
+    [IO.File]::WriteAllText($sample, "TraceForge`n")
+    [IO.File]::WriteAllText("$temp/custom/TraceForge/settings.json", (New-LaunchPreferences))
+    Copy-Item -LiteralPath "$PSScriptRoot/start.ps1" -Destination "$temp/scripts"
+    Get-ChildItem -LiteralPath "$repo/lisp" -File -Filter '*.el' | Copy-Item -Destination "$temp/lisp"
+    $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/bootstrap.el")
+    $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-launch.el")
+    [IO.File]::WriteAllText("$temp/scripts/bootstrap.el", $bootstrap + "`n" + $probe)
+}
+
+# 每次使用新行程，兩組各有獨立的快取及使用者目錄。
+function New-LaunchProcessInfo([string]$Group, [string]$Report) {
+    $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME/pwsh.exe")
+    $info.WorkingDirectory = "$temp/project"
+    $info.CreateNoWindow = $true
+    $info.UseShellExecute = $false
+    $info.Environment['LOCALAPPDATA'] = Join-Path $temp $Group
+    $info.Environment['HOME'] = Join-Path $temp $Group
+    $info.Environment['TF_BENCH'] = $Report
+    foreach ($arg in @('-NoProfile', '-File', "$temp/scripts/start.ps1", '-Project', "$temp/project",
+                       '-File', 'sample.txt', '-EmacsHome', $EmacsHome)) {
+        $info.ArgumentList.Add($arg)
+    }
+    return $info
+}
+
+# 初始檔案、介面、快捷鍵或設定不符時整輪失敗。
+function Assert-LaunchView($View, [string]$Group) {
+    if ($View.gui -ne 'w32' -or $View.windows -ne 4 -or !$View.settings -or $View.issue -or
+        !$View.file -or [IO.Path]::GetFullPath($View.file) -ne $sample) {
+        throw "工作區初始化錯誤 $View"
+    }
+    if ($Group -eq 'default') {
+        if ($View.profile -cne 'IDEA · Windows copy' -or $View.copies -ne 0 -or
+            $View.style.theme -cne 'Islands Dark' -or $View.style.scheme -cne 'Darcula-Aery') {
+            throw "預設值不符 $View"
+        }
+    } elseif ($View.profile -cne 'Profile 10' -or $View.copies -ne 10 -or !$View.chord -or
+              $View.style.theme -cne 'Islands Light' -or $View.style.scheme -cne 'Light' -or
+              $View.style.font -cne 'Consolas' -or $View.style.size -ne 10) {
+        throw "個人設定不符 $View"
+    }
+}
+
+# 以報告原子改名為就緒訊號，取樣記憶體後才讓 Emacs 自行離開。
+function Measure-LaunchSample([string]$Group) {
+    $report = Join-Path $temp ([guid]::NewGuid().ToString() + '.json')
+    $info = New-LaunchProcessInfo $Group $report
+    $session = $null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $launcher = [Diagnostics.Process]::Start($info)
+    try {
+        while (![IO.File]::Exists($report)) {
+            if ($timer.Elapsed.TotalSeconds -gt 25) { throw "等待 GUI 逾時 $report" }
+            if ($launcher.HasExited -and $launcher.ExitCode) { throw "啟動器失敗 $($launcher.ExitCode)" }
+            [Threading.Thread]::Sleep(2)
+        }
+        $ready = $timer.Elapsed.TotalMilliseconds
+        $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+        $session = [Diagnostics.Process]::GetProcessById($view.pid)
+        $peak = $session.PeakWorkingSet64
+        [IO.File]::WriteAllText("$report.ack", '')
+        if (!$launcher.WaitForExit(5000) -or $launcher.ExitCode) { throw '啟動器未正常退出' }
+        if (!$session.WaitForExit(5000) -or $session.ExitCode) { throw 'Emacs 未正常退出' }
+        $timer.Stop()
+        Assert-LaunchView $view $Group
+        return [pscustomobject]@{Group=$Group; ReadyMs=$ready; CycleMs=$timer.Elapsed.TotalMilliseconds; PeakBytes=$peak}
+    } finally {
+        $launcher.Dispose()
+        if ($session) { $session.Dispose() }
+    }
+}
+
+# 每組固定二十筆，P95 依最接近的上界順位取第十九筆。
+function Get-LaunchSummary($Samples) {
+    $times = $Samples.ReadyMs | Sort-Object
+    $peak = ($Samples.PeakBytes | Measure-Object -Maximum).Maximum
+    $cycle = ($Samples.CycleMs | Measure-Object -Sum).Sum
+    if ($times.Count -ne 20 -or !$peak -or !$cycle) { throw '量測資料不完整' }
+    $rate = 60000 * $times.Count / $cycle
+    return [ordered]@{
+        MedianMs=($times[9] + $times[10])/2
+        P95Ms=$times[18]
+        MaxMs=$times[-1]
+        PerMinute=$rate
+        PeakMiB=$peak / 1MB
+        Passed=($times[18] -le 3000 -and $rate -ge 20 -and $peak -le 400MB)
+    }
+}
+
+$commit = Get-LaunchRevision
+$temp = [IO.Directory]::CreateTempSubdirectory('TraceForge-benchmark-').FullName
+$sample = Join-Path $temp 'project/sample.txt'
+Initialize-LaunchBenchmark
+$groups = @('default', 'custom')
+foreach ($group in $groups) { $null = Measure-LaunchSample $group }
+$all = foreach ($index in 1..20) {
+    foreach ($group in $groups) { Measure-LaunchSample $group }
+}
+if ($commit -ne (Get-LaunchRevision)) { throw '受測版本有變動' }
+$summary = [ordered]@{Commit=$commit; Samples=$all}
+foreach ($group in $groups) {
+    $summary[$group] = Get-LaunchSummary ($all | Where-Object Group -EQ $group)
+}
+$summary | ConvertTo-Json -Depth 6
+
+if ([IO.Path]::GetDirectoryName($temp) -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())) {
+    throw "暫存目錄不符 $temp"
+}
+Remove-Item -LiteralPath $temp -Recurse -Force

@@ -1,0 +1,30 @@
+;;; benchmark-launch.el --- 工作區啟動量測探針 -*- lexical-binding: t; -*-
+;;; code-mereology-leaf: scripts/sd-leaf-launch.md
+
+(require 'json)
+(run-at-time 30 nil #'kill-emacs)
+
+(defun traceforge-benchmark-observe ()
+  "回報選取視窗的工作區狀態，等外部量測取得行程資料後自行離開。"
+  (sit-for 0)
+  (redisplay t)
+  (with-current-buffer (window-buffer (selected-window))
+    (let* ((coding-system-for-write 'utf-8-unix)
+           (report (getenv "TF_BENCH"))
+           (part (concat report ".part"))
+           (end (concat report ".ack"))
+           (summary (list :pid (emacs-pid) :gui window-system
+                          :windows (length (window-list nil 'no-minibuffer))
+                          :file buffer-file-name
+                          :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)
+                          :issue (bound-and-true-p traceforge-settings--problem)
+                          :profile (traceforge-actions-current)
+                          :copies (length (aref (traceforge-actions-snapshot) 1))
+                          :style (traceforge-appearance-current)
+                          :chord (eq (key-binding (kbd "C-k C-d")) 'traceforge-editing-duplicate))))
+      (write-region (json-encode summary) nil part nil 'silent)
+      (rename-file part report)
+      (while (not (file-exists-p end)) (sit-for 0.01))))
+  (kill-emacs))
+
+(add-hook 'window-setup-hook #'traceforge-benchmark-observe 95)

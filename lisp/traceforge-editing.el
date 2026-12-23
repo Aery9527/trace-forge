@@ -6,6 +6,10 @@
   (goto-char start)
   (push-mark (point) t t)
   (goto-char end)
+  ;; 比照滑鼠反白，讓一般移動解除選取，Shift 移動則保留原起點。
+  (unless (eq (car-safe transient-mark-mode) 'only)
+    (setq-local transient-mark-mode
+                (cons 'only (unless (eq transient-mark-mode 'lambda) transient-mark-mode))))
   (setq deactivate-mark nil))
 
 (defun traceforge-editing-copy ()
@@ -236,9 +240,16 @@
             (setq complete t))
         (unless complete (traceforge-editing--disable))))))
 
+(defun traceforge-editing--switch-frame (event)
+  "依 EVENT 切換視窗，保留原有反白。"
+  ;; 原命令的互動宣告 ^ 會將切換視窗視為游標移動。
+  (interactive "e")
+  (handle-switch-frame event))
+
 (define-minor-mode traceforge-editing-mode
   "開關這個工作階段的文字編輯動作。"
   :global t :group 'editing
+  :keymap (define-keymap "<remap> <handle-switch-frame>" #'traceforge-editing--switch-frame)
   (if traceforge-editing-mode
       (condition-case failure
           (traceforge-editing--enable)

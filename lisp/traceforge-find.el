@@ -403,10 +403,7 @@
 (defun traceforge-find--focus (buffer)
   "將焦點切到 BUFFER 並選取原有文字。"
   (select-window (get-buffer-window buffer))
-  (goto-char (point-max))
-  (unless (bobp)
-    (push-mark (point-min) t t)
-    (setq deactivate-mark nil)))
+  (unless (zerop (buffer-size)) (traceforge-editing-select-all)))
 
 (defun traceforge-find--tab ()
   "切換查詢與取代欄。"

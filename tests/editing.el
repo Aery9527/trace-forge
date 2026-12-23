@@ -321,6 +321,141 @@
     (should (use-region-p))
     (should (equal (buffer-string) tf-edit-field-text))))
 
+(defconst tf-edit-word "abcde" "操作選取與移動的測試文字。")
+
+(defmacro tf-edit-visible (&rest body)
+  "將編輯區顯示在目前視窗，以便用鍵盤巨集執行 BODY。"
+  (declare (indent 0))
+  `(tf-edit tf-edit-word
+     (save-window-excursion
+       (switch-to-buffer (current-buffer))
+       (goto-char (point-max))
+       ,@body)))
+
+(defun tf-edit-follow (keys)
+  "執行 KEYS，確認解除反白後鍵入 x 只插入一字。"
+  (let ((before (buffer-string)) (mode transient-mark-mode))
+    (execute-kbd-macro (kbd keys))
+    (should-not (region-active-p))
+    (should (eq mode transient-mark-mode))
+    (execute-kbd-macro "x")
+    (should (= (buffer-size) (1+ (length before))))
+    (should (equal before (string-replace "x" "" (buffer-string))))))
+
+(ert-deftest tf-edit-select-end ()
+  "全選後按 End 再輸入，保留原文。"
+  (tf-edit-visible (tf-edit-follow "C-a <end>")))
+
+(ert-deftest tf-edit-select-left ()
+  "全選後按左鍵再輸入，保留原文。"
+  (tf-edit-visible (tf-edit-follow "C-a <left>")))
+
+(ert-deftest tf-edit-select-repeat ()
+  "連續全選後移動能解除反白並還原選取模式。"
+  (tf-edit-visible (tf-edit-follow "C-a C-a <end>")))
+
+(ert-deftest tf-edit-select-copy ()
+  "複製目前行，移動後再輸入不取代原行。"
+  (tf-edit-visible (tf-edit-follow "C-c <left>")))
+
+(ert-deftest tf-edit-select-duplicate ()
+  "複製選取內容，在副本中移動後輸入不取代副本。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a C-d"))
+    (should (use-region-p))
+    (should (equal (buffer-string) (concat tf-edit-word tf-edit-word)))
+    (execute-kbd-macro [left])
+    (should-not (region-active-p))
+    (execute-kbd-macro "x")
+    (should (equal (string-replace "x" "" (buffer-string)) (concat tf-edit-word tf-edit-word)))))
+
+(ert-deftest tf-edit-select-shrink ()
+  "從末端全選，再用 Shift 加向左鍵將反白縮短一字。此例不涵蓋 IDEA 從行中全選的行為。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a S-<left>"))
+    (should (use-region-p))
+    (should (equal "abcd" (buffer-substring (region-beginning) (region-end))))
+    (execute-kbd-macro "x")
+    (should (equal "xe" (buffer-string)))))
+
+(ert-deftest tf-edit-select-after-shift ()
+  "從 Shift 反白再全選，移動後仍能解除。"
+  (tf-edit-visible (tf-edit-follow "S-<left> C-a <end>")))
+
+(ert-deftest tf-edit-select-replace ()
+  "全選後直接輸入會取代整段。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a x"))
+    (should (equal "x" (buffer-string)))))
+
+(ert-deftest tf-edit-select-paste-undo ()
+  "貼上取代全部後按一次復原可取回原文。"
+  (tf-edit-visible
+    (kill-new "x")
+    (execute-kbd-macro (kbd "C-a C-v"))
+    (should (equal "x" (buffer-string)))
+    (undo-boundary)
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-select-clipboard ()
+  "全選後複製、剪下再貼上能取回原文。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a C-c"))
+    (should (equal tf-edit-word (current-kill 0)))
+    (execute-kbd-macro (kbd "C-x"))
+    (should (zerop (buffer-size)))
+    (execute-kbd-macro (kbd "C-v"))
+    (should (equal tf-edit-word (buffer-string)))))
+
+(defun tf-edit-switch ()
+  "以切換事件回到目前視窗，再輸入一字。"
+  (should (use-region-p))
+  (execute-kbd-macro (vector (list 'switch-frame (selected-frame))))
+  (should (use-region-p))
+  (execute-kbd-macro "x"))
+
+(ert-deftest tf-edit-switch-all ()
+  "全選後切換視窗仍可取代反白。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-a"))
+    (tf-edit-switch)
+    (should (equal "x" (buffer-string)))))
+
+(ert-deftest tf-edit-switch-copy ()
+  "整行複製後切換視窗仍可取代反白。"
+  (tf-edit-visible
+    (execute-kbd-macro (kbd "C-c"))
+    (tf-edit-switch)
+    (should (equal "x" (buffer-string)))))
+
+(ert-deftest tf-edit-switch-mouse ()
+  "滑鼠選取後切換視窗仍可取代原選取。"
+  (tf-edit-visible
+    (mouse-set-region (list 'drag-mouse-1
+                            (list (selected-window) 2 '(10 . 0) 0)
+                            (list (selected-window) 4 '(30 . 0) 0)))
+    (tf-edit-switch)
+    (should (equal "axde" (buffer-string)))))
+
+(ert-deftest tf-edit-switch-lifecycle ()
+  "切窗命令只在編輯模式成功啟用後變更。"
+  (let ((original (key-binding [switch-frame])))
+    (unwind-protect
+        (progn
+          (traceforge-actions-mode 1)
+          (traceforge-editing-mode 1)
+          (let ((active (key-binding [switch-frame])))
+            (traceforge-editing-mode -1)
+            (should (eq original (key-binding [switch-frame])))
+            (traceforge-actions-register "Other" #'ignore '(:context editor :keys ("C-y")))
+            (should-error (traceforge-editing-mode 1) :type 'user-error)
+            (should (eq original (key-binding [switch-frame])))
+            (should-not (eq original active))))
+      (traceforge-editing-mode -1)
+      (traceforge-actions-unregister "Other")
+      (traceforge-actions-mode -1))))
+
 (ert-deftest tf-edit-lifecycle ()
   "啟停須還原原生選取模式，衝突時不可殘留先前註冊的動作。"
   (tf-edit ""

@@ -3,7 +3,7 @@
 - `parts`:
 - `depends`:
     - [共用彈窗](sd-leaf-popup.md): 以保留編輯模式顯示新增位置的子視窗。
-    - [文字編輯](sd-leaf-editing.md): 提供單行輸入的按鍵限制。
+    - [文字編輯](sd-leaf-editing.md): 提供路徑欄的全選動作和單行輸入的按鍵限制。
     - [工作台](sd-leaf-workbench.md): 提供目錄選擇器的預設專案位置。
     - [專案信任選擇](sd-leaf-trust.md): 提供本機信任記錄、草稿查詢與保存時的衝突檢查。
     - [擴充套件](sd-leaf-plugins.md): 提供已安裝套件、偏好快照、欄位與診斷。

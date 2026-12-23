@@ -1730,6 +1730,22 @@
         (condition-case nil (button-activate (button-at (point))) (quit nil)))
       (should asked))))
 
+(ert-deftest tf-settings-select-end ()
+  "路徑欄 Ctrl+A 後可用 End 追加文字。"
+  (tf-settings
+    (traceforge-actions-unregister tf-settings-action)
+    (unwind-protect
+        (progn
+          (traceforge-editing-mode 1)
+          (tf-settings-loc-open)
+          (tf-settings-loc-new)
+          (tf-settings-loc-input tf-settings-loc-example)
+          (execute-kbd-macro (kbd "C-a <end> x"))
+          (should (equal (concat tf-settings-loc-example "x") (buffer-string))))
+      (traceforge-settings-cancel)
+      (traceforge-editing-mode -1)
+      (traceforge-actions-register tf-settings-action #'ignore '(:context editor :keys ("C-d"))))))
+
 (defun tf-settings-run ()
   "在原生 GUI 執行設定測試。"
   (let ((stats (ert-run-tests-batch "^tf-settings-"))

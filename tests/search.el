@@ -1863,6 +1863,44 @@
             (should (equal style (get-text-property 0 'face (caar entries)))))
         (traceforge-actions-unregister tf-search-plugin)))))
 
+(ert-deftest tf-search-select-auto ()
+  "自動全選後按 End，再輸入會追加文字。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-files)
+    (should (equal tf-search-query (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-search-query "x") (buffer-string)))))
+
+(ert-deftest tf-search-select-manual ()
+  "查詢欄 Ctrl+A 後可按 End 追加文字。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-files)
+    (should (equal tf-search-query (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (kbd "<end> C-a <end> x"))
+    (should (equal (concat tf-search-query "x") (buffer-string)))))
+
+(ert-deftest tf-search-select-switch ()
+  "自動全選後切回工作台，接著輸入可直接取代查詢。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-files)
+    (should (equal tf-search-query (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (vector (list 'switch-frame home)))
+    (should (use-region-p))
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))))
+
 (defun tf-search-run ()
   "在原生視窗執行全域導覽測試。"
   (prefer-coding-system 'utf-8)

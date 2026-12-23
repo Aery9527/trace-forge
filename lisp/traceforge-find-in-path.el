@@ -78,9 +78,7 @@
   (select-window (traceforge-find-in-path--window role))
   (traceforge-find-in-path--focus-style)
   (when (and all (> (buffer-size) 0))
-    (goto-char (point-max))
-    (push-mark (point-min) t t)
-    (setq deactivate-mark nil)))
+    (traceforge-editing-select-all)))
 
 (defun traceforge-find-in-path--cycle (back)
   "輪流切換啟用中的欄位，BACK 指定反向。"

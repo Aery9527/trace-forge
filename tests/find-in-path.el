@@ -1857,6 +1857,41 @@
       (should (equal (tf-path-text 'query) tf-path-word)))
     (should-not calls)))
 
+(ert-deftest tf-find-in-path-select-auto ()
+  "自動全選後按 End，再輸入會追加文字。"
+  (tf-path
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (tf-path-key tf-path-key)
+    (should (equal tf-path-welcome (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-path-welcome "x") (buffer-string)))))
+
+(ert-deftest tf-find-in-path-select-manual ()
+  "查詢欄 Ctrl+A 後可按 End 追加文字。"
+  (tf-path
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (tf-path-key tf-path-key)
+    (should (equal tf-path-welcome (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (kbd "<end> C-a <end> x"))
+    (should (equal (concat tf-path-welcome "x") (buffer-string)))))
+
+(ert-deftest tf-find-in-path-select-switch ()
+  "自動全選後切回工作台，接著輸入可直接取代查詢。"
+  (tf-path
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (tf-path-key tf-path-key)
+    (should (equal tf-path-welcome (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (vector (list 'switch-frame home)))
+    (should (use-region-p))
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))))
+
 (defun tf-find-in-path-run ()
   "在原生 Windows 視窗執行跨檔搜尋測試。"
   (prefer-coding-system 'utf-8)

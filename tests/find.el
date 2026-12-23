@@ -943,6 +943,73 @@
             (tf-find-unmanaged-clean other))
         (kill-buffer other)))))
 
+(ert-deftest tf-find-select-auto ()
+  "自動全選後按 End，再輸入會追加文字。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 (1+ (length tf-find-hello)))
+    (tf-find-key tf-find-open)
+    (should (equal tf-find-hello (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro [end ?x])
+    (should (equal (concat tf-find-hello "x") (buffer-string)))))
+
+(ert-deftest tf-find-select-manual ()
+  "查詢欄 Ctrl+A 後可按 End 追加文字。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 (1+ (length tf-find-hello)))
+    (tf-find-key tf-find-open)
+    (should (equal tf-find-hello (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (kbd "<end> C-a <end> x"))
+    (should (equal (concat tf-find-hello "x") (buffer-string)))))
+
+(ert-deftest tf-find-select-switch ()
+  "自動全選後切回工作台，接著輸入可直接取代查詢。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 (1+ (length tf-find-hello)))
+    (tf-find-key tf-find-open)
+    (should (equal tf-find-hello (buffer-string)))
+    (should (use-region-p))
+    (execute-kbd-macro (vector (list 'switch-frame (selected-frame))))
+    (should (use-region-p))
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))))
+
+(ert-deftest tf-find-select-other ()
+  "切換到另一個頂層視窗不搶回焦點，返回後直接取代原查詢。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 (1+ (length tf-find-hello)))
+    (tf-find-key tf-find-open)
+    (let* ((home (selected-frame)) (query (current-buffer)) (other (make-frame)))
+      (unwind-protect
+          (progn
+            (select-frame home)
+            (should (use-region-p))
+            (execute-kbd-macro (vector (list 'switch-frame other)))
+            (should (eq other (selected-frame)))
+            (should (with-current-buffer query (use-region-p)))
+            (execute-kbd-macro (vector (list 'switch-frame home)))
+            (should (eq home (selected-frame)))
+            (should (eq query (current-buffer)))
+            (execute-kbd-macro "x")
+            (should (equal "x" (buffer-string))))
+        (delete-frame other t)))))
+
+(ert-deftest tf-find-select-empty ()
+  "沒有反白時仍能切換視窗。"
+  (tf-find tf-find-sample
+    (tf-find-key tf-find-open)
+    (let ((home (selected-frame)) (other (make-frame)))
+      (unwind-protect
+          (progn
+            (select-frame home)
+            (should-not (use-region-p))
+            (execute-kbd-macro (vector (list 'switch-frame other)))
+            (should (eq other (selected-frame)))
+            (execute-kbd-macro (vector (list 'switch-frame home)))
+            (should (eq home (selected-frame))))
+        (delete-frame other t)))))
+
 (defun tf-find-run ()
   "在原生 GUI 執行檔內尋找與取代測試。"
   (prefer-coding-system 'utf-8)

@@ -880,7 +880,7 @@
   (when-let* ((query (alist-get traceforge-search--tab traceforge-search--history)))
     (insert query)
     (setq buffer-undo-list nil)
-    (unless (bobp) (push-mark (point-min) t t))))
+    (unless (bobp) (traceforge-editing-select-all))))
 
 (defun traceforge-search--display (tab)
   "建立 TAB 所需的輸入欄、清單與標頭。"

@@ -8,7 +8,7 @@
     - [共用彈窗](sd-leaf-popup.md): 管理子視窗、焦點、位置及背景動作攔截。
     - [工作台](sd-leaf-workbench.md): 提供專案根、選取目錄、分頁與編輯窗格。
     - [動作與快捷鍵](sd-leaf-actions.md): 註冊及移除搜尋入口，沿用目前鍵位。
-    - [文字編輯](sd-leaf-editing.md): 沿用單行輸入的貼上與編輯限制。
+    - [文字編輯](sd-leaf-editing.md): 沿用單行輸入的全選、貼上與編輯限制。聚焦時自動全選的文字也可按 End 解除反白。
     - [外觀](sd-leaf-appearance.md): 提供介面與編輯器配色。
 - `tags`:
 

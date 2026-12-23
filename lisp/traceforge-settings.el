@@ -656,12 +656,7 @@
         (atomic-change-group
           (erase-buffer)
           (insert (traceforge-settings--location-name (file-name-as-directory dir))))
-        (push-mark (point-min) t t)
-        ;; 和滑鼠選取一致，未按 Shift 的移動鍵會取消反白。
-        (unless (eq (car-safe transient-mark-mode) 'only)
-          (setq-local transient-mark-mode
-                      (cons 'only (unless (eq transient-mark-mode 'lambda) transient-mark-mode))))
-        (setq deactivate-mark nil)))))
+        (traceforge-editing-select-all)))))
 
 (defun traceforge-settings--promote (dir)
   "在覆寫 DIR 的明確預覽選擇前，先確認完整目錄。"

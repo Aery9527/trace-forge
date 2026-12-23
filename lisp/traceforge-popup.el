@@ -136,10 +136,10 @@
   "依顯示模式保留欄位輸入或關閉彈窗。"
   (let ((event last-input-event))
     (cond
-     ((not traceforge-popup--keep) (traceforge-popup--dismiss))
      ((and (eq this-command #'handle-switch-frame) (eq (car-safe event) 'switch-frame)
            (eq (selected-frame) traceforge-popup--frame) (region-active-p))
       (setq this-command #'traceforge-popup--switch))
+     ((not traceforge-popup--keep) (traceforge-popup--dismiss))
      ((traceforge-popup--parent-event-p event) (setq this-command #'ignore)))))
 
 (defun traceforge-popup--refocus ()

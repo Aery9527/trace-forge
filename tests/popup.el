@@ -909,11 +909,40 @@
         (delete-frame other t)))))
 
 (ert-deftest tf-popup-keep-switch-scope ()
-  "一般模式沿用原本的切換命令。"
+  "一般模式沒有選取時沿用原本的切換命令。"
   (tf-popup
     (tf-popup-ready)
-    (tf-popup-selection
-      (should (eq #'handle-switch-frame (tf-popup-pre (list 'switch-frame home) #'handle-switch-frame))))))
+    (deactivate-mark)
+    (should (eq #'handle-switch-frame (tf-popup-pre (list 'switch-frame home) #'handle-switch-frame)))))
+
+(ert-deftest tf-popup-selection-parent ()
+  "一般彈窗切回主視窗且未點擊時，下一鍵仍可取代反白。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)))
+      (tf-popup-selection
+        (tf-popup-switch-command home)
+        (should (eq frame (selected-frame)))
+        (should (zerop cleared))
+        (execute-kbd-macro "x")
+        (should (equal "axde" (buffer-string)))))))
+
+(ert-deftest tf-popup-selection-other ()
+  "一般彈窗切到其他頂層視窗再回來，保留原選取且不搶焦點。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)) (other (make-frame)))
+      (unwind-protect
+          (progn
+            (select-frame frame)
+            (tf-popup-selection
+              (tf-popup-switch-command other)
+              (should (eq other (selected-frame)))
+              (should (with-current-buffer field (region-active-p)))
+              (tf-popup-switch-command home)
+              (should (eq frame (selected-frame)))
+              (should (zerop cleared))
+              (execute-kbd-macro "x")
+              (should (equal "axde" (buffer-string)))))
+        (delete-frame other t)))))
 
 (defconst tf-popup-menu-keys
   '([C-down-mouse-2] [C-down-mouse-3] [mode-line down-mouse-1] [mode-line down-mouse-3])

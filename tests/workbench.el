@@ -1139,6 +1139,433 @@
         (should-not traceforge-workbench--saved)
         (should-not (memq #'traceforge-workbench--edited after-change-functions))))))
 
+(defconst tf-wb-bottom-id "ActivateFindToolWindow" "測試下方工具的動作。")
+(defconst tf-wb-bottom-name "Find" "工具名稱。")
+(defconst tf-wb-bottom-icon "\ue721" "查詢圖示。")
+(defconst tf-wb-bottom-key "M-3" "測試工具的切換鍵。")
+(defconst tf-wb-bottom-height 0.35 "初始高度比例。")
+
+(defmacro tf-wb-bottom (&rest body)
+  "建立下方工具的提供者和兩個獨立的面板，執行 BODY。"
+  (declare (indent 0))
+  `(tf-wb-extension
+     (let ((main (generate-new-buffer " tf-main"))
+           (preview (generate-new-buffer " tf-preview"))
+           (rail traceforge-workbench--left)
+           (center (selected-window)))
+       (unwind-protect
+           (progn
+             (dolist (panel (list main preview))
+               (with-current-buffer panel
+                 (special-mode)
+                 (use-local-map (copy-keymap (current-local-map)))
+                 (local-set-key [escape] #'traceforge-workbench-focus)
+                 (setq-local tab-line-format (list tf-wb-bottom-name))))
+             (traceforge-actions-register
+              tf-wb-bottom-id (lambda () (interactive) (traceforge-workbench-toggle-bottom tf-wb-bottom-id main preview))
+              (list :keys (list tf-wb-bottom-key)))
+             ,@body)
+         (when (assoc tf-wb-bottom-id (traceforge-actions-catalog))
+           (traceforge-actions-unregister tf-wb-bottom-id))
+         (dolist (panel (list main preview))
+           (when (buffer-live-p panel) (kill-buffer panel)))))))
+
+(defun tf-wb-register-bottom ()
+  "提供下方測試工具的入口。"
+  (traceforge-workbench-register-bottom tf-wb-bottom-id tf-wb-bottom-name tf-wb-bottom-icon))
+
+(ert-deftest tf-workbench-bottom-registration ()
+  "入口依序登記且不重複，回傳的資料可獨立修改。"
+  (tf-wb-bottom
+    (let ((expected '(("Project" . "ActivateProjectToolWindow")
+                      ("Find" . "ActivateFindToolWindow")
+                      ("Inspect" . "Sample.Inspect") ("Output" . "Sample.Output"))))
+      (should-not (tf-wb-rail-command rail tf-wb-bottom-name))
+      (tf-wb-register-bottom)
+      (tf-wb-register-bottom)
+      (should (equal (traceforge-workbench-tools) expected))
+      (let ((tools (traceforge-workbench-tools)))
+        (aset (caadr tools) 0 ?!)
+        (aset (cdadr tools) 0 ?!)
+        (setcdr tools nil))
+      (should (equal (traceforge-workbench-tools) expected))
+      (should (tf-wb-rail-command rail tf-wb-bottom-name))
+      (dotimes (_ 2) (traceforge-workbench-unregister-bottom tf-wb-bottom-id))
+      (should-not (tf-wb-rail-command rail tf-wb-bottom-name))
+      (should (equal (traceforge-workbench-tools) (cons (car expected) (cddr expected)))))))
+
+(ert-deftest tf-workbench-bottom-invalid-entry ()
+  "未登記動作、編輯動作、空白名稱、多字圖示、內容衝突與停用均拒絕。"
+  (tf-wb-bottom
+    (should-error (traceforge-workbench-register-bottom "NotInstalled" "None" "x") :type 'user-error)
+    (unwind-protect
+        (progn
+          (traceforge-actions-register "OnlyEditor" #'ignore '(:context editor))
+          (should-error (traceforge-workbench-register-bottom "OnlyEditor" "Editor" "e") :type 'user-error))
+      (traceforge-actions-unregister "OnlyEditor"))
+    (dolist (pair '((" " "x") ("A" "") ("A" "xy") ("A" "\n") ("A\nB" "x") (nil "x")))
+      (should-error (traceforge-workbench-register-bottom tf-wb-bottom-id (car pair) (cadr pair)) :type 'user-error))
+    (tf-wb-register-bottom)
+    (should-error (traceforge-workbench-register-bottom tf-wb-bottom-id "Other" "x") :type 'user-error)
+    (should (tf-wb-rail-command rail tf-wb-bottom-name))
+    (traceforge-workbench-stop)
+    (should-error (tf-wb-register-bottom) :type 'user-error)
+    (should-not (traceforge-workbench-tools))
+    (traceforge-workbench-unregister-bottom tf-wb-bottom-id)))
+
+(defun tf-wb-bottom-face (rail)
+  "取得 RAIL 上測試入口的圖示樣式，並核對位置。"
+  (redisplay t)
+  (with-current-buffer (window-buffer rail)
+    (save-excursion
+      (goto-char (point-min))
+      (let* ((pos (1- (search-forward tf-wb-bottom-icon)))
+             (xy (posn-x-y (posn-at-point pos rail))))
+        (should (> (cdr xy) (* 0.7 (window-pixel-height rail))))
+        (get-text-property pos 'face)))))
+
+(ert-deftest tf-workbench-bottom-rail ()
+  "滑鼠可開啟和收合，聚焦、失焦及隱藏使用不同樣式。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (let ((hidden (tf-wb-bottom-face rail)))
+      (call-interactively (tf-wb-rail-command rail tf-wb-bottom-name))
+      (should (eq main (current-buffer)))
+      (let ((active (tf-wb-bottom-face rail)))
+        (tf-wb-key "<escape>")
+        (should (eq center (selected-window)))
+        (should (get-buffer-window main))
+        (let ((passive (tf-wb-bottom-face rail)))
+          (should (= 3 (length (delete-dups (list active passive hidden))))))
+        (call-interactively (tf-wb-rail-command rail tf-wb-bottom-name))
+        (should-not (get-buffer-window main))
+        (should (equal hidden (tf-wb-bottom-face rail)))))))
+
+(ert-deftest tf-workbench-bottom-layout ()
+  "下方工具橫跨整個主區，兩欄等寬，保留提供者的分頁列並隱藏底列。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (redisplay t)
+    (let* ((area (window-pixel-edges (window-main-window)))
+           (height (- (nth 3 area) (nth 1 area)))
+           (left (traceforge-workbench-show-bottom tf-wb-bottom-id main preview))
+           (right (get-buffer-window preview)))
+      (redisplay t)
+      (should (eq left (selected-window)))
+      (should (eq main (window-buffer left)))
+      (should (= (car area) (window-pixel-left left)))
+      (should (= (nth 2 area) (nth 2 (window-pixel-edges right))))
+      (should (= (nth 3 area) (nth 3 (window-pixel-edges left))))
+      (should (<= (abs (- (window-pixel-width left) (window-pixel-width right))) 2))
+      (should (< (abs (- (/ (float (window-pixel-height left)) height) tf-wb-bottom-height)) 0.02))
+      (dolist (panel (list left right))
+        (should (zerop (window-mode-line-height panel)))
+        (should (> (window-tab-line-height panel) 0)))
+      (should (equal (traceforge-workbench-tabs) (list (window-buffer center))))
+      (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+      (should (equal area (window-pixel-edges (window-main-window)))))))
+
+(ert-deftest tf-workbench-bottom-toggle ()
+  "從其他區域按快捷鍵聚焦，從任一欄切換或收合則回編輯區。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (tf-wb-key tf-wb-bottom-key)
+    (tf-wb-key "<escape>")
+    (tf-wb-key tf-wb-bottom-key)
+    (should (eq (current-buffer) main))
+    (select-window (get-buffer-window preview))
+    (should-not (traceforge-workbench-toggle-bottom tf-wb-bottom-id inspect))
+    (should (eq (selected-window) center))
+    (dolist (panel (list main preview))
+      (tf-wb-key tf-wb-bottom-key)
+      (select-window (get-buffer-window panel))
+      (tf-wb-key "S-<escape>")
+      (should (eq center (selected-window)))
+      (should-not (get-buffer-window main))
+      (should-not (get-buffer-window preview))
+      (should (tf-wb-rail-command rail tf-wb-bottom-name)))))
+
+(defun tf-wb-bottom-above (panel tool)
+  "確認 PANEL 到 TOOL 上緣為止。"
+  (should (= (nth 3 (window-pixel-edges panel)) (window-pixel-top tool))))
+
+(ert-deftest tf-workbench-bottom-first ()
+  "收合 Project，先開下方再開輸入列，後開的左右工具不佔到下方區域。"
+  (tf-wb-bottom
+    (tf-wb-fields
+      (tf-wb-register-bottom)
+      (tf-wb-key "M-1")
+      (tf-wb-key "M-1")
+      (let ((bottom (traceforge-workbench-show-bottom tf-wb-bottom-id main)))
+        (traceforge-workbench-show-bar query replacement)
+        (tf-wb-key "M-1")
+        (tf-wb-bottom-above (selected-window) bottom)
+        (traceforge-workbench-show-tool "Inspect" inspect)
+        (tf-wb-bottom-above (selected-window) bottom)
+        (tf-wb-key "M-1")
+        (traceforge-workbench-show-tool "Output" output)
+        (tf-wb-bottom-above (selected-window) bottom)
+        (tf-wb-bottom-above traceforge-workbench--project bottom)
+        (select-window (get-buffer-window query))
+        (tf-wb-check-bar tf-wb-two-rows)
+        (should (= (window-pixel-width bottom) (window-pixel-width (window-main-window))))
+        (traceforge-workbench-hide-bar)
+        (should (window-live-p bottom))))))
+
+(ert-deftest tf-workbench-bottom-after-bar ()
+  "先開輸入列與兩側工具，再顯示下方，重開 Project 後仍然只在上方。"
+  (tf-wb-bottom
+    (tf-wb-fields
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-tool "Output" output)
+      (traceforge-workbench-show-bar query replacement)
+      (let ((bottom (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)))
+        (tf-wb-bottom-above (get-buffer-window output) bottom)
+        (tf-wb-key "M-1")
+        (tf-wb-key "M-1")
+        (tf-wb-key "M-1")
+        (tf-wb-bottom-above (selected-window) bottom)
+        (select-window (get-buffer-window query))
+        (tf-wb-check-bar tf-wb-two-rows)
+        (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+        (select-window (get-buffer-window query))
+        (tf-wb-check-bar tf-wb-two-rows)
+        (should-not events)))))
+
+(ert-deftest tf-workbench-bottom-bar-merge ()
+  "上方只剩編輯器與輸入列，再展開 Project，底部仍橫跨主區。"
+  (tf-wb-bottom
+    (tf-wb-fields
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-bar query)
+      (let ((bottom (traceforge-workbench-show-bottom tf-wb-bottom-id main)))
+        (tf-wb-key "M-1")
+        (tf-wb-key "M-1")
+        (tf-wb-key "M-1")
+        (tf-wb-bottom-above (selected-window) bottom)
+        (select-window (get-buffer-window query))
+        (tf-wb-check-bar tf-wb-one-row)))))
+
+(ert-deftest tf-workbench-bottom-replace ()
+  "同一工具增減右欄、替換主欄並切換工具，保留手動高度直到收合。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-register-bottom "Sample.Output" "第二工具" "2")
+    (let* ((panel (traceforge-workbench-show-bottom tf-wb-bottom-id main))
+           (initial (window-pixel-height panel)))
+      (window-resize panel 1)
+      (let ((height (window-pixel-height panel)))
+        (should (> height initial))
+        (traceforge-workbench-show-bottom tf-wb-bottom-id inspect preview)
+        (should (eq (current-buffer) inspect))
+        (should (= (window-pixel-height) height))
+        (should-not (get-buffer-window main))
+        (traceforge-workbench-show-bottom tf-wb-bottom-id main)
+        (should-not (get-buffer-window preview))
+        (should (= (window-pixel-height) height))
+        (traceforge-workbench-show-bottom "Sample.Output" output)
+        (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+        (traceforge-workbench-unregister-bottom tf-wb-bottom-id)
+        (should (eq output (current-buffer)))
+        (should-not (get-buffer-window main))
+        (traceforge-workbench-hide-bottom "Sample.Output")
+        (traceforge-workbench-show-bottom "Sample.Output" output)
+        (should (<= (abs (- (window-pixel-height) initial)) 2))))))
+
+(ert-deftest tf-workbench-bottom-bad-buffer ()
+  "不允許共用檔案、工具、欄位或重複的緩衝區，錯誤不換掉既有內容。"
+  (tf-wb-bottom
+    (tf-wb-fields
+      (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id main) :type 'user-error)
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-tool "Output" output)
+      (traceforge-workbench-show-bar query)
+      (traceforge-workbench-show-bottom tf-wb-bottom-id main)
+      (kill-buffer preview)
+      (let ((before (window-list)))
+        (dolist (bad (list main preview output query (window-buffer rail) (window-buffer center)))
+          (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id main bad) :type 'user-error))
+        (should-error (traceforge-workbench-show-bar main) :type 'user-error)
+        (should-error (traceforge-workbench-show-tool "Output" main) :type 'user-error)
+        (should (eq (current-buffer) main))
+        (should (equal before (window-list)))
+        (should (get-buffer-window query))
+        (should (get-buffer-window output))))))
+
+(ert-deftest tf-workbench-bottom-small ()
+  "高度不足時不擠掉編輯內容，也不變更焦點。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (redisplay t)
+    (let ((width (frame-pixel-width)) (height (frame-pixel-height)))
+      (unwind-protect
+          (progn
+            (set-frame-size nil width (+ (- height (window-body-height center t))
+                                         (* 5 (frame-char-height))) t)
+            (sit-for 0.2)
+            (let ((before (window-list)))
+              (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id main) :type 'user-error)
+              (should (equal before (window-list)))
+              (should (eq center (selected-window)))))
+        (set-frame-size nil width height t)
+        (sit-for 0.2)))))
+
+(ert-deftest tf-workbench-bottom-split-failure ()
+  "第二次分割失敗撤銷下方空窗，已有主窗格時保留原內容。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (let ((split (symbol-function 'split-window)))
+      (dolist (existing '(nil t))
+        (when existing (traceforge-workbench-show-bottom tf-wb-bottom-id inspect))
+        (let ((before (window-list)) (edges (window-pixel-edges center)) (focus (current-buffer)))
+          (cl-letf (((symbol-function 'split-window)
+                     (lambda (win size side &optional pixel)
+                       (if (eq side 'right) (error "測試分割失敗")
+                         (funcall split win size side pixel)))))
+            (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)))
+          (should (eq (current-buffer) focus))
+          (should (equal edges (window-pixel-edges center)))
+          (should (equal before (window-list))))))))
+
+(ert-deftest tf-workbench-bottom-damaged ()
+  "原生刪除一欄後，再次切換會重開整組，收合也會移除殘留窗格。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+    (delete-window (get-buffer-window preview))
+    (traceforge-workbench-toggle-bottom tf-wb-bottom-id main preview)
+    (should (eq main (current-buffer)))
+    (should (get-buffer-window preview))
+    (delete-window (get-buffer-window main))
+    (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+    (should-not (get-buffer-window preview))
+    (should (tf-wb-rail-command rail tf-wb-bottom-name))))
+
+(ert-deftest tf-workbench-bottom-kill ()
+  "移除任一面板緩衝區會收合整組，原先在編輯器的焦點不移動。"
+  (dolist (kill-main '(nil t))
+    (tf-wb-bottom
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+      (when kill-main (traceforge-workbench-focus))
+      (kill-buffer (if kill-main main preview))
+      (should (eq center (selected-window)))
+      (should-not (get-buffer-window (if kill-main preview main)))
+      (should (tf-wb-rail-command rail tf-wb-bottom-name)))))
+
+(ert-deftest tf-workbench-bottom-cleanup ()
+  "收合、註銷、停用均保留緩衝區與原設定，註銷不搶走其他側欄的焦點。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (let* ((state (lambda (buffer)
+                    (with-current-buffer buffer
+                      (list (copy-sequence kill-buffer-hook) mode-line-format tab-line-format))))
+           (initial (mapcar state (list main preview))))
+      (dolist (operation '(hide unregister stop))
+        (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+        (pcase operation
+          ('hide (traceforge-workbench-hide-bottom tf-wb-bottom-id))
+          ('unregister
+           (tf-wb-key "M-1")
+           (traceforge-workbench-unregister-bottom tf-wb-bottom-id)
+           (should (eq (selected-window) traceforge-workbench--project))
+           (should-not (tf-wb-rail-command rail tf-wb-bottom-name))
+           (tf-wb-register-bottom))
+          ('stop (traceforge-workbench-stop)))
+        (should (equal initial (mapcar state (list main preview))))
+        (should-not (get-buffer-window main))
+        (should-not (get-buffer-window preview))))
+    (should-not (traceforge-workbench-tools))))
+
+(ert-deftest tf-workbench-bottom-collapse-only ()
+  "在已聚焦的工具收合時，不取用候選窗格。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+    (should-not (traceforge-workbench-toggle-bottom tf-wb-bottom-id nil))
+    (should (eq center (selected-window)))
+    (should-not (get-buffer-window main))
+    (should-not (get-buffer-window preview))))
+
+(ert-deftest tf-workbench-bottom-reuse ()
+  "原生刪除右欄後可重用其緩衝區，保留仍在顯示的主欄。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+    (delete-window (get-buffer-window preview))
+    (should-error (traceforge-workbench-show-tool "Output" main) :type 'user-error)
+    (should-error (traceforge-workbench-show-bar main) :type 'user-error)
+    (traceforge-workbench-show-tool "Output" preview)
+    (should (eq preview (current-buffer)))
+    (traceforge-workbench-hide)
+    (traceforge-workbench-show-bar preview)
+    (should (eq preview (current-buffer)))
+    (kill-buffer preview)
+    (should (get-buffer-window main))
+    (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+    (should-not (get-buffer-window main))))
+
+(ert-deftest tf-workbench-bottom-theme ()
+  "未聚焦入口底色只跟著介面主題變化，預覽和取消不需要重新選取工具。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main)
+    (traceforge-workbench-focus)
+    (let ((dark (tf-wb-bottom-face rail)))
+      (unwind-protect
+          (progn
+            (traceforge-appearance-preview '(:theme "Islands Light"))
+            (let ((light (tf-wb-bottom-face rail)))
+              (should-not (equal dark light))
+              (traceforge-appearance-preview '(:scheme "Light"))
+              (should (equal light (tf-wb-bottom-face rail)))))
+        (traceforge-appearance-cancel))
+      (should (equal dark (tf-wb-bottom-face rail)))
+      (should (eq center (selected-window))))))
+
+(ert-deftest tf-workbench-bottom-rail-ownership ()
+  "兩側入口被借用時只更新原本的工具緩衝區，保留借用者的文字和修改狀態。"
+  (tf-wb-bottom
+    (let* ((right traceforge-workbench--right)
+           (tools (window-buffer rail))
+           (files (window-buffer right)))
+      (dolist (buffer (list main preview))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t)) (insert "保留文字"))
+          (set-buffer-modified-p nil)))
+      (unwind-protect
+          (progn
+            (set-window-buffer rail main)
+            (set-window-buffer right preview)
+            (tf-wb-register-bottom)
+            (traceforge-workbench-show-bottom tf-wb-bottom-id output)
+            (redisplay t)
+            (dolist (buffer (list main preview))
+              (with-current-buffer buffer
+                (should (equal "保留文字" (buffer-string)))
+                (should-not (buffer-modified-p)))))
+        (set-window-buffer rail tools)
+        (set-window-buffer right files))
+      (should (tf-wb-rail-command rail tf-wb-bottom-name)))))
+
+(ert-deftest tf-workbench-bottom-rail-copy ()
+  "在另一個高度不同的窗格顯示同一份工具列，不會改變原本的排列。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (redisplay t)
+    (let ((copy (split-window center nil 'below)))
+      (unwind-protect
+          (progn
+            (set-window-buffer copy (window-buffer rail))
+            (redisplay t)
+            (should (< (window-pixel-height copy) (window-pixel-height rail)))
+            (with-current-buffer (window-buffer rail)
+              (run-hook-with-args 'pre-redisplay-functions rail)
+              (let ((before (buffer-string)))
+                (run-hook-with-args 'pre-redisplay-functions copy)
+                (should (equal-including-properties before (buffer-string))))))
+        (delete-window copy)))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

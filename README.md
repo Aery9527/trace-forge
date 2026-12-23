@@ -662,10 +662,10 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
-以批次模式驗證鍵位、文字編輯、本機擴充、文件符號和文字搜尋。文字搜尋測試需要 PATH 中的 rg.exe。系統字碼頁為 950 時，若暫存目錄所在磁碟區無法為含 `😀` 的測試目錄提供可用短名，會略過對應的實機搜尋案例。
+以批次模式驗證鍵位、文字編輯、本機擴充、專案信任選擇、文件符號和文字搜尋。文字搜尋測試需要 PATH 中的 rg.exe。系統字碼頁為 950 時，若暫存目錄所在磁碟區無法為含 `😀` 的測試目錄提供可用短名，會略過對應的實機搜尋案例。
 
 ```powershell
-& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
+& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/trust.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
 若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
@@ -688,6 +688,8 @@ foreach ($suite in 'appearance', 'workbench', 'find-window', 'find', 'popup', 's
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
 - [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
+- [專案信任選擇](lisp/sd-leaf-trust.md) 已通過 [25 項測試](tests/trust.el)，包含兩個 Emacs 行程同時保存、唯讀檔案、撤銷後中止及損壞記錄。模組在專用目錄的 `trust.json` 記錄目錄選擇，子目錄的選擇優先。尚未接入啟動器、介面與語言服務。記錄只表示使用者的選擇，執行程式前仍需檢查實際路徑。已啟用的本機外掛另行授權，可使用目前的使用者權限。
+  - 上次解鎖失敗時，同一工作階段仍可再保存或撤銷。Windows 改名覆寫時不保證原子性，其他工作階段可能短暫讀不到記錄。若改名失敗且舊檔已消失，會提示含未套用變更的完整暫存檔路徑。行程中斷時可能只留下暫存檔而沒有提示。模組不會自動載入暫存檔，手動復原前請先比對後續保存的內容，以免覆蓋新記錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
 - [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。

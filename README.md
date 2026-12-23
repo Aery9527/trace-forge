@@ -541,7 +541,7 @@ pwsh -NoProfile -File .\scripts\install-go-mode.ps1
 go install golang.org/x/tools/gopls@v0.22.0
 ```
 
-- 目前只在 Windows x64 的 Emacs 31.1 以 Go 1.27.3 和 gopls v0.22.0 實測。[Go 語言服務](lisp/sd-leaf-go-lsp.md) 可獨立載入，尚未接入工作台的開檔和信任事件。一般啟動不會啟動 gopls。
+- 目前只在 Windows x64 的 Emacs 31.1 以 Go 1.27.3 和 gopls v0.22.0 實測。[Go 語言服務](lisp/sd-leaf-go-lsp.md) 與[自動啟動模組](lisp/sd-leaf-lsp.md) 已可在獨立工作台驗證。一般啟動尚未載入自動啟動模組。
 - 服務只處理已信任的單一模組。停用 cgo，略過 `go env -w` 的設定，使用預設 GOPATH，不自動下載相依模組。`GOTOOLCHAIN=local` 只使用本機工具鏈。缺少依賴或 Go 版本太舊時，即使已連線也可能無法分析。外部檔案監看採用實驗性的 `fsnotify`。
 - 服務沒有沙箱。工具可以讀取其他原始檔、連結目標、專案外的 `replace` 依賴及本機快取。停止時會結束該 gopls 行程，無法保證它啟動的所有子行程同時結束。
 
@@ -723,7 +723,7 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 
 ### 驗證啟動
 
-先依[安裝 Go 編輯套件](#安裝-go-編輯套件)準備 go-mode 1.6.0。啟動測試、Go 編輯測試、Go 模組目錄測試與啟動量測都需要這份本機套件。請在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
+先依[安裝 Go 編輯套件](#安裝-go-編輯套件)準備 go-mode 1.6.0。啟動測試、Go 編輯測試、Go 模組目錄測試、語言服務測試、自動啟動測試與啟動量測都需要這份本機套件。請在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
 
 ```powershell
 pwsh -NoProfile -File .\tests\launch.ps1
@@ -735,13 +735,13 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/trust.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Go 編輯、Go 模組目錄與語言服務、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Go 編輯、Go 模組目錄、語言服務、自動啟動、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
-請使用 PowerShell 7.6 以上版本。Go 模組目錄測試會使用目前版本的 PowerShell 查詢路徑。Go 語言服務測試使用 PowerShell 模擬伺服器，無須安裝 gopls。暫存目錄須允許建立接合點。若磁碟區未提供短檔名，相關案例會略過，整組回傳非零結束碼。
+請使用 PowerShell 7.6 以上版本。Go 模組目錄測試會使用目前版本的 PowerShell 查詢路徑。Go 語言服務和自動啟動測試使用 PowerShell 模擬伺服器，無須安裝 gopls。暫存目錄須允許建立接合點。若磁碟區未提供短檔名，相關案例會略過，整組回傳非零結束碼。
 
 ```powershell
 $env:TRACEFORGE_SHELL = Join-Path $PSHOME 'pwsh.exe'
-foreach ($suite in 'appearance', 'workbench', 'go', 'go-workspace', 'go-lsp', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'go', 'go-workspace', 'go-lsp', 'lsp', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -760,7 +760,7 @@ foreach ($suite in 'appearance', 'workbench', 'go', 'go-workspace', 'go-lsp', 't
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
 - [專案信任選擇](lisp/sd-leaf-trust.md) 已通過 [41 項測試](tests/trust.el)，包含可記錄的目錄範圍、兩個 Emacs 行程同時保存、唯讀檔案、撤銷後中止及損壞記錄。模組提供依原始記錄核對變更的介面，若另一個工作階段已為相同目錄選擇不同結果，會拒絕整批變更並列出衝突目錄。模組在專用目錄的 `trust.json` 記錄目錄選擇，子目錄的選擇優先。啟動工作台時會自動啟用提示，目前尚未接入語言服務。記錄只表示使用者的選擇，執行程式前仍需檢查實際路徑。已啟用的本機外掛另行授權，可使用目前的使用者權限。
   - 上次解鎖失敗時，同一工作階段仍可再保存或撤銷。Windows 改名覆寫時不保證原子性，其他工作階段可能短暫讀不到記錄。若改名失敗且舊檔已消失，會提示含未套用變更的完整暫存檔路徑。行程中斷時可能只留下暫存檔而沒有提示。模組不會自動載入暫存檔，手動復原前請先比對後續保存的內容，以免覆蓋新記錄。
-- [專案信任提示](lisp/sd-leaf-trust-ui.md) 已通過 [51 項 GUI 測試](tests/trust-ui.el)。確認窗保存信任期間及報錯時，不提供本次信任的識別子。撤銷後重新信任會產生新識別子。在 Windows 獨立工作台以滑鼠和鍵盤驗證兩種主題、窄窗、最小化還原、說明與模擬的長錯誤。從取代欄開窗，取消或成功保存後都能繼續輸入。從動作搜尋連續送出六次 Enter，確認窗仍在且沒有寫入選擇，未做實體長按驗收。圖示、按鈕形狀、焦點框和內文仍與 IDEA 有差異。
+- [專案信任提示](lisp/sd-leaf-trust-ui.md) 已通過 [54 項 GUI 測試](tests/trust-ui.el)。確認窗保存信任期間及報錯時，不提供本次信任的識別子。撤銷後重新信任會產生新識別子。在 Windows 獨立工作台以滑鼠和鍵盤驗證兩種主題、窄窗、最小化還原、說明與模擬的長錯誤。從取代欄開窗，取消或成功保存後都能繼續輸入。從動作搜尋連續送出六次 Enter，確認窗仍在且沒有寫入選擇，未做實體長按驗收。圖示、按鈕形狀、焦點框和內文仍與 IDEA 有差異。
 
   啟動器在還原設定和處理本機外掛後才要求首次詢問。用獨立設定目錄實測損壞的設定不妨礙首次詢問，Esc 退出沒有寫入選擇。另以淺色主題選擇安全預覽後，用方向鍵和 Enter 從 Project 開檔。重開後能用自訂雙段快捷鍵叫出確認窗，信任該專案後再重開，警告與首次詢問都不再出現。在獨立的工作階段以桌面工具核對 637 × 180 的三個選項、上層勾選、兩種主題的焦點外框、長中文路徑和模擬保存失敗。已確認重開後沿用上層信任或目前專案的安全預覽。從說明頁按 Alt+F4 可退出，點 Don't Open 後取消存檔詢問可保留未存文件和安全提示。Tab 略過 IDEA 實測中兩處看不到焦點的位置。未提供 Defender 選項或單獨信任外部檔案的操作。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
@@ -776,6 +776,7 @@ foreach ($suite in 'appearance', 'workbench', 'go', 'go-workspace', 'go-lsp', 't
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
+- [語言服務自動啟動](lisp/sd-leaf-lsp.md) 已通過 [27 項測試](tests/lsp.el)。優先檢查目前的 Go 分頁，再檢查未儲存的其他 Go 分頁。本視窗信任狀態或位置記錄變更時立即停止服務，再依新選擇重新檢查。其他視窗的變更不保證即時生效。
 - [Go 編輯](lisp/sd-leaf-go.md) 在開檔時啟用指定套件。[編輯測試](tests/go.el) 核對語法、鍵位與外部程式呼叫。
 - [Go 模組目錄檢查](lisp/sd-leaf-go-workspace.md) 目前可獨立驗證，尚未接入開檔流程。只在已信任的工作台處理專案內的本機 Go 檔案，查詢期間可繼續編輯。專案內有安全預覽記錄，或來源目錄到專案根之間有 `go.work` 時，不提供模組目錄。透過接合點、符號連結或替代磁碟機記錄的預覽，不會自動套用到其實際位置。檢查範圍不含其他來源檔與外部相依套件。
 - 檢查成功時，回呼結果依序包含模組目錄、gopls 及 Go 完整路徑。檢查不執行工具。預設先找 `%USERPROFILE%\go\bin\gopls.exe` 和 `%ProgramFiles%\Go\bin\go.exe`。後者或其上層目錄不存在時才查 `%USERPROFILE%\scoop\apps\go\current`，只接受指向同層數字版本目錄的接合點。

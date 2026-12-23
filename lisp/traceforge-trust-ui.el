@@ -132,6 +132,8 @@
                (not (eq traceforge-trust-ui--layout (traceforge-trust-ui--choice (traceforge-trust-ui--width)))))
       (setq traceforge-trust-ui--timer (run-at-time 0 nil #'traceforge-trust-ui--display)))))
 
+(defvar traceforge-trust-ui-session-hook nil "本次信任識別子改變時執行的無參數函式。")
+
 (defvar traceforge-trust-ui--session nil "本視窗持續信任目前專案期間共用的識別子。")
 (defvar traceforge-trust-ui--saving nil "確認信任的保存流程是否仍在進行。")
 
@@ -141,11 +143,21 @@
        (equal traceforge-trust-ui--root (traceforge-workbench-root))
        traceforge-trust-ui--session))
 
+(defun traceforge-trust-ui--notify-session (receiver)
+  "通知 RECEIVER 重新確認信任，失敗時讓其他接收者繼續。"
+  (condition-case failure
+      (funcall receiver)
+    ((error quit) (message "信任期間變更通知失敗。%s" (error-message-string failure))))
+  nil)
+
 (defun traceforge-trust-ui--notice (trusted)
   "依 TRUSTED 清除提示或重建可用內容。"
-  (setq traceforge-trust-ui--session
-        (and trusted traceforge-trust-ui--root (not traceforge-trust-ui--saving)
-             (or traceforge-trust-ui--session (make-symbol "trust"))))
+  (let ((previous traceforge-trust-ui--session))
+    (setq traceforge-trust-ui--session
+          (and trusted traceforge-trust-ui--root (not traceforge-trust-ui--saving)
+               (or previous (make-symbol "trust"))))
+    (unless (eq previous traceforge-trust-ui--session)
+      (run-hook-wrapped 'traceforge-trust-ui-session-hook #'traceforge-trust-ui--notify-session)))
   (when traceforge-trust-ui--timer (cancel-timer traceforge-trust-ui--timer))
   (setq traceforge-trust-ui--timer nil traceforge-trust-ui--layout nil
         traceforge-trust-ui--widths (unless trusted (traceforge-trust-ui--options)))

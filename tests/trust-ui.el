@@ -1226,6 +1226,56 @@
     (should-not (tf-tu-tag))
     (tf-tu-failed-session 'preview)))
 
+(ert-deftest tf-trust-ui-session-hook-period ()
+  "每次取得或失去信任各通知一次，同一期間保存其他位置不重複通知。"
+  (tf-tu
+    (let* (events
+           (traceforge-trust-ui-session-hook
+            (list (lambda () (push (traceforge-trust-ui-session) events)))))
+      (traceforge-trust-ui-mode 1)
+      (should-not events)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (let ((first-id (traceforge-trust-ui-session)))
+        (should first-id)
+        (traceforge-trust-update (list (cons (expand-file-name "other/" base) 'preview)))
+        (traceforge-trust-ui-prompt)
+        (should (equal events (list first-id)))
+        (traceforge-trust-update (list (cons root 'preview)))
+        (traceforge-trust-update (list (cons root 'trusted)))
+        (let ((next-id (traceforge-trust-ui-session)))
+          (traceforge-trust-ui-mode -1)
+          (should (equal events (list nil next-id nil first-id))))))))
+
+(ert-deftest tf-trust-ui-session-hook-isolated ()
+  "接收者錯誤與中止都不會阻擋其他接收者及畫面更新。"
+  (tf-tu
+    (let* (events
+           (traceforge-trust-ui-session-hook
+            (list (lambda () (error "接收失敗")) (lambda () (signal 'quit nil))
+                  (lambda () (push (traceforge-trust-ui-session) events)))))
+      (traceforge-trust-ui-mode 1)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (should (car events))
+      (should-not (tf-tu-tag))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should (= 2 (length events)))
+      (should-not (car events))
+      (should (equal tf-tu-tag (tf-tu-tag))))))
+
+(ert-deftest tf-trust-ui-session-hook-early ()
+  "信任變更通知先於畫面更新，重讀發現撤銷也會通知。"
+  (tf-tu
+    (traceforge-trust-update (list (cons root 'trusted)))
+    (traceforge-trust-ui-mode 1)
+    (let* (events
+           (traceforge-trust-ui-session-hook
+            (list (lambda () (push (list (traceforge-trust-ui-session) (tf-tu-tag)) events)))))
+      (let ((traceforge-trust-changed-hook nil))
+        (traceforge-trust-update (list (cons root 'preview))))
+      (tf-tu-open)
+      (should (equal events '((nil nil))))
+      (should (equal tf-tu-tag (tf-tu-tag))))))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

@@ -22,6 +22,7 @@
     - [Go 編輯](../lisp/sd-leaf-go.md): 為 Go 程式與模組定義提供本機編輯模式。
     - [Go 模組目錄檢查](../lisp/sd-leaf-go-workspace.md): 在信任範圍內核對 Go 檔案與模組目錄。
     - [Go 語言服務](../lisp/sd-leaf-go-lsp.md): 在已核對的模組中共用 Eglot 連線與接收診斷。
+    - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

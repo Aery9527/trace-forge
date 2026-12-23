@@ -1,0 +1,480 @@
+;;; code-mereology-leaf: lisp/sd-leaf-lsp.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-go)
+(require 'traceforge-lsp)
+
+(defconst tf-la-root (expand-file-name "../" (file-name-directory load-file-name)) "原始碼位置。")
+(defconst tf-la-go "初始.go" "第一份 Go 來源檔。")
+(defconst tf-la-peer "second.go" "第二份 Go 來源檔。")
+(defconst tf-la-text "readme.txt" "沒有語言服務的檔案。")
+(defconst tf-la-files '("traceforge-go-workspace.el" "traceforge-go-lsp.el") "延後載入的檔名。")
+(defconst tf-la-failure "測試載入失敗" "模擬的模組載入失敗訊息。")
+(defconst tf-la-max 10 "串接測試等待秒數。")
+(defconst tf-la-delay 0.35 "等候觸發一次檢查的秒數。")
+(defvar tf-la-loads nil "依載入順序反向記錄路徑與原生編譯設定。")
+(defvar tf-la-starts nil "依要求順序反向記錄檔案名稱。")
+(defvar tf-la-stops nil "已停止服務的次數。")
+(defvar tf-la-buffers nil "本例建立的文件。")
+(defvar traceforge-go-workspace-script nil)
+(defvar native-comp-jit-compilation)
+
+(defun tf-la-write (file text)
+  "在 FILE 寫入 TEXT。"
+  (make-directory (file-name-directory file) t)
+  (with-temp-file file (insert text))
+  file)
+
+(defun tf-la-open (root name)
+  "在 ROOT 初次開啟 NAME。"
+  (traceforge-workbench-open (tf-la-write (expand-file-name name root) "package main\n"))
+  (push (current-buffer) tf-la-buffers)
+  (current-buffer))
+
+(defun tf-la-trust (root choice)
+  "設定 ROOT 的 CHOICE。"
+  (traceforge-trust-update (list (cons root choice))))
+
+(defun tf-la-wait (&optional delay)
+  "允許實際重繪與計時器處理，等候 DELAY 秒。"
+  (redisplay t)
+  (let ((until (+ (float-time) (or delay tf-la-delay))))
+    (while (< (float-time) until) (accept-process-output nil 0.02))))
+
+(defun tf-la-start ()
+  "記錄收到的分頁。"
+  (push (file-name-nondirectory buffer-file-name) tf-la-starts))
+
+(defun tf-la-fake (directory)
+  "在 DIRECTORY 建立載入時會留下記錄的模組和不應載入的相鄰檔。"
+  (dolist (name tf-la-files)
+    (let ((file (expand-file-name name directory)))
+      (tf-la-write file "(push (list load-file-name native-comp-jit-compilation) tf-la-loads)\n")
+      (tf-la-write (concat file "c") "(error \"不可載入舊編譯檔\")\n"))))
+
+(defun tf-la-clean (base)
+  "釋放本次測試使用的分頁與 BASE。"
+  (traceforge-lsp-mode -1)
+  (traceforge-trust-ui-mode -1)
+  (traceforge-workbench-stop)
+  (dolist (file tf-la-buffers)
+    (when (buffer-live-p file)
+      (with-current-buffer file (set-buffer-modified-p nil))
+      (kill-buffer file)))
+  (delete-directory base t))
+
+(defmacro tf-la-project (name &rest body)
+  "建立可信任工作台，開啟 NAME 後執行 BODY。"
+  (declare (indent 1))
+  `(let* ((base (file-name-as-directory (make-temp-file "tf-la-" t)))
+          (root (expand-file-name "測試 A/" base))
+          (user-emacs-directory (expand-file-name "資料/" base))
+          (traceforge-lsp-directory (expand-file-name "模組/" base))
+          (traceforge-lsp--loaded nil)
+          (traceforge-lsp-auto-start t)
+          (traceforge-trust-changed-hook nil)
+          (traceforge-trust-ui-session-hook nil)
+          (process-environment (copy-sequence process-environment))
+          (create-lockfiles nil) (make-backup-files nil)
+          (file (find-file-noselect (tf-la-write (expand-file-name ,name root) "package main\n")))
+          (tf-la-buffers (list file)) (tf-la-loads nil) (tf-la-starts nil) (tf-la-stops 0))
+     (unwind-protect
+         (progn
+           (make-directory user-emacs-directory t)
+           (tf-la-trust root 'trusted)
+           (traceforge-workbench-start root file)
+           (traceforge-trust-ui-mode 1)
+           (redisplay t)
+           ,@body)
+       (tf-la-clean base))))
+
+(defmacro tf-la (name &rest body)
+  "在 NAME 所在的工作台以替身記錄服務事件，執行 BODY。"
+  (declare (indent 1))
+  `(tf-la-project ,name
+     (tf-la-fake traceforge-lsp-directory)
+     (cl-letf (((symbol-function 'traceforge-go-lsp-start) #'tf-la-start)
+               ((symbol-function 'traceforge-go-lsp-stop) (lambda () (cl-incf tf-la-stops))))
+       (unwind-protect (progn ,@body) (traceforge-lsp-mode -1)))))
+
+(defun tf-la-enable ()
+  "啟用並等待首次分頁檢查。"
+  (traceforge-lsp-mode 1)
+  (tf-la-wait))
+
+(ert-deftest tf-la-default ()
+  "載入模組不啟用服務，預設允許自動啟動。"
+  (should (eq traceforge-lsp-auto-start t))
+  (should-not traceforge-lsp-mode)
+  (should-not (featurep 'eglot)))
+
+(ert-deftest tf-la-already ()
+  "啟用時已開啟 Go，延後載入完整來源檔且不改搜尋路徑。"
+  (tf-la tf-la-go
+    (let ((before (copy-sequence load-path))
+          (native-comp-jit-compilation t))
+      (traceforge-lsp-mode 1)
+      (should-not tf-la-loads)
+      (tf-la-wait)
+      (should (equal (reverse tf-la-loads)
+                     (mapcar (lambda (name) (list (expand-file-name name traceforge-lsp-directory) nil))
+                             tf-la-files)))
+      (should (equal before load-path))
+      (should native-comp-jit-compilation)
+      (should (equal tf-la-starts (list tf-la-go))))))
+
+(ert-deftest tf-la-new ()
+  "非 Go 不載入，稍後開 Go 與切換到其他 Go 分頁各要求一次。"
+  (tf-la tf-la-text
+    (tf-la-enable)
+    (tf-la-open root "go.mod")
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))
+    (let ((hidden (tf-la-open root tf-la-peer)))
+      (tf-la-open root tf-la-go)
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-go)))
+      (traceforge-workbench-open (buffer-file-name hidden))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-peer tf-la-go)))
+      (should (= 2 (length tf-la-loads))))))
+
+(ert-deftest tf-la-untrusted ()
+  "預覽期間不載入。信任後自動處理，撤銷時立刻停止。"
+  (tf-la tf-la-go
+    (tf-la-trust root 'preview)
+    (tf-la-enable)
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))
+    (tf-la-trust root 'trusted)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))
+    (tf-la-trust root 'preview)
+    (should (> tf-la-stops 0))
+    (tf-la-wait)
+    (should (= 1 (length tf-la-starts)))))
+
+(ert-deftest tf-la-disabled ()
+  "關閉自動啟動後，即使信任也不載入。"
+  (tf-la tf-la-go
+    (setq traceforge-lsp-auto-start nil)
+    (tf-la-enable)
+    (tf-la-open root tf-la-peer)
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))))
+
+(ert-deftest tf-la-fast ()
+  "快速切換已開啟的十份文件，只檢查最後一份。"
+  (tf-la tf-la-text
+    (let ((tabs (cl-loop for i below 10 collect (tf-la-open root (format "file%d.go" i)))))
+      (traceforge-workbench-open (buffer-file-name file))
+      (traceforge-lsp-mode 1)
+      (dolist (tab tabs)
+        (traceforge-workbench-open (buffer-file-name tab))
+        (redisplay t))
+      (tf-la-wait 0.85)
+      (should (equal tf-la-starts '("file9.go"))))))
+
+(ert-deftest tf-la-background ()
+  "目前分頁優先，未儲存分頁分批處理，未修改的背景分頁略過。"
+  (tf-la tf-la-go
+    (insert "// edit")
+    (tf-la-open root "clean.go")
+    (tf-la-open root tf-la-peer)
+    (tf-la-enable)
+    (should (equal tf-la-starts (list tf-la-peer)))
+    (tf-la-wait 0.65)
+    (should (equal tf-la-starts (list tf-la-go tf-la-peer)))))
+
+(ert-deftest tf-la-to-text ()
+  "切到純文字時，剛修改的 Go 分頁仍會檢查。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (insert "// edit")
+    (tf-la-open root tf-la-text)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-background-edit ()
+  "程式首次改動背景中的未核准分頁，觸發一次檢查。"
+  (tf-la tf-la-go
+    (tf-la-open root tf-la-text)
+    (tf-la-enable)
+    (with-current-buffer file (insert "// edit"))
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-between-frames ()
+  "在兩次重繪之間切入既有分頁並編輯再切回。"
+  (tf-la tf-la-go
+    (let ((other (tf-la-open root tf-la-text)))
+      (tf-la-enable)
+      (let ((inhibit-redisplay t))
+        (traceforge-workbench-open (buffer-file-name file))
+        (insert "// edit")
+        (traceforge-workbench-open (buffer-file-name other)))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-go))))))
+
+(ert-deftest tf-la-after-save ()
+  "已檢查的分頁再次修改不排程。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (insert "// first")
+    (save-buffer)
+    (tf-la-wait)
+    (insert "// second")
+    (should-not traceforge-lsp--timer)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-irrelevant ()
+  "暫存、文字與非工作台 Go 文件首次變動不排程。"
+  (tf-la tf-la-text
+    (tf-la-enable)
+    (insert "edit")
+    (should-not traceforge-lsp--timer)
+    (with-temp-buffer
+      (insert "internal")
+      (should-not traceforge-lsp--timer))
+    (with-temp-buffer
+      (go-mode)
+      (let ((buffer-file-name (expand-file-name tf-la-go root)))
+        (insert "package main")
+        (should-not traceforge-lsp--timer)))
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))))
+
+(ert-deftest tf-la-other-window ()
+  "同一視窗組的其他窗格變化不延後下一份檢查。"
+  (tf-la tf-la-go
+    (insert "// edit")
+    (tf-la-open root tf-la-peer)
+    (tf-la-enable)
+    (let ((timer traceforge-lsp--timer)
+          (editor (traceforge-workbench-editor-window)))
+      (should timer)
+      (with-temp-buffer
+        (let ((side (split-window editor nil 'below)))
+          (unwind-protect
+              (progn (set-window-buffer side (current-buffer))
+                     (redisplay t)
+                     (should (eq timer traceforge-lsp--timer)))
+            (delete-window side)))))))
+
+(ert-deftest tf-la-retry ()
+  "服務要求失敗後切換分頁不重試，重新載入後可再試。"
+  (tf-la tf-la-go
+    (cl-letf (((symbol-function 'traceforge-go-lsp-start)
+               (lambda () (tf-la-start) (error "測試連線失敗"))))
+      (tf-la-enable)
+      (tf-la-open root tf-la-text)
+      (tf-la-wait)
+      (traceforge-workbench-open (buffer-file-name file))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-go)))
+      (revert-buffer t t)
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-go tf-la-go))))))
+
+(ert-deftest tf-la-isolate ()
+  "一份文件要求失敗，另一份仍可啟動。"
+  (tf-la tf-la-go
+    (insert "// edit")
+    (tf-la-open root tf-la-peer)
+    (cl-letf (((symbol-function 'traceforge-go-lsp-start)
+               (lambda () (tf-la-start) (unless (eq file (current-buffer)) (error "模擬失敗")))))
+      (tf-la-enable)
+      (tf-la-wait 0.6)
+      (should (equal tf-la-starts (list tf-la-go tf-la-peer))))))
+
+(ert-deftest tf-la-broken ()
+  "載入錯誤每輪只提示一次，仍可輸入。"
+  (tf-la tf-la-go
+    (tf-la-write (expand-file-name (cadr tf-la-files) traceforge-lsp-directory)
+                 (format "(error %S)" tf-la-failure))
+    (let ((original (symbol-function 'message)) errors)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (&rest args)
+                   (when (and (car args) (string-search tf-la-failure (apply #'format args)))
+                     (push args errors))
+                   (apply original args))))
+        (tf-la-enable)
+        (insert "// edit")
+        (tf-la-open root tf-la-peer)
+        (tf-la-wait)
+        (should (buffer-modified-p file))
+        (should (= (length errors) 1))
+        (should-not tf-la-starts)))))
+
+(ert-deftest tf-la-refresh ()
+  "信任動作重讀發現撤銷時，立刻停止。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (let ((traceforge-trust-changed-hook nil))
+      (tf-la-trust root 'preview))
+    (traceforge-actions-execute "ShowTrustProjectDialog")
+    (should-not (traceforge-trust-ui-session))
+    (should (> tf-la-stops 0))
+    (should-not traceforge-lsp--timer)))
+
+(ert-deftest tf-la-sub ()
+  "新增子目錄預覽時識別子未變，仍立即停止並要求重新檢查。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (let ((id (traceforge-trust-ui-session)))
+      (tf-la-trust (expand-file-name "child/" root) 'preview)
+      (should (eq id (traceforge-trust-ui-session)))
+      (should (> tf-la-stops 0))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-go tf-la-go))))))
+
+(ert-deftest tf-la-session ()
+  "停用信任提示或失去信任需要停止，恢復時重查。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (traceforge-trust-ui-mode -1)
+    (should (> tf-la-stops 0))
+    (should-not traceforge-lsp--timer)
+    (traceforge-trust-ui-mode 1)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go tf-la-go)))))
+
+(ert-deftest tf-la-pending ()
+  "計時器未觸發前撤銷信任，不得載入模組或啟動服務。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (tf-la-trust root 'preview)
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts traceforge-lsp--timer))))
+
+(ert-deftest tf-la-closed ()
+  "已關閉的分頁不啟動服務。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (traceforge-workbench-close file)
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-renamed ()
+  "延後檢查只看到新檔名，還原名稱後再次處理。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (set-visited-file-name (expand-file-name tf-la-peer root) t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-peer)))
+    (set-visited-file-name (expand-file-name tf-la-go root) t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go tf-la-peer)))))
+
+(ert-deftest tf-la-renamed-background ()
+  "改名成純文字時要重新檢查其他未儲存的 Go 分頁。"
+  (tf-la tf-la-go
+    (insert "// edit")
+    (tf-la-enable)
+    (tf-la-open root tf-la-peer)
+    (tf-la-wait)
+    (set-visited-file-name (expand-file-name tf-la-text root) t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go tf-la-peer tf-la-go)))))
+
+(ert-deftest tf-la-mode ()
+  "送出前已切離 Go 主模式不啟動，切回則檢查一次。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (text-mode)
+    (tf-la-wait)
+    (should-not (or tf-la-loads tf-la-starts))
+    (go-mode)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-stop ()
+  "工作台停止前撤回連線並取消尚未執行的工作。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (tf-la-open root tf-la-peer)
+    (redisplay t)
+    (traceforge-workbench-stop)
+    (should-not traceforge-lsp-mode)
+    (should-not traceforge-lsp--timer)
+    (should (> tf-la-stops 0))
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-idempotent ()
+  "重複啟用與停用不重複要求，停用後移除監聽。"
+  (tf-la tf-la-go
+    (let* ((hooks '(window-buffer-change-functions after-change-major-mode-hook first-change-hook
+                    after-revert-hook after-set-visited-file-name-hook traceforge-trust-ui-session-hook
+                    traceforge-trust-changed-hook traceforge-workbench-stop-hook))
+           (before (copy-tree (mapcar #'default-value hooks))))
+      (tf-la-enable)
+      (tf-la-enable)
+      (should (equal tf-la-starts (list tf-la-go)))
+      (traceforge-lsp-mode -1)
+      (traceforge-lsp-mode -1)
+      (should (= 1 tf-la-stops))
+      (should-not traceforge-lsp--timer)
+      (should (equal before (mapcar #'default-value hooks)))
+      (tf-la-enable)
+      (should (equal tf-la-starts (list tf-la-go tf-la-go))))))
+
+(defun tf-la-server (original args paths)
+  "以 ORIGINAL 建立 ARGS 指定的工作區行程，對 PATHS 內的 gopls 改用模擬伺服器。"
+  (let* ((command (plist-get args :command))
+         (program (car command))
+         (shell (getenv "TRACEFORGE_SHELL")))
+    (cond
+     ((equal program (car paths))
+      (let ((fake (list shell "-NoProfile" "-NonInteractive" "-File"
+                        (expand-file-name "tests/lsp-server.ps1" tf-la-root) (cadr paths))))
+        (apply original (plist-put args :command fake))))
+     ((equal program shell) (apply original args))
+     (t (error "未授權的測試行程 %s" program)))))
+
+(defun tf-la-until (check)
+  "等待 CHECK 成立或逾時。"
+  (let ((end (+ (float-time) tf-la-max)))
+    (while (and (< (float-time) end) (not (funcall check))) (tf-la-wait 0.05))
+    (should (funcall check))))
+
+(ert-deftest tf-la-z-integration ()
+  "在真實工作區檢查後由模擬伺服器接管。新增預覽時立即停止，重查仍會拒絕。"
+  (tf-la-project tf-la-go
+    (setq traceforge-lsp-directory (expand-file-name "lisp/" tf-la-root))
+    (let* ((traceforge-go-workspace-script (expand-file-name "scripts/check-go-workspace.ps1" tf-la-root))
+           (mock (tf-la-write (expand-file-name "tools/gopls.exe" base) "mock"))
+           (paths (list mock (expand-file-name "events.txt" base)))
+           (start (symbol-function 'make-process)))
+      (tf-la-write (expand-file-name "go.mod" root) "module demo\n")
+      (make-directory (expand-file-name "sdk/src" base) t)
+      (tf-la-write (expand-file-name "sdk/pkg/tool/windows_amd64/compile.exe" base) "mock")
+      (setenv "TRACEFORGE_GO" (tf-la-write (expand-file-name "sdk/bin/go.exe" base) "mock"))
+      (setenv "TRACEFORGE_GOPLS" mock)
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args) (tf-la-server start args paths))))
+        (traceforge-lsp-mode 1)
+        (tf-la-until (lambda () (and (featurep 'traceforge-go-lsp) (eglot-managed-p))))
+        (let ((server (eglot-current-server)))
+          (should (jsonrpc-running-p server))
+          (tf-la-trust (expand-file-name "preview/" root) 'preview)
+          (should-not (jsonrpc-running-p server))
+          (should-not (eglot-managed-p))
+          (tf-la-until (lambda () (stringp (traceforge-go-lsp-status))))
+          (should (string-search "預覽" (traceforge-go-lsp-status))))))))
+
+(defun tf-la-run ()
+  "在 Windows 原生視窗執行自動啟動測試。"
+  (prefer-coding-system 'utf-8)
+  (setq message-log-max t vc-handled-backends nil
+        package-user-dir (expand-file-name "TraceForge/packages" (getenv "LOCALAPPDATA")))
+  (traceforge-actions-mode 1)
+  (traceforge-appearance-apply (traceforge-appearance-defaults))
+  (traceforge-go-register)
+  (let ((stats (ert-run-tests-batch "^tf-la-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-la-run 95)

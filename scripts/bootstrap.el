@@ -2,6 +2,11 @@
 (defvar traceforge-project-root nil
   "這個工作階段的專案根目錄，與目前檔案所在位置無關。")
 
+(defvar traceforge-go-workspace-script nil
+  "啟動器隨附的 Go 工作區檢查腳本完整路徑。")
+(defvar traceforge-lsp-directory nil
+  "延後載入語言服務模組的原始碼目錄。")
+
 (defun traceforge-launch-path (variable)
   "從環境變數 VARIABLE 取得啟動器傳入的 UTF-8 路徑。"
   (decode-coding-string (base64-decode-string (or (getenv variable) "")) 'utf-8-unix))
@@ -50,7 +55,8 @@
     "traceforge-trust.el" "traceforge-go.el" "traceforge-settings.el"
     "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
     "traceforge-search.el" "traceforge-text-preview.el"
-    "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el")
+    "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el"
+    "traceforge-lsp.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
@@ -159,7 +165,11 @@
         ("traceforge-search.el" (traceforge-search-mode 1))
         ("traceforge-find-window.el" (traceforge-find-window-mode 1))
         ("traceforge-trust-ui.el" (traceforge-trust-ui-mode 1))
-        ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))))))
+        ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))
+        ("traceforge-lsp.el"
+         (setq traceforge-lsp-directory source
+               traceforge-go-workspace-script
+               (expand-file-name "check-go-workspace.ps1" (file-name-directory load-file-name))))))))
 
 (defun traceforge-launch--tool-directory-p (directory)
   "判斷 DIRECTORY 是否為完整的磁碟機或 UNC 目錄，不存取目標。"
@@ -179,6 +189,16 @@
       (error (message "首次詢問失敗。%s" (error-message-string failure)))
       (quit (message "首次詢問已中止")))))
 
+(defun traceforge-launch--services ()
+  "在首次詢問之後啟用語言服務，失敗時保留工作台與後續提示。"
+  (remove-hook 'window-setup-hook #'traceforge-launch--services)
+  (condition-case failure
+      (progn
+        (when (equal (getenv "TRACEFORGE_NO_LSP") "1")
+          (setq traceforge-lsp-auto-start nil))
+        (traceforge-lsp-mode 1))
+    ((error quit) (message "無法啟用語言服務。%s" (error-message-string failure)))))
+
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
       vc-handled-backends nil
@@ -197,7 +217,8 @@
       (traceforge-launch--load-core (expand-file-name "../lisp/" (file-name-directory load-file-name)))
       (traceforge-settings-enable)
       (traceforge-launch-plugins)
-      (add-hook 'window-setup-hook #'traceforge-launch--prompt 90))
+      (add-hook 'window-setup-hook #'traceforge-launch--prompt 90)
+      (add-hook 'window-setup-hook #'traceforge-launch--services 91))
   (error
    (when (fboundp 'traceforge-workbench-stop) (traceforge-workbench-stop))
    (delete-other-windows)

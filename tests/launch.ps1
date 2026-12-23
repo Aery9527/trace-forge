@@ -27,6 +27,7 @@ function Initialize-LaunchFixture {
         [void][IO.Directory]::CreateDirectory($dir)
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
     [void][IO.Directory]::CreateDirectory("$temp/lisp")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-appearance.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
@@ -46,6 +47,9 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
+    foreach ($module in 'traceforge-lsp.el','traceforge-go-workspace.el','traceforge-go-lsp.el') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
+    }
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -68,6 +72,9 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['HOME'] = $temp
     $info.Environment['TF_PROBE'] = $report
     $info.Environment['TF_TRUST'] = $script:trustCase
+    $info.Environment['TF_LSP_CASE'] = $script:lspCase
+    $info.Environment['TRACEFORGE_GOPLS'] = Join-Path $temp 'missing/gopls.exe'
+    $info.Environment['TRACEFORGE_NO_LSP'] = if ($script:lspCase -eq 'check') { '1' } else { '0' }
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['TF_VC_SECOND'] = $script:vcSecond
@@ -861,10 +868,10 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
-               'text-search','search','text-preview','find-window','trust-ui','find-in-path')
+               'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
-$lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'
+$lastCore = Join-Path $sourceDir 'traceforge-lsp.el'
 
 # 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
 function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
@@ -922,6 +929,200 @@ $goFile = Join-Path $workspace 'tf-first.go'
 $goText = "package main`nfunc main() {}`n"
 [IO.File]::WriteAllText($goFile, $goText)
 [IO.File]::WriteAllText("$workspace/tf-second.go", $goText)
+[IO.File]::WriteAllText("$workspace/go.mod", "module demo.invalid/test`n")
+
+# 只在新案例延後收集狀態，讓真正的計時器與腳本有機會執行。
+function Read-LaunchLsp([string]$Case, [string[]]$Options = @('-File', $goFile)) {
+    $script:lspCase = $Case
+    try {
+        return Read-LaunchWindow $Options
+    } finally {
+        $script:lspCase = $null
+    }
+}
+
+# 核對初始檔案、啟用選擇和不受服務影響的編輯功能。
+function Assert-LaunchLsp($View, [string]$Choice, [switch]$Off) {
+    Assert-TrustReady $View $Choice
+    Assert-SamePath $View.file $goFile
+    $state = $View.lsp
+    $flag = $Off ? '1' : '0'
+    if (!$state.mode -or $state.disabled -cne $flag -or [bool]$state.auto -eq $Off.IsPresent -or
+        !$View.duplicate -or !$View.save -or !$View.find -or $View.text -cne $goText) {
+        throw "語言服務啟用或編輯器狀態錯誤 $state $($View.core.log)"
+    }
+    Assert-SamePath $state.script (Join-Path $suite 'check-go-workspace.ps1')
+    Assert-SamePath $state.source $sourceDir
+}
+
+# 只有允許自動連線且有候選分頁時才可載入 Eglot。
+function Assert-LaunchPassive($View) {
+    $state = $View.lsp
+    if ($state.eglot -or $state.server -or $state.workspace -or $state.checks.Count -or $state.problem) {
+        throw "不應載入或檢查服務 $state"
+    }
+}
+
+# 所有測試一律將 gopls 指向不存在的外部檔案。
+function Assert-LaunchMissing($View) {
+    Assert-LaunchLsp $View 'trusted'
+    $state = $View.lsp
+    if (!$state.eglot -or $state.problem -notlike '*gopls.exe*找不到工具*TRACEFORGE_GOPLS*' -or
+        $state.checks.Count -ne 1 -or $View.mode -ne 'go-mode') {
+        throw "未如預期拒絕不存在的 gopls $state $($View.core.log)"
+    }
+    Assert-SamePath $state.checks[0] (Join-Path $suite 'check-go-workspace.ps1')
+    Assert-SamePath $state.workspace (Join-Path $sourceDir 'traceforge-go-workspace.el')
+    Assert-SamePath $state.server (Join-Path $sourceDir 'traceforge-go-lsp.el')
+}
+
+Test-LaunchCache '未信任時只進入安全預覽，不查詢 Go 服務' {
+    $null = Copy-LaunchGoMode
+    $view = Read-LaunchLsp 'passive'
+    Assert-LaunchLsp $view 'preview'
+    Assert-LaunchPassive $view
+}
+
+Test-LaunchCache '沒有 Go 模式時已信任的文件仍可閱讀，不載入服務' {
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'passive'
+    Assert-LaunchLsp $view 'trusted'
+    Assert-LaunchPassive $view
+    if ($view.mode -eq 'go-mode') { throw '意外載入 Go 模式' }
+}
+
+Test-LaunchCache '已信任的文字檔不載入 Go 服務' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'passive' $fromFile
+    Assert-TrustReady $view 'trusted'
+    Assert-LaunchPassive $view
+    if (!$view.lsp.mode -or !$view.lsp.auto) { throw '未啟用協調器' }
+}
+
+Test-LaunchCache '首次詢問未作選擇之前不載入語言服務' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice "$workspace-old" 'preview'
+    $view = Read-LaunchLsp 'pending'
+    if (!$view.lsp.mode -or !$view.trust.intercepted -or $view.trust.body -notlike '*Trust and Open Project*') {
+        throw "沒有在首次詢問期間驗證 $($view.trust)"
+    }
+    Assert-LaunchPassive $view
+}
+
+Test-LaunchCache '首次詢問選擇預覽後不查詢 Go 服務' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice "$workspace-old" 'preview'
+    $view = Read-LaunchLsp 'preview'
+    Assert-LaunchLsp $view 'preview'
+    Assert-LaunchPassive $view
+    if (!$view.lsp.answered) { throw '未在首次詢問選擇預覽' }
+}
+
+Test-LaunchCache '首次詢問選擇信任後查詢一次並保留編輯' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice "$workspace-old" 'preview'
+    $view = Read-LaunchLsp 'accept'
+    Assert-LaunchMissing $view
+    if (!$view.lsp.answered) { throw '未在首次詢問選擇信任' }
+}
+
+Test-LaunchCache 'NoLsp 只略過本次，下一次啟動忽略父行程的停用值' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $offView = Read-LaunchLsp 'passive' @('-NoLsp','-File',$goFile)
+    Assert-LaunchLsp $offView 'trusted' -Off
+    Assert-LaunchPassive $offView
+    if ($offView.mode -ne 'go-mode') { throw '未保留 Go 編輯' }
+    $view = Read-LaunchLsp 'check'
+    Assert-LaunchMissing $view
+    if ($view.core.compiled -ne $coreNames.Count -or $view.core.files.Count -ne $coreNames.Count) {
+        throw "未依預期使用核心快取 $($view.core.files)"
+    }
+}
+
+Test-LaunchCache 'NoPlugins 不略過已信任的 Go 語言服務' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'check' @('-NoPlugins','-File',$goFile)
+    Assert-LaunchMissing $view
+    if (!$view.skip) { throw 'NoPlugins 未生效' }
+}
+
+Test-LaunchCache '設定檔損壞時沿用獨立的信任選擇' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    [IO.File]::WriteAllText("$local/TraceForge/settings.json", '{')
+    $view = Read-LaunchLsp 'check'
+    Assert-LaunchMissing $view
+    if (!$view.diagnostic) { throw '未發現設定檔損壞' }
+}
+
+Test-LaunchCache '快取無法建立時以原始碼載入協調器並檢查服務' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache))
+    [IO.File]::WriteAllText($cache, '原有檔案')
+    $view = Read-LaunchLsp 'check'
+    Assert-LaunchMissing $view
+    if ($view.core.compiled -ne 0 -or $view.core.files.Count -ne $coreNames.Count) {
+        throw "未改用核心原始碼 $($view.core.files)"
+    }
+}
+
+Test-LaunchCache '啟用自動連線失敗只提示原因，其他啟動流程不受影響' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'enable-error'
+    Assert-TrustReady $view 'trusted'
+    Assert-LaunchPassive $view
+    if ($view.core.log -notlike '*啟用語言服務測試失敗*' -or !$view.save -or $view.text -cne $goText) {
+        throw "未顯示啟用錯誤或工作台受阻 $($view.core.log)"
+    }
+}
+
+Test-LaunchCache '延後載入的 Go 模組損壞時仍可編輯且只提示一次' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $module = Join-Path $sourceDir 'traceforge-go-lsp.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::WriteAllText($module, ";;; -*- lexical-binding: t; -*-`n" + '(error "服務模組載入測試失敗")')
+        $view = Read-LaunchLsp 'broken'
+        Assert-LaunchLsp $view 'trusted'
+        if ([regex]::Matches($view.core.log, '服務模組載入測試失敗').Count -ne 1 -or $view.lsp.checks.Count) {
+            throw "載入失敗未正確降級 $($view.core.log)"
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
+    }
+}
+
+# 只暫時改名本次測試建立的副本，確認兩類缺檔顯示不同結果。
+foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el') {
+    Test-LaunchCache "缺少 $moduleName 時依模組角色回報" {
+        $null = Copy-LaunchGoMode
+        Set-LaunchChoice $workspace 'trusted'
+        $module = Join-Path $sourceDir $moduleName
+        $aside = $module + '.unavailable'
+        [IO.File]::Move($module, $aside)
+        try {
+            $view = Read-LaunchLsp 'missing'
+            if ($moduleName -eq 'traceforge-lsp.el') {
+                if ($view.text -notlike '*初始化失敗*traceforge-lsp.el*' -or $view.windows -ne 1) {
+                    throw "核心錯誤未顯示 $($view.text)"
+                }
+            } else {
+                Assert-LaunchLsp $view 'trusted'
+                if ($view.core.log -notlike '*無法載入*traceforge-go-workspace.el*' -or $view.lsp.checks.Count) {
+                    throw "未提示缺少模組 $($view.core.log)"
+                }
+            }
+        } finally {
+            [IO.File]::Move($aside, $module)
+        }
+    }
+}
 
 Test-LaunchCache 'Go 未安裝時開啟文字檔不提示' {
     $view = Read-LaunchWindow $fromFile

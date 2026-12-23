@@ -24,9 +24,13 @@
          (consp header) (stringp (car header)) (string-search "Safe mode" (car header)) t)))
 
 (defun traceforge-benchmark-go-p ()
-  "確認文字檔啟動時 Go 已登記且主檔尚未載入。"
+  "確認文字檔啟動時 Go 與協調器就緒，編輯套件主檔及語言服務都未載入。"
   (and (autoloadp (symbol-function 'go-mode))
        (not (featurep 'go-mode))
+       traceforge-lsp-mode
+       (not (featurep 'eglot))
+       (not (featurep 'traceforge-go-workspace))
+       (not (featurep 'traceforge-go-lsp))
        (eq (assoc-default "main.go" auto-mode-alist #'string-match-p) 'go-mode)
        (with-current-buffer "*Messages*"
          (save-excursion

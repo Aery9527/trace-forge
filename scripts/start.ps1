@@ -10,12 +10,15 @@
 含 bin/emacs.exe 的安裝目錄。省略時依序尋找專用版本與 PATH。
 .PARAMETER NoPlugins
 只在本次啟動略過所有本機外掛，保留已保存的啟用選擇與偏好。
+.PARAMETER NoLsp
+只在本次啟動停用語言服務的自動連線，保留專案信任與編輯功能。
 #>
 param(
     [ValidateNotNullOrWhiteSpace()][string]$Project = '.',
     [ValidateNotNullOrWhiteSpace()][string]$File,
     [ValidateNotNullOrWhiteSpace()][string]$EmacsHome,
-    [switch]$NoPlugins
+    [switch]$NoPlugins,
+    [switch]$NoLsp
 )
 $ErrorActionPreference = 'Stop'
 
@@ -94,6 +97,7 @@ $info.Environment['TRACEFORGE_ROOT'] = ConvertTo-EmacsPath $root
 $info.Environment['TRACEFORGE_FILE'] = ConvertTo-EmacsPath $initial
 $info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
 $info.Environment['TRACEFORGE_NO_PLUGINS'] = if ($NoPlugins) { '1' } else { '0' }
+$info.Environment['TRACEFORGE_NO_LSP'] = if ($NoLsp) { '1' } else { '0' }
 foreach ($argument in @('-Q', '--init-directory', $runtime, '--load', $bootstrap)) {
     $info.ArgumentList.Add($argument)
 }

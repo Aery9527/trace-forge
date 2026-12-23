@@ -1276,6 +1276,18 @@
       (should (equal events '((nil nil))))
       (should (equal tf-tu-tag (tf-tu-tag))))))
 
+(ert-deftest tf-trust-ui-guide-go ()
+  "決定信任之前可得知 Go 服務的預設行為、讀取範圍與停用方式。"
+  (tf-tu
+    (traceforge-trust-ui-mode 1)
+    (tf-tu-link tf-tu-read)
+    (let ((guide (replace-regexp-in-string "[[:space:]]" "" (buffer-string))))
+      (dolist (detail '("自動啟動" "gopls" "專案外" "-NoLsp"))
+        (should (string-search detail guide)))
+      (should-not (string-search "尚未提供自動啟動" guide)))
+    (execute-kbd-macro [escape])
+    (should-not (file-exists-p store))))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

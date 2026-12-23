@@ -76,7 +76,7 @@
     traceforge-find--document traceforge-symbols--version traceforge-text-search--target
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
-    traceforge-find-in-path--buffer)
+    traceforge-find-in-path--buffer traceforge-lsp--tick)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -88,12 +88,74 @@
                                    :line 9 :text "hello" :ranges '((1 . 2))) 8)
       (error (error-message-string failure)))))
 
+(defvar traceforge-test-lsp-case
+  (let ((value (getenv "TF_LSP_CASE"))) (unless (equal value "") value))
+  "需要跟進服務啟動的指定驗收情境。")
+(defvar traceforge-test-lsp-checks nil "實際啟動的工作區檢查腳本。")
+(defvar traceforge-test-lsp-since nil "開始等待語言服務的時間。")
+(defvar traceforge-test-lsp-answered nil "是否已在首次詢問執行指定的回答。")
+(defconst traceforge-test-lsp-late '("traceforge-go-workspace" "traceforge-go-lsp")
+  "不屬於啟動核心的模組。")
+
+(defun traceforge-test-lsp-process (child)
+  "記錄檢查行程 CHILD 的實際命令。"
+  (when (string-prefix-p "TraceForge Go workspace" (process-name child))
+    (push (car (last (process-command child))) traceforge-test-lsp-checks))
+  child)
+
+(defun traceforge-test-lsp-fail (&rest _)
+  "模擬協調器啟用時拋出錯誤。"
+  (error "啟用語言服務測試失敗"))
+
+(when traceforge-test-lsp-case
+  (advice-add 'make-process :filter-return #'traceforge-test-lsp-process)
+  (with-eval-after-load 'traceforge-lsp
+    (when (equal traceforge-test-lsp-case "enable-error")
+      (advice-add 'traceforge-lsp-mode :before #'traceforge-test-lsp-fail))))
+
+(defun traceforge-test-lsp ()
+  "回報協調器與服務狀態。"
+  (let ((editor (and (fboundp 'traceforge-workbench-editor-window)
+                     (traceforge-workbench-editor-window))))
+    (list :mode (bound-and-true-p traceforge-lsp-mode)
+          :auto (bound-and-true-p traceforge-lsp-auto-start)
+          :disabled (getenv "TRACEFORGE_NO_LSP")
+          :answered traceforge-test-lsp-answered
+          :script (bound-and-true-p traceforge-go-workspace-script)
+          :source (bound-and-true-p traceforge-lsp-directory)
+          :checks (vconcat traceforge-test-lsp-checks)
+          :eglot (featurep 'eglot)
+          :workspace (symbol-file 'traceforge-go-workspace-check)
+          :server (symbol-file 'traceforge-go-lsp-start)
+          :problem (when (and editor (featurep 'traceforge-go-lsp))
+                     (with-current-buffer (window-buffer editor) (traceforge-go-lsp-status))))))
+
+(defun traceforge-test-lsp-ready ()
+  "在首次詢問回應前後及語言服務排程後，給工作台足夠的事件處理時間。"
+  (unless traceforge-test-lsp-since (setq traceforge-test-lsp-since (float-time)))
+  (let ((elapsed (- (float-time) traceforge-test-lsp-since)))
+    (cond
+     ((and (not traceforge-test-lsp-answered)
+           (member traceforge-test-lsp-case '("accept" "preview"))
+           (eq (selected-frame) (bound-and-true-p traceforge-trust-ui--frame))
+           (> elapsed 1.1))
+      (setq traceforge-test-lsp-answered t traceforge-test-lsp-since (float-time))
+      (execute-kbd-macro (if (equal traceforge-test-lsp-case "accept") [return] [right return]))
+      nil)
+     ((and (not traceforge-test-lsp-answered)
+           (member traceforge-test-lsp-case '("accept" "preview"))) (> elapsed 2))
+     ((< elapsed 0.8) nil)
+     ((or (not (bound-and-true-p traceforge-lsp-mode))
+          (not (member traceforge-test-lsp-case '("accept" "check")))) t)
+     (t (or (plist-get (traceforge-test-lsp) :problem) (> elapsed 12))))))
+
 (defun traceforge-test-core ()
   "回報載入紀錄、位元組碼抽查結果與啟動診斷。"
   (let (files)
     (dolist (entry load-history)
       (when (and (stringp (car entry))
-                 (string-prefix-p "traceforge-" (file-name-nondirectory (car entry))))
+                 (string-prefix-p "traceforge-" (file-name-nondirectory (car entry)))
+                 (not (member (file-name-base (car entry)) traceforge-test-lsp-late)))
         (push (car entry) files)))
     (list :files (vconcat files)
           :compiled (seq-count (lambda (fn) (byte-code-function-p (symbol-function fn)))
@@ -293,7 +355,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
-                       :trust traceforge-test-trust
+                       :trust traceforge-test-trust :lsp (traceforge-test-lsp)
                        :go (traceforge-test-go) :core (traceforge-test-core) :tools (traceforge-test-tool-state)
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
@@ -335,7 +397,8 @@
 
 (defun traceforge-test-await-launcher ()
   "等啟動器先返回，避免自動關閉視窗掩蓋阻塞問題。"
-  (when (file-exists-p (concat (getenv "TF_PROBE") ".go"))
+  (when (and (file-exists-p (concat (getenv "TF_PROBE") ".go"))
+             (or (not traceforge-test-lsp-case) (traceforge-test-lsp-ready)))
     (traceforge-test-observe)))
 
 (add-hook 'window-setup-hook

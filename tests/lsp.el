@@ -70,6 +70,7 @@
           (user-emacs-directory (expand-file-name "資料/" base))
           (traceforge-lsp-directory (expand-file-name "模組/" base))
           (traceforge-lsp--loaded nil)
+          (traceforge-lsp--libraries nil)
           (traceforge-lsp-auto-start t)
           (traceforge-trust-changed-hook nil)
           (traceforge-trust-ui-session-hook nil)
@@ -460,6 +461,137 @@
           (should-not (eglot-managed-p))
           (tf-la-until (lambda () (stringp (traceforge-go-lsp-status))))
           (should (string-search "預覽" (traceforge-go-lsp-status))))))))
+
+(defvar tf-la-sequence nil "依反向載入順序保存的套件名稱。")
+(defconst tf-la-group '(tf-la-one tf-la-two) "僅存在於測試目錄的套件。")
+
+(defmacro tf-la-libraries (name &rest body)
+  "在 NAME 所在的工作台，以兩份本機套件執行 BODY。"
+  (declare (indent 1))
+  `(tf-la ,name
+     (let ((traceforge-lsp--libraries tf-la-group)
+           (load-path (cons traceforge-lsp-directory load-path))
+           (tf-la-sequence nil))
+       (unwind-protect
+           (progn
+             (dolist (library tf-la-group)
+               (tf-la-write (expand-file-name (concat (symbol-name library) ".el") traceforge-lsp-directory)
+                            (format "(push '%s tf-la-sequence)\n(provide '%s)\n" library library)))
+             ,@body)
+         (setq features (seq-difference features tf-la-group))))))
+
+(defun tf-la-step ()
+  "立即執行一次已排定的回呼，以便精確核對兩次載入之間的情形。"
+  (should (timerp traceforge-lsp--timer))
+  (cancel-timer traceforge-lsp--timer)
+  (traceforge-lsp--tick))
+
+(defun tf-la-first-step ()
+  "開始處理第一個分頁，第一步只能載入第一個套件。"
+  (traceforge-lsp-mode 1)
+  (tf-la-step)
+  (should (equal tf-la-sequence (list (car tf-la-group))))
+  (should-not (or tf-la-loads tf-la-starts)))
+
+(ert-deftest tf-la-libraries-default ()
+  "只分段載入已確認的內建套件，最後一步為 Eglot。"
+  (should (equal traceforge-lsp--libraries '(ert diff-mode flymake eglot))))
+
+(ert-deftest tf-la-libraries-order ()
+  "一次載入一個套件，最後只送出一份檢查，每步還原記憶體回收門檻。"
+  (tf-la-libraries tf-la-go
+    (let ((threshold gc-cons-threshold))
+      (tf-la-first-step)
+      (should (= threshold gc-cons-threshold))
+      (tf-la-step)
+      (should (equal tf-la-sequence (reverse tf-la-group)))
+      (should-not (or tf-la-loads tf-la-starts))
+      (tf-la-step)
+      (should (equal tf-la-starts (list tf-la-go)))
+      (should-not traceforge-lsp--timer)
+      (should (= threshold gc-cons-threshold)))))
+
+(ert-deftest tf-la-libraries-skip ()
+  "跳過已載入的套件。"
+  (tf-la-libraries tf-la-go
+    (provide (car tf-la-group))
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (should (equal tf-la-sequence (cdr tf-la-group)))
+    (should-not tf-la-starts)
+    (tf-la-step)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-libraries-revoke ()
+  "兩步之間撤銷信任就停止載入。"
+  (tf-la-libraries tf-la-go
+    (tf-la-first-step)
+    (tf-la-trust root 'preview)
+    (tf-la-wait)
+    (should (equal tf-la-sequence (list (car tf-la-group))))
+    (should-not (or traceforge-lsp--timer tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-libraries-close ()
+  "兩步之間關閉候選分頁，不再載入。"
+  (tf-la-libraries tf-la-go
+    (tf-la-first-step)
+    (traceforge-workbench-close file)
+    (tf-la-wait)
+    (should (equal tf-la-sequence (list (car tf-la-group))))
+    (should-not (or traceforge-lsp--timer tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-libraries-stop ()
+  "停用模式會取消後續載入。"
+  (tf-la-libraries tf-la-go
+    (tf-la-first-step)
+    (traceforge-lsp-mode -1)
+    (tf-la-wait)
+    (should (equal tf-la-sequence (list (car tf-la-group))))
+    (should-not (or traceforge-lsp--timer tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-libraries-switch ()
+  "第一步後出現新文件，重新等候且不重載舊套件。"
+  (tf-la-libraries tf-la-go
+    (tf-la-first-step)
+    (tf-la-open root tf-la-peer)
+    (tf-la-wait 0.07)
+    (should (equal tf-la-sequence (list (car tf-la-group))))
+    (tf-la-wait)
+    (should (equal tf-la-sequence (reverse tf-la-group)))
+    (should (equal tf-la-starts (list tf-la-peer)))))
+
+(ert-deftest tf-la-libraries-failure ()
+  "內建套件載入失敗時暫停本輪，只提示一次且保留編輯功能。"
+  (tf-la-libraries tf-la-go
+    (tf-la-write (expand-file-name "tf-la-two.el" traceforge-lsp-directory)
+                 (format "(error %S)" tf-la-failure))
+    (let ((original (symbol-function 'message)) errors)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (&rest args)
+                   (when (and (car args) (string-search tf-la-failure (apply #'format args)))
+                     (push args errors))
+                   (apply original args))))
+        (tf-la-first-step)
+        (tf-la-step)
+        (insert "// edit")
+        (tf-la-open root tf-la-peer)
+        (tf-la-wait)
+        (should (buffer-modified-p file))
+        (should (= 1 (length errors)))
+        (should-not (or tf-la-loads tf-la-starts))))))
+
+(ert-deftest tf-la-libraries-preview ()
+  "未信任的文件不載入清單內套件。"
+  (tf-la-libraries tf-la-go
+    (tf-la-trust root 'preview)
+    (tf-la-enable)
+    (should-not (or tf-la-sequence tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-libraries-text ()
+  "非 Go 文件不載入清單內套件。"
+  (tf-la-libraries tf-la-text
+    (tf-la-enable)
+    (should-not (or tf-la-sequence tf-la-loads tf-la-starts))))
 
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"

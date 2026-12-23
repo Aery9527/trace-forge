@@ -22,19 +22,15 @@
 (defvar-local traceforge-lsp--checked nil "已要求服務的輪次與檔名。")
 
 (defun traceforge-lsp--load ()
-  "只從啟動端指定的位置載入 Go 模組，失敗時本輪不再要求。"
+  "只從啟動端指定的位置載入 Go 模組。"
   (unless traceforge-lsp--loaded
-    (condition-case err
-        (let ((native-comp-jit-compilation nil)
-              (directory traceforge-lsp-directory))
-          (unless (and (stringp directory) (file-name-absolute-p directory))
-            (user-error "未指定語言服務模組目錄"))
-          (dolist (name '("traceforge-go-workspace.el" "traceforge-go-lsp.el"))
-            (load (expand-file-name name directory) nil t t))
-          (setq traceforge-lsp--loaded t))
-      (error
-       (setq traceforge-lsp--failed t)
-       (message "無法載入 Go 語言服務。%s" (error-message-string err)))))
+    (let ((native-comp-jit-compilation nil)
+          (directory traceforge-lsp-directory))
+      (unless (and (stringp directory) (file-name-absolute-p directory))
+        (user-error "未指定語言服務模組目錄"))
+      (dolist (name '("traceforge-go-workspace.el" "traceforge-go-lsp.el"))
+        (load (expand-file-name name directory) nil t t))
+      (setq traceforge-lsp--loaded t)))
   traceforge-lsp--loaded)
 
 (defun traceforge-lsp--current ()
@@ -75,15 +71,36 @@
             (traceforge-go-lsp-start)
           (error (message "無法啟動 Go 語言服務。%s" (error-message-string err))))))))
 
-(defun traceforge-lsp--tick ()
-  "重新核對分頁，一次只送出一項檢查。"
-  (setq traceforge-lsp--timer nil)
-  (when-let* (((traceforge-lsp--active-p))
-              (candidates (traceforge-lsp--candidates)))
+(defvar traceforge-lsp--libraries '(ert diff-mode flymake eglot)
+  "首次需要 Go 服務時依序載入的內建套件。")
+
+(defun traceforge-lsp--preload (library)
+  "載入 LIBRARY 後讓事件迴圈處理輸入，下次再核對分頁與信任。"
+  (let ((native-comp-jit-compilation nil))
+    (require library))
+  (when (and (not traceforge-lsp--timer) (traceforge-lsp--active-p))
+    (setq traceforge-lsp--timer (run-at-time 0.03 nil #'traceforge-lsp--tick))))
+
+(defun traceforge-lsp--step (candidates)
+  "分次載入相依套件，準備好後才開始處理 CANDIDATES。"
+  (if-let* ((library (seq-find (lambda (item) (not (featurep item))) traceforge-lsp--libraries)))
+      (traceforge-lsp--preload library)
     (traceforge-lsp--start (car candidates))
     (when (and (cdr candidates) (not traceforge-lsp--timer) (traceforge-lsp--active-p))
       (setq traceforge-lsp--timer
             (run-at-time traceforge-lsp--interval nil #'traceforge-lsp--tick)))))
+
+(defun traceforge-lsp--tick ()
+  "重新核對分頁，一次只載入一個內建套件或送出一項檢查。"
+  (setq traceforge-lsp--timer nil)
+  (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))))
+    (when-let* (((traceforge-lsp--active-p))
+                (candidates (traceforge-lsp--candidates)))
+      (condition-case err
+          (traceforge-lsp--step candidates)
+        (error
+         (setq traceforge-lsp--failed t)
+         (message "無法載入 Go 語言服務。%s" (error-message-string err)))))))
 
 (defun traceforge-lsp--cancel ()
   "取消尚未送出的要求。"

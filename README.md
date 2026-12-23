@@ -776,7 +776,7 @@ foreach ($suite in 'appearance', 'workbench', 'go', 'go-workspace', 'go-lsp', 'l
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
-- [語言服務自動啟動](lisp/sd-leaf-lsp.md) 已通過 [27 項測試](tests/lsp.el)。優先檢查目前的 Go 分頁，再檢查未儲存的其他 Go 分頁。本視窗信任狀態或位置記錄變更時立即停止服務，再依新選擇重新檢查。其他視窗的變更不保證即時生效。
+- [語言服務自動啟動](lisp/sd-leaf-lsp.md) 已通過 [37 項測試](tests/lsp.el)。第一次需要服務時會分次載入相依套件。優先檢查目前的 Go 分頁，再檢查未儲存的其他 Go 分頁。本視窗信任狀態或位置記錄變更時立即停止服務，再依新選擇重新檢查。其他視窗的變更不保證即時生效。
 - [Go 編輯](lisp/sd-leaf-go.md) 在開檔時啟用指定套件。[編輯測試](tests/go.el) 核對語法、鍵位與外部程式呼叫。
 - [Go 模組目錄檢查](lisp/sd-leaf-go-workspace.md) 目前可獨立驗證，尚未接入開檔流程。只在已信任的工作台處理專案內的本機 Go 檔案，查詢期間可繼續編輯。專案內有安全預覽記錄，或來源目錄到專案根之間有 `go.work` 時，不提供模組目錄。透過接合點、符號連結或替代磁碟機記錄的預覽，不會自動套用到其實際位置。檢查範圍不含其他來源檔與外部相依套件。
 - 檢查成功時，回呼結果依序包含模組目錄、gopls 及 Go 完整路徑。檢查不執行工具。預設先找 `%USERPROFILE%\go\bin\gopls.exe` 和 `%ProgramFiles%\Go\bin\go.exe`。後者或其上層目錄不存在時才查 `%USERPROFILE%\scoop\apps\go\current`，只接受指向同層數字版本目錄的接合點。

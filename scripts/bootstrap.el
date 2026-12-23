@@ -49,7 +49,7 @@
     "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-settings.el"
     "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
     "traceforge-popup.el" "traceforge-search.el" "traceforge-text-preview.el"
-    "traceforge-find-in-path.el")
+    "traceforge-find-window.el" "traceforge-find-in-path.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
@@ -154,6 +154,7 @@
          (traceforge-open-workspace))
         ("traceforge-find.el" (traceforge-find-mode 1))
         ("traceforge-search.el" (traceforge-search-mode 1))
+        ("traceforge-find-window.el" (traceforge-find-window-mode 1))
         ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))))))
 
 (setq inhibit-startup-screen t

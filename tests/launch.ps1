@@ -37,6 +37,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-popup.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-search.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-text-preview.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-window.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-in-path.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
@@ -62,6 +63,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['LOCALAPPDATA'] = $local
     $info.Environment['HOME'] = $temp
     $info.Environment['TF_PROBE'] = $report
+    $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['PATH'] = $SearchPath
     foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
@@ -279,7 +281,50 @@ Test-LaunchCase '還原個人導覽快捷鍵與解除綁定' {
         [IO.File]::Delete($settings)
     }
 }
-$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e'; FindInPath='C-S-f' }
+# 在指定工作階段核對工具窗操作，其他案例保留原先的觀察方式。
+function Assert-LaunchFindWindow($View, [string]$Mapping) {
+    $dock = $View.dock
+    if (!$dock.$Mapping -or !$dock.hidden -or !$dock.button -or !$dock.opened -or
+        !$View.navigation -or $View.navigation.hasRg -or $View.diagnostic) {
+        throw "工具窗操作或鍵位錯誤 $Mapping $dock $($View.diagnostic)"
+    }
+}
+
+Test-LaunchCase '缺少 rg 時編輯區仍可用 Alt+3 開啟 Find' {
+    $script:checkFind = 'yes'
+    try {
+        $view = Read-LaunchWindow $fromFile
+        Assert-SamePath $view.file $inputFile
+        Assert-LaunchFindWindow $view 'defaults'
+    } finally {
+        $script:checkFind = $null
+    }
+}
+Test-LaunchCase '缺少 rg 且停用外掛時 Project 仍可用 Alt+3 開啟 Find' {
+    $script:checkFind = 'yes'
+    try {
+        $view = Read-LaunchWindow @('-NoPlugins')
+        if (!$view.skip -or $view.mode -ne 'traceforge-workbench-project-mode') { throw "未停用外掛或未聚焦 Project $($view.mode)" }
+        Assert-LaunchFindWindow $view 'defaults'
+    } finally {
+        $script:checkFind = $null
+    }
+}
+Test-LaunchCase '還原個人 Find 工具窗快捷鍵與解除綁定' {
+    $template = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateFindToolWindow"KEY]]]]]}'
+    $script:checkFind = 'yes'
+    try {
+        [IO.File]::WriteAllText($settings, $template.Replace('KEY', ',"C-k C-u"'))
+        Assert-LaunchFindWindow (Read-LaunchWindow $fromFile) 'custom'
+        [IO.File]::WriteAllText($settings, $template.Replace('KEY', ''))
+        Assert-LaunchFindWindow (Read-LaunchWindow $fromFile) 'unbound'
+    } finally {
+        $script:checkFind = $null
+        [IO.File]::Delete($settings)
+    }
+}
+
+$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e'; FindInPath='C-S-f'; ActivateFindToolWindow='M-3' }
 foreach ($entry in $navigationKeys.GetEnumerator()) {
     Test-LaunchCase "舊設定占用 $($entry.Key) 鍵位時提示衝突並保留原檔" {
         $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","KEY"]]]]]}'.Replace('KEY', $entry.Value)
@@ -289,6 +334,7 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
             if (!$view.settings -or !$view.navigation.defaults -or !$view.skip -or $view.windows -ne 4 -or
                 ($entry.Key -in 'GotoClass', 'GotoSymbol' -and !$view.navigation.symbols) -or
                 ($entry.Key -eq 'FindInPath' -and !$view.path.defaults) -or
+                ($entry.Key -eq 'ActivateFindToolWindow' -and !$view.dock.defaults) -or
                 $view.appearance.theme -ne 'Islands Dark' -or [IO.File]::ReadAllText($settings) -cne $data -or
                 $view.diagnostic -notmatch $entry.Key -or $view.diagnostic -notmatch 'ShowSettings' -or
                 $view.diagnostic -notmatch $entry.Value) { throw "導覽衝突處理失敗 $($view.diagnostic)" }
@@ -305,6 +351,25 @@ foreach ($stage in '載入', '啟用') {
         $reason = "跨檔搜尋${stage}失敗"
         $fault = '(error "' + $reason + '")'
         if ($stage -eq '啟用') { $fault = '(defun traceforge-find-in-path-mode (_) ' + $fault + ')' }
+        try {
+            [IO.File]::AppendAllText($module, [Environment]::NewLine + $fault)
+            $view = Read-LaunchWindow $fromFile
+            if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch $reason -or $view.windows -ne 1) {
+                throw "主視窗未顯示 $reason"
+            }
+        } finally {
+            [IO.File]::WriteAllText($module, $source)
+        }
+    }
+}
+
+foreach ($stage in '載入', '啟用') {
+    Test-LaunchCase "Find 工具窗${stage}失敗時顯示原因" {
+        $module = Join-Path $temp 'lisp/traceforge-find-window.el'
+        $source = [IO.File]::ReadAllText($module)
+        $reason = "Find 工具窗${stage}失敗"
+        $fault = '(error "' + $reason + '")'
+        if ($stage -eq '啟用') { $fault = '(defun traceforge-find-window-mode (_) ' + $fault + ')' }
         try {
             [IO.File]::AppendAllText($module, [Environment]::NewLine + $fault)
             $view = Read-LaunchWindow $fromFile
@@ -545,7 +610,7 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','settings','find','symbols',
-               'text-search','popup','search','text-preview','find-in-path')
+               'text-search','popup','search','text-preview','find-window','find-in-path')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
 $lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'

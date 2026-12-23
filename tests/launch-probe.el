@@ -75,7 +75,7 @@
     traceforge-plugins--name traceforge-workbench--px traceforge-settings-enable
     traceforge-find--document traceforge-symbols--version traceforge-text-search--target
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
-    traceforge-find-in-path--buffer)
+    traceforge-find-window--px traceforge-find-in-path--buffer)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -101,6 +101,66 @@
           :jitOff (bound-and-true-p tf-core-jit-off)
           :jitRestored (bound-and-true-p tf-plugin-jit-restored)
           :log (with-current-buffer "*Messages*" (buffer-string)))))
+
+(defconst traceforge-test-find-id "ActivateFindToolWindow" "工具窗全域動作。")
+(defconst traceforge-test-find-key "M-3" "預設的工具窗快捷鍵。")
+(defconst traceforge-test-find-custom "C-k C-u" "個人方案的工具窗快捷鍵。")
+
+(defun traceforge-test-find-rail ()
+  "從工作台左側圖示取得 Find 的滑鼠命令。"
+  (with-current-buffer (window-buffer traceforge-workbench--left)
+    (save-excursion
+      (goto-char (point-min))
+      (when-let* ((match (text-property-search-forward 'help-echo "Find" t)))
+        (key-binding [mouse-1] nil nil (prop-match-beginning match))))))
+
+(defun traceforge-test-find-button ()
+  "在未安裝 rg 的工作階段，查詢剛輸入時可送到已啟用的工具窗。"
+  (unwind-protect
+      (progn
+        (traceforge-find-in-path-open)
+        (insert "sample")
+        (with-current-buffer (traceforge-find-in-path--buffer 'footer)
+          (let ((pos (text-property-any (point-min) (point-max) 'traceforge-control 'find-window)))
+            (and pos (get-text-property pos 'mouse-face)
+                 (not (equal (get-text-property pos 'help-echo) "尚未支援"))))))
+    (traceforge-find-in-path-close)))
+
+(defun traceforge-test-find-open (key)
+  "以 KEY 或未綁鍵時的全域動作開啟工具窗，核對結果頁、入口和停用清理。"
+  (if key
+      (call-interactively (key-binding (kbd key)))
+    (traceforge-actions-execute traceforge-test-find-id))
+  (redisplay t)
+  (let* ((page (window-buffer (selected-window)))
+         (ready (and (eq page traceforge-find-window--page)
+                     (with-current-buffer page
+                       (and (string-search "Search Everywhere" (buffer-string))
+                            (string-search "Find in Files" (buffer-string))))
+                     (equal (cdr (assoc "Find" (traceforge-workbench-tools))) traceforge-test-find-id)
+                     (commandp (traceforge-test-find-rail)))))
+    (traceforge-workbench-stop)
+    (and ready (not (buffer-live-p page)) (not (traceforge-workbench-editor-window)))))
+
+(defun traceforge-test-find-window ()
+  "記錄工具窗實際鍵位。指定驗收案例才開啟工具窗，最後停用該工作台。"
+  (when (bound-and-true-p traceforge-find-window-mode)
+    (condition-case failure
+        (let* ((id traceforge-test-find-id)
+               (keys (traceforge-actions-keys id))
+               (key (car keys))
+               (blocked (eq (key-binding (kbd traceforge-test-find-key)) #'ignore))
+               (inspect (equal (getenv "TF_CHECK_FIND") "yes")))
+          (list :defaults (and (equal keys (list traceforge-test-find-key))
+                               (traceforge-test-action-key id traceforge-test-find-key))
+                :custom (and blocked (equal keys (list traceforge-test-find-custom))
+                             (traceforge-test-action-key id traceforge-test-find-custom))
+                :unbound (and blocked (not keys))
+                :hidden (and inspect (not (traceforge-test-find-rail))
+                             (not (assoc "Find" (traceforge-workbench-tools))))
+                :button (and inspect (traceforge-test-find-button))
+                :opened (and inspect (traceforge-test-find-open key))))
+      ((error quit) (list :issue (error-message-string failure))))))
 
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
@@ -149,7 +209,8 @@
                                       custom-file (car native-comp-eln-load-path)
                                       auto-save-list-file-prefix
                                       (cdar backup-directory-alist)
-                                      (cadar auto-save-file-name-transforms))))))
+                                      (cadar auto-save-file-name-transforms))
+                       :dock (traceforge-test-find-window)))))
           (write-region summary nil (concat report ".part") nil 'silent)
           (rename-file (concat report ".part") report)))
     (kill-emacs)))

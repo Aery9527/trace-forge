@@ -106,13 +106,21 @@
                                                 :foreground ,(cadr style)))
       (propertize "\ue8a5" 'face '(:family "Segoe Fluent Icons" :height 100)))))
 
+(defvar traceforge-workbench--notice-suffix nil "顯示在專案根節點之後的次要文字。")
+
+(defun traceforge-workbench--label-suffix (widget)
+  "只在專案根節點 WIDGET 的標籤末端顯示後綴。"
+  (when (and widget (equal (widget-get widget :path) traceforge-workbench--root))
+    (overlay-put (widget-get widget :button-overlay) 'after-string traceforge-workbench--notice-suffix)))
+
 (defun traceforge-workbench--create-label (widget)
   "以獨立的圖示顯示 WIDGET，避免文字按鈕覆蓋圖示字型。"
   (widget-default-create widget)
   (let ((icon (if (widget-get widget :folder)
                   (propertize "\ue8b7" 'face '(:family "Segoe Fluent Icons" :height 104))
                 (traceforge-workbench--icon (widget-get widget :path)))))
-    (overlay-put (widget-get widget :button-overlay) 'before-string (concat " " icon "  "))))
+    (overlay-put (widget-get widget :button-overlay) 'before-string (concat " " icon "  ")))
+  (traceforge-workbench--label-suffix widget))
 
 (defun traceforge-workbench-display-name (path)
   "取得 PATH 的字面名稱，磁碟機根目錄保留完整路徑。"
@@ -197,6 +205,72 @@
      (open (forward-line 1))
      (t (let ((parent (if (widget-get node :folder) (widget-get tree :parent) tree)))
           (when parent (goto-char (widget-get parent :from))))))))
+
+(defvar traceforge-workbench--notice nil "提示啟用時保存原始窗格標頭與新的提示列格式。")
+
+(defconst traceforge-workbench--notice-map
+  (define-keymap "<header-line> <down-mouse-1>" #'ignore
+                 "<header-line> <mouse-1>" #'ignore
+                 "<header-line> <drag-mouse-1>" #'ignore)
+  "提示列的非按鈕區域不接受拖曳或切換焦點。")
+
+(defun traceforge-workbench--notice-line (header)
+  "將 HEADER 的百分號及文字屬性保留在標頭，攔截留白區的拖曳。"
+  (let* ((text (replace-regexp-in-string "%" (lambda (part) (concat part part)) header t t))
+         (line (concat text (propertize " " 'display '(space :align-to right))))
+         (start 0))
+    (while (< start (length line))
+      (let ((end (next-single-property-change start 'keymap line (length line))))
+        (unless (get-text-property start 'keymap line)
+          (put-text-property start end 'keymap traceforge-workbench--notice-map line))
+        (setq start end)))
+    (list line)))
+
+(defun traceforge-workbench--sync-notice ()
+  "僅在中央顯示文件時覆蓋標頭，歡迎頁不保留提示空間。"
+  (let ((editor traceforge-workbench--editor))
+    (when (and traceforge-workbench--notice (window-live-p editor))
+      (let ((format (if (buffer-file-name (window-buffer editor))
+                        (cdr traceforge-workbench--notice)
+                      (car traceforge-workbench--notice))))
+        (unless (eq format (window-parameter editor 'header-line-format))
+          (set-window-parameter editor 'header-line-format format))))))
+
+(defun traceforge-workbench--set-header (header)
+  "以 HEADER 暫代標頭，清除時還原原本的視窗參數。"
+  (cond
+   (header
+    (let ((old (if traceforge-workbench--notice (car traceforge-workbench--notice)
+                 (window-parameter traceforge-workbench--editor 'header-line-format))))
+      (setq traceforge-workbench--notice (cons old (traceforge-workbench--notice-line header)))
+      (traceforge-workbench--sync-notice)))
+   (traceforge-workbench--notice
+    (set-window-parameter traceforge-workbench--editor 'header-line-format (car traceforge-workbench--notice))
+    (setq traceforge-workbench--notice nil)))
+  (force-mode-line-update t))
+
+(defun traceforge-workbench--set-suffix (suffix)
+  "更新專案樹的根節點 SUFFIX，不重建節點或更動選取。"
+  (setq traceforge-workbench--notice-suffix
+        (when suffix (propertize (concat " " (substring-no-properties suffix)) 'face 'shadow)))
+  (when (buffer-live-p traceforge-workbench--tree)
+    (with-current-buffer traceforge-workbench--tree
+      (save-excursion
+        (goto-char (point-min))
+        (traceforge-workbench--label-suffix (traceforge-workbench--node))))))
+
+(defun traceforge-workbench-set-notice (suffix header)
+  "以 SUFFIX 更新專案根節點後綴，並以 HEADER 更新文件提示。nil 清除對應項目。"
+  (dolist (value (list suffix header))
+    (unless (or (null value) (and (stringp value) (not (string-blank-p value))
+                                  (not (string-match-p "[\0-\37\177-\237]" value))
+                                  (not (string-match-p "[\u0080-\u009f]" value))))
+      (user-error "提示須為非空白單行文字")))
+  (when (and (or suffix header) (not (traceforge-workbench-editor-window)))
+    (user-error "請先啟用工作台"))
+  (traceforge-workbench--set-suffix suffix)
+  (traceforge-workbench--set-header header)
+  nil)
 
 (defun traceforge-workbench-focus ()
   "將焦點交回中央編輯區。"
@@ -392,6 +466,7 @@
   (traceforge-workbench-focus)
   (let ((previous (window-buffer traceforge-workbench--editor)))
     (switch-to-buffer buffer)
+    (traceforge-workbench--sync-notice)
     (unless (memq buffer traceforge-workbench--tabs)
       (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
     (traceforge-workbench--decorate)
@@ -426,6 +501,7 @@
                                traceforge-workbench--buffers)
                      (traceforge-workbench--tool "*TraceForge Home*"))))
     (switch-to-buffer welcome)
+    (traceforge-workbench--sync-notice)
     (traceforge-workbench-welcome-mode)
     (let ((inhibit-read-only t))
       (erase-buffer)
@@ -539,7 +615,10 @@
     (traceforge-workbench--fill-rail window 'left (traceforge-plugins-tools))))
 
 (defun traceforge-workbench--bottom-changed (frame)
-  "FRAME 內切換焦點或大小時，左側不一定會自行重繪。"
+  "FRAME 內切換文件、焦點或大小時，同步文件提示與左側入口。"
+  (when (and (window-live-p traceforge-workbench--editor)
+             (eq frame (window-frame traceforge-workbench--editor)))
+    (traceforge-workbench--sync-notice))
   (let ((left traceforge-workbench--left))
     (when (and (window-live-p left) (eq frame (window-frame left)))
       (traceforge-workbench--update-rail left))))
@@ -933,6 +1012,7 @@
   "從開始通知到還原版面，全程避免遞迴停用。"
   (let ((traceforge-workbench--stopping t))
     (run-hook-wrapped 'traceforge-workbench-stop-hook #'traceforge-workbench--notify-stop)
+    (traceforge-workbench-set-notice nil nil)
     (traceforge-workbench--finish-bar)
     (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id)
     (remove-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
@@ -984,14 +1064,20 @@
 (defconst traceforge-workbench--primary-height 86 "包含分頁的主欄邏輯高度。")
 (defconst traceforge-workbench--secondary-height 34 "第二欄的邏輯高度。")
 
+(defun traceforge-workbench--measure-notice ()
+  "分割窗格前先重繪提示，避免使用尚未排版的預估標頭高度。"
+  (when traceforge-workbench--notice (redisplay t)))
+
 (defun traceforge-workbench--room (secondary)
   "顯示欄位後須保留狀態列和至少三行編輯空間，SECONDARY 指定第二欄。"
+  (traceforge-workbench--measure-notice)
   (let* ((editor traceforge-workbench--editor)
          (top (if traceforge-workbench--bar 0 traceforge-workbench--primary-height))
          (extra (if (and secondary (not (cadr traceforge-workbench--bar)))
                     traceforge-workbench--secondary-height 0))
          (required (+ (traceforge-workbench--px (+ top extra))
                       (window-mode-line-height editor)
+                      (window-header-line-height editor)
                       (* 3 (frame-char-height (window-frame editor))))))
     (when (and (> (+ top extra) 0) (< (window-pixel-height editor) required))
       (user-error "視窗高度不足，請先放大視窗"))))
@@ -1175,6 +1261,7 @@
 
 (defun traceforge-workbench--new-bottom ()
   "保留編輯空間，從兩側入口之間的整個主區分出下方工具窗。"
+  (traceforge-workbench--measure-notice)
   (let* ((editor traceforge-workbench--editor)
          (frame (window-frame editor))
          (area (window-main-window frame))

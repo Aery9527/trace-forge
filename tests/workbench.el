@@ -1680,6 +1680,356 @@
                 (should (equal-including-properties before (buffer-string))))))
         (delete-window copy)))))
 
+(defconst tf-wb-note-tag "[notice]" "測試用的根節點後綴。")
+(defconst tf-wb-note-text "提示 100% %b" "含百分號及格式符號的提示。")
+(defconst tf-wb-note-button "操作" "測試用的提示按鈕。")
+(defconst tf-wb-note-height 40 "範例提示的邏輯高度。")
+
+(defun tf-wb-note-tag ()
+  "取得根節點的顯示後綴。"
+  (with-current-buffer traceforge-workbench--tree
+    (save-excursion
+      (goto-char (point-min))
+      (overlay-get (widget-get (traceforge-workbench--node) :button-overlay) 'after-string))))
+
+(defun tf-wb-note-header ()
+  "取得編輯窗格目前實際使用的提示列格式。"
+  (window-parameter (traceforge-workbench-editor-window) 'header-line-format))
+
+(defun tf-wb-note-render ()
+  "核對提示高度，回傳目前顯示的標頭。"
+  (redisplay t)
+  (let ((window (traceforge-workbench-editor-window)))
+    (should (>= (window-header-line-height window) (traceforge-workbench--px tf-wb-note-height)))
+    (format-mode-line (tf-wb-note-header) nil window (window-buffer window))))
+
+(defun tf-wb-note-show ()
+  "同時顯示兩個範例提示。"
+  (traceforge-workbench-set-notice tf-wb-note-tag (concat (traceforge-workbench--space 12 tf-wb-note-height) tf-wb-note-text)))
+
+(ert-deftest tf-workbench-notice-input ()
+  "整組檢查輸入，錯誤時保留畫面，未啟動只接受清除。"
+  (should-not (traceforge-workbench-set-notice nil nil))
+  (should-error (traceforge-workbench-set-notice tf-wb-note-tag nil) :type 'user-error)
+  (should-error (traceforge-workbench-set-notice nil tf-wb-note-text) :type 'user-error)
+  (tf-workspace t
+    (should-not (tf-wb-note-show))
+    (let ((header (tf-wb-note-header)) (tag (tf-wb-note-tag)))
+      (dolist (invalid '(3 t ("x") "" "  " "x\ty" "x\ny" "x\ry" "x\0y" "x\177y"))
+        (should-error (traceforge-workbench-set-notice invalid nil) :type 'user-error)
+        (should-error (traceforge-workbench-set-notice nil invalid) :type 'user-error)
+        (should (equal tag (tf-wb-note-tag)))
+        (should (eq header (tf-wb-note-header)))))))
+
+(ert-deftest tf-workbench-notice-root ()
+  "根節點重建或專案樹隱藏時，僅在根上保留一份純文字後綴。"
+  (tf-workspace nil
+    (let ((dir (traceforge-workbench-selected-directory)) (before (buffer-string))
+          (wanted (concat " " tf-wb-note-tag)))
+      (traceforge-workbench-set-notice (propertize tf-wb-note-tag 'help-echo "ignore") nil)
+      (should-not (get-text-property 1 'help-echo (tf-wb-note-tag)))
+      (should (get-text-property 1 'face (tf-wb-note-tag)))
+      (should (equal wanted (tf-wb-note-tag)))
+      (should (equal before (buffer-string)))
+      (dotimes (_ 2)
+        (traceforge-workbench-visit)
+        (should (equal wanted (tf-wb-note-tag)))
+        (should (equal dir (traceforge-workbench-selected-directory))))
+      (tf-wb-key "<down>")
+      (tf-wb-key "<right>")
+      (should-not (overlay-get (widget-get (traceforge-workbench--node) :button-overlay) 'after-string))
+      (let ((pos (point)) (contents (buffer-string)) (selected (traceforge-workbench-selected-directory)))
+        (tf-wb-key "M-1")
+        (tf-wb-note-show)
+        (tf-wb-key "M-1")
+        (should (equal wanted (tf-wb-note-tag)))
+        (traceforge-workbench-set-notice nil tf-wb-note-text)
+        (should-not (tf-wb-note-tag))
+        (should (equal contents (buffer-string)))
+        (should (= pos (point)))
+        (should (equal selected (traceforge-workbench-selected-directory)))))))
+
+(ert-deftest tf-workbench-notice-controls ()
+  "保留百分號、按鈕與提示，不允許從空白處拖曳調整高度。"
+  (tf-workspace t
+    (let* (clicked
+           (map (define-keymap "<header-line> <down-mouse-1>" #'ignore
+                               "<header-line> <mouse-1>" (lambda () (interactive) (setq clicked t))))
+           (button (propertize tf-wb-note-button 'help-echo tf-wb-note-tag 'keymap map))
+           (raw (concat (traceforge-workbench--space 12 tf-wb-note-height) tf-wb-note-text "  " button))
+           (snapshot (copy-sequence raw)))
+      (traceforge-workbench-set-notice nil raw)
+      (should (equal-including-properties raw snapshot))
+      (let* ((line (tf-wb-note-render)) (pos (string-search tf-wb-note-button line))
+             (keymap (get-text-property pos 'keymap line)))
+        (should (string-search tf-wb-note-text line))
+        (should (equal tf-wb-note-tag (get-text-property pos 'help-echo line)))
+        (call-interactively (lookup-key keymap [header-line mouse-1]))
+        (should clicked)
+        (dolist (index (list 0 (1- pos) (1- (length line))))
+          (let ((key (get-text-property index 'keymap line)))
+            (should (eq #'ignore (lookup-key key [header-line down-mouse-1])))))))))
+
+(ert-deftest tf-workbench-notice-tabs ()
+  "切換分頁、原生分頁選取、重載及主模式變動後仍顯示，歡迎頁不留空列。"
+  (tf-workspace nil
+    (let ((editor (traceforge-workbench-editor-window)))
+      (tf-wb-note-show)
+      (redisplay t)
+      (should (zerop (window-header-line-height editor)))
+      (traceforge-workbench-open first)
+      (should (string-search tf-wb-note-text (tf-wb-note-render)))
+      (traceforge-workbench-open other)
+      (should (string-search tf-wb-note-text (tf-wb-note-render)))
+      (tab-line-select-tab-buffer (get-file-buffer first) editor)
+      (should (eq (get-file-buffer first) (window-buffer editor)))
+      (should (string-search tf-wb-note-text (tf-wb-note-render)))
+      (dolist (kind tf-wb-reloads)
+        (tf-wb-reload kind)
+        (should (string-search tf-wb-note-text (tf-wb-note-render))))
+      (traceforge-workbench-close)
+      (should (string-search tf-wb-note-text (tf-wb-note-render)))
+      (traceforge-workbench-close)
+      (redisplay t)
+      (should (zerop (window-header-line-height editor)))
+      (should (tf-wb-note-tag))
+      (traceforge-workbench-open first)
+      (should (string-search tf-wb-note-text (tf-wb-note-render))))))
+
+(defun tf-wb-note-focus ()
+  "改變或清除提示都不得影響現有焦點、選取與分頁紀錄。"
+  (let ((window (selected-window)) (file (current-buffer)) (pos (point))
+        (tabs (traceforge-workbench-tabs)) (recent (traceforge-workbench-history)) (edited (traceforge-workbench-history t))
+        (mark-before (mark t)) (active mark-active) (tick (buffer-modified-tick)))
+    (dolist (notice (list #'tf-wb-note-show (lambda () (traceforge-workbench-set-notice nil nil))))
+      (funcall notice)
+      (redisplay t)
+      (should (eq window (selected-window)))
+      (should (eq file (current-buffer)))
+      (should (= pos (point)))
+      (should (equal mark-before (mark t)))
+      (should (eq active mark-active))
+      (should (= tick (buffer-modified-tick)))
+      (should (equal tabs (traceforge-workbench-tabs)))
+      (should (equal recent (traceforge-workbench-history)))
+      (should (equal edited (traceforge-workbench-history t))))))
+
+(ert-deftest tf-workbench-notice-focus ()
+  "提示更新不移動編輯區、專案樹、輸入列或下方工具的焦點。"
+  (tf-wb-bottom
+    (push-mark (point-max) t t)
+    (tf-wb-note-focus)
+    (tf-wb-key "M-1")
+    (tf-wb-note-focus)
+    (traceforge-workbench-focus)
+    (tf-wb-fields
+      (traceforge-workbench-show-bar query)
+      (tf-wb-note-focus)
+      (traceforge-workbench-hide-bar))
+    (tf-wb-register-bottom)
+    (tf-wb-key tf-wb-bottom-key)
+    (should (eq main (current-buffer)))
+    (tf-wb-note-focus)))
+
+(ert-deftest tf-workbench-notice-bars ()
+  "交錯開啟單列、雙列與下方工具，提示只在編輯器上方。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (tf-wb-fields
+      (tf-wb-note-show)
+      (let ((bar (traceforge-workbench-show-bar query)))
+        (tf-wb-check-bar tf-wb-one-row)
+        (should (zerop (window-header-line-height bar)))
+        (should (string-search tf-wb-note-text (tf-wb-note-render)))
+        (tf-wb-key tf-wb-bottom-key)
+        (should (eq main (current-buffer)))
+        (should (string-search tf-wb-note-text (tf-wb-note-render)))
+        (traceforge-workbench-hide-bar)
+        (traceforge-workbench-show-bar query replacement)
+        (tf-wb-check-bar tf-wb-two-rows)
+        (should (string-search tf-wb-note-text (tf-wb-note-render)))
+        (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+        (should (string-search tf-wb-note-text (tf-wb-note-render)))
+        (traceforge-workbench-hide-bar)
+        (should (string-search tf-wb-note-text (tf-wb-note-render)))))))
+
+(defconst tf-wb-note-second 34 "輸入列第二欄的邏輯高度。")
+
+(defun tf-wb-note-check-limit (editor)
+  "確認 EDITOR 的標頭高度與第二欄邊界可分辨舊門檻。"
+  (let* ((head (window-header-line-height editor))
+         (remaining (- (window-body-height editor t) (traceforge-workbench--px tf-wb-note-second)))
+         (lines (* 3 (frame-char-height))))
+    (should (>= head (traceforge-workbench--px tf-wb-note-height)))
+    (should (< 0 remaining lines))
+    (should (>= (+ head remaining) lines))))
+
+(ert-deftest tf-workbench-notice-room ()
+  "加第二列後若不足三行，拒絕新增並保留原畫面。"
+  (tf-workspace t
+    (tf-wb-fields
+      (tf-wb-note-show)
+      (let* ((bar (traceforge-workbench-show-bar query))
+             (_ (redisplay t))
+             (width (frame-text-width)) (height (frame-text-height)))
+        (unwind-protect
+            (progn
+              (set-frame-size nil width
+                              (+ (- height (window-body-height editor t))
+                                 (traceforge-workbench--px tf-wb-note-second) (* 2 (frame-char-height))) t)
+              (redisplay t)
+              (tf-wb-note-check-limit editor)
+              (should-error (traceforge-workbench-show-bar query replacement) :type 'user-error)
+              (should (eq bar (selected-window)))
+              (should-not (get-buffer-window replacement))
+              (should (string-search tf-wb-note-text (tf-wb-note-render))))
+          (set-frame-size nil width height t)
+          (redisplay t))))))
+
+(ert-deftest tf-workbench-notice-restore ()
+  "提示只暫時遮住原標頭，更新後綴可獨立清除標頭。"
+  (tf-workspace t
+    (let ((prior '("Original")) (personal '("Document")))
+      (setq-local header-line-format personal)
+      (set-window-parameter nil 'header-line-format prior)
+      (tf-wb-note-show)
+      (traceforge-workbench-set-notice nil tf-wb-note-text)
+      (should-not (tf-wb-note-tag))
+      (should (equal tf-wb-note-text (string-trim-right (format-mode-line (tf-wb-note-header)))))
+      (should (eq header-line-format personal))
+      (traceforge-workbench-set-notice tf-wb-note-tag nil)
+      (should (tf-wb-note-tag))
+      (should (eq prior (tf-wb-note-header)))
+      (set-window-parameter nil 'header-line-format nil)
+      (tf-wb-note-show)
+      (traceforge-workbench-set-notice nil nil)
+      (should-not (tf-wb-note-header))
+      (should (eq header-line-format personal)))))
+
+(ert-deftest tf-workbench-notice-stop ()
+  "停用通知仍可查到提示，接著清除並還原，重啟不殘留。"
+  (tf-workspace t
+    (let ((prior '("Before")) seen)
+      (set-window-parameter nil 'header-line-format prior)
+      (tf-wb-note-show)
+      (let ((traceforge-workbench-stop-hook (list (lambda () (setq seen (tf-wb-note-tag))))))
+        (traceforge-workbench-stop))
+      (should seen)
+      (should (equal prior (window-parameter nil 'header-line-format)))
+      (set-window-parameter nil 'header-line-format nil)
+      (traceforge-workbench-start root (get-file-buffer first))
+      (should-not (tf-wb-note-tag))
+      (should-not (tf-wb-note-header)))))
+
+(ert-deftest tf-workbench-notice-failed-start ()
+  "啟動途中設定提示後發生錯誤，還原原始標頭並清除提示。"
+  (tf-workspace t
+    (traceforge-workbench-stop)
+    (let ((prior '("Before")) (setup (symbol-function 'traceforge-workbench--setup)) ready)
+      (set-window-parameter nil 'header-line-format prior)
+      (cl-letf (((symbol-function 'traceforge-workbench--setup)
+                 (lambda () (funcall setup) (tf-wb-note-show) (setq ready t) (error "測試中止"))))
+        (should-error (traceforge-workbench-start root (get-file-buffer first))))
+      (should ready)
+      (should (equal prior (window-parameter nil 'header-line-format)))
+      (set-window-parameter nil 'header-line-format nil)
+      (traceforge-workbench-start root (get-file-buffer first))
+      (should-not (tf-wb-note-tag))
+      (should-not (tf-wb-note-header)))))
+
+(defmacro tf-wb-note-limit (editor needed &rest body)
+  "縮小 EDITOR 至預留提示後略低於 NEEDED，顯示提示後直接執行 BODY。"
+  (declare (indent 2))
+  `(progn
+     (redisplay t)
+     (let* ((width (frame-text-width)) (height (frame-text-height))
+            (notice (traceforge-workbench--px tf-wb-note-height))
+            (minimum ,needed)
+            (target (- (+ minimum notice) (round (* 0.5 (frame-char-height)))))
+            (focus (selected-window)))
+       (unwind-protect
+           (progn
+             (set-frame-size nil width (+ (- height (window-body-height ,editor t)) target) t)
+             (redisplay t)
+             (should (>= (window-body-height ,editor t) minimum))
+             (let ((windows (window-list)) (edges (window-pixel-edges ,editor)))
+               (tf-wb-note-show)
+               ,@body
+               (should (eq focus (selected-window)))
+               (should (equal windows (window-list)))
+               (should (equal edges (window-pixel-edges ,editor)))
+               (should (string-search tf-wb-note-text (tf-wb-note-render)))
+               (should (< (window-body-height ,editor t) minimum))))
+         (set-frame-size nil width height t)
+         (redisplay t)))))
+
+(ert-deftest tf-workbench-notice-pending-bar ()
+  "提示尚未重繪就加第二欄，仍須保留完整提示與三行編輯高度。"
+  (tf-workspace t
+    (tf-wb-fields
+      (traceforge-workbench-show-bar query)
+      (tf-wb-note-limit editor (+ (traceforge-workbench--px tf-wb-note-second) (* 3 (frame-char-height)))
+        (should-error (traceforge-workbench-show-bar query replacement) :type 'user-error)
+        (should-not (get-buffer-window replacement))))))
+
+(ert-deftest tf-workbench-notice-pending-bottom ()
+  "提示尚未重繪就開下方工具，工具標頭與上下各三行均須保留。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (tf-wb-note-limit center (+ (traceforge-workbench--px 42) (* 6 (frame-char-height)))
+      (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id main preview) :type 'user-error)
+      (should-not (get-buffer-window main)))))
+
+(ert-deftest tf-workbench-notice-native ()
+  "從歡迎頁直接切換到未列入分頁的檔案，再切回非文件，不留空列。"
+  (tf-workspace nil
+    (traceforge-workbench-focus)
+    (let ((welcome (current-buffer)) (file (find-file-noselect first)))
+      (tf-wb-note-show)
+      (switch-to-buffer file)
+      (should-not (memq file (traceforge-workbench-tabs)))
+      (should (string-search tf-wb-note-text (tf-wb-note-render)))
+      (switch-to-buffer welcome)
+      (redisplay t)
+      (should-not (tf-wb-note-header))
+      (should (zerop (window-header-line-height))))))
+
+(ert-deftest tf-workbench-notice-controls-c1 ()
+  "拒絕 Unicode 與單位元組的 C1 控制字元，保留兩項提示。"
+  (tf-workspace t
+    (traceforge-workbench-set-notice "x\u00a0y" "x\u00a0y")
+    (should (string-match-p "x\u00a0y" (tf-wb-note-tag)))
+    (should (string-match-p "x\u00a0y" (format-mode-line (tf-wb-note-header))))
+    (tf-wb-note-show)
+    (let ((header (tf-wb-note-header)) (tag (tf-wb-note-tag)))
+      (dolist (invalid '("x\u0085y" "x\u009fy" "x\237y"))
+        (should-error (traceforge-workbench-set-notice invalid nil) :type 'user-error)
+        (should-error (traceforge-workbench-set-notice nil invalid) :type 'user-error)
+        (should (equal tag (tf-wb-note-tag)))
+        (should (eq header (tf-wb-note-header)))))))
+
+(ert-deftest tf-workbench-notice-lost-editor ()
+  "原生新分頁刪除編輯窗格後，停用仍還原標頭，重啟不殘留提示。"
+  (tf-workspace t
+    (let* ((editor (selected-window)) (prior '("Before"))
+           (old (window-parameter editor 'header-line-format))
+           (tabs (frame-parameter nil 'tabs)))
+      (unwind-protect
+          (progn
+            (set-window-parameter editor 'header-line-format prior)
+            (tf-wb-note-show)
+            (tab-bar-new-tab)
+            (should-not (window-live-p editor))
+            (traceforge-workbench-stop)
+            (let ((restored (eq editor (selected-window)))
+                  (header (window-parameter editor 'header-line-format)))
+              (traceforge-workbench-start root (get-file-buffer first))
+              (should (equal (list restored header (tf-wb-note-tag) (tf-wb-note-header))
+                             (list t prior nil prior)))))
+        (traceforge-workbench-stop)
+        (set-window-parameter editor 'header-line-format old)
+        (set-frame-parameter nil 'tabs tabs)))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

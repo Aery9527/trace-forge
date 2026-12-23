@@ -407,6 +407,85 @@
                        (list '((0 . 3)) (if (= limit 3) '((0 . 3) (3 . 6))
                                          '((0 . 3) (3 . 6) (6 . 9))))))))))
 
+(defun tf-text-utf8-size (text)
+  "計算 TEXT 編成沒有 BOM 的 UTF-8 後佔用的位元組數。"
+  (length (encode-coding-string text 'utf-8-unix)))
+
+(defun tf-text-cut (result count)
+  "確認 RESULT 回報正常截斷，保留 COUNT 個命中且未略過任何列。"
+  (should (eq t (plist-get result :truncated)))
+  (should-not (plist-get result :problem))
+  (should (= 0 (plist-get result :skipped)))
+  (should (= count (plist-get result :count)))
+  (plist-get result :rows))
+
+(ert-deftest tf-text-bytes-invalid ()
+  "有指定容量時只接受正整數，檢查在啟動行程之前完成。"
+  (tf-text-fixture
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (ert-fail "不該啟動"))))
+      (dolist (limit '(0 -1 0.5 "3" t))
+        (should-error (traceforge-text-search-start
+                       (tf-text-input tf-text-query :byte-limit limit) #'ignore) :type 'user-error)))))
+
+(ert-deftest tf-text-bytes-unicode ()
+  "同列多筆共用一份完整路徑與行文，計 UTF-8 位元組，不計 CRLF。"
+  (tf-text-fixture
+    (let* ((text (concat "甲😀" tf-text-query tf-text-query))
+           (file (tf-text-write "測試😀.txt" (concat text "\r\n")))
+           (size (+ (tf-text-utf8-size file) 3 4 6)))
+      (dolist (limit (list size nil))
+        (let ((rows (tf-text-success tf-text-query :byte-limit limit)))
+          (should (equal (mapcar #'traceforge-text-row-file rows) (list file)))
+          (should (equal (traceforge-text-row-ranges (car rows)) '((2 . 5) (5 . 8))))))
+      (should-not (tf-text-cut (tf-text-run (tf-text-input tf-text-query :byte-limit (1- size))) 0)))))
+
+(ert-deftest tf-text-bytes-lines ()
+  "同檔每列都計路徑，第二列放不下即停止，不補上較短的末列。"
+  (tf-text-fixture
+    (let* ((line (concat tf-text-query "\n"))
+           (file (tf-text-write tf-text-name (concat line tf-text-query line tf-text-query)))
+           (one (+ (tf-text-utf8-size file) 3)))
+      (dolist (limit (list one (* 2 one)))
+        (let* ((result (tf-text-run (tf-text-input tf-text-query :byte-limit limit)))
+               (rows (tf-text-cut result 1)))
+          (should (equal (mapcar #'traceforge-text-row-line rows) '(1)))))
+      (should (= 3 (length (tf-text-success tf-text-query :byte-limit (+ (* 3 one) 3))))))))
+
+(ert-deftest tf-text-bytes-count ()
+  "命中筆數上限能保留同列部分範圍，但容量也不足時整列拒絕。"
+  (tf-text-fixture
+    (let* ((file (tf-text-write tf-text-name (concat tf-text-query "\n" tf-text-query tf-text-query)))
+           (total (+ (* 2 (tf-text-utf8-size file)) 9)))
+      (dolist (limit (list total (1- total)))
+        (let* ((result (tf-text-run (tf-text-input tf-text-query :limit 2 :byte-limit limit)))
+               (rows (tf-text-cut result (if (= total limit) 2 1))))
+          (should (equal (mapcar #'traceforge-text-row-ranges rows)
+                         (if (= total limit) '(((0 . 3)) ((0 . 3))) '(((0 . 3)))))))))))
+
+(ert-deftest tf-text-bytes-excluded ()
+  "略過非文字列與排除的檔名不消耗容量，剛好用滿仍會檢查後續命中。"
+  (tf-text-fixture
+    (let* ((file (tf-text-write tf-text-name (concat "中文" tf-text-query "\n" tf-text-query "\n") 'cp950))
+           (limit (+ (tf-text-utf8-size file) 3)))
+      (tf-text-write tf-text-long-name (concat (make-string 120 ?a) tf-text-query))
+      (dolist (size (list limit (1- limit)))
+        (let ((result (tf-text-run (tf-text-input tf-text-query :mask "*.txt" :byte-limit size))))
+          (should-not (plist-get result :problem))
+          (should (= (plist-get result :skipped) 1))
+          (should (= (plist-get result :count) (if (= size limit) 1 0)))
+          (should (eq (plist-get result :truncated) (< size limit)))
+          (should (equal (mapcar #'traceforge-text-row-line (plist-get result :rows))
+                         (when (= size limit) '(2)))))))))
+
+(ert-deftest tf-text-bytes-empty-range ()
+  "未換行末列的零寬命中仍須保留完整原文與路徑。"
+  (tf-text-fixture
+    (let* ((file (tf-text-write tf-text-name tf-text-query))
+           (limit (+ (tf-text-utf8-size file) 3))
+           (rows (tf-text-success tf-text-end :regexp t :byte-limit limit)))
+      (should (equal (mapcar #'traceforge-text-row-ranges rows) '(((3 . 3)))))
+      (should-not (tf-text-cut (tf-text-run (tf-text-input tf-text-end :regexp t :byte-limit (1- limit))) 0)))))
+
 (ert-deftest tf-text-concurrent ()
   "並行搜尋的結果互相獨立。完成後重複取消不再通知。"
   (tf-text-fixture

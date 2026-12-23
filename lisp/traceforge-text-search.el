@@ -4,8 +4,8 @@
 (require 'subr-x)
 
 (cl-defstruct traceforge-text-request
-  "搜尋目錄、單行查詢與命中上限必填。大小寫、完整單字、正規式、遮罩和限本層預設關閉。"
-  directory query limit case-sensitive word regexp mask top-only)
+  "搜尋目錄、單行查詢與命中上限必填。其餘開關、遮罩和保留容量限制預設關閉。"
+  directory query limit case-sensitive word regexp mask top-only byte-limit)
 
 (cl-defstruct traceforge-text-row
   "命中行的完整路徑、行號、無換行原文與從零起算的字元範圍。"
@@ -65,6 +65,9 @@
   (let ((limit (traceforge-text-request-limit request)))
     (unless (and (integerp limit) (> limit 0))
       (user-error "請指定正整數命中上限")))
+  (let ((bytes (traceforge-text-request-byte-limit request)))
+    (unless (or (null bytes) (and (integerp bytes) (> bytes 0)))
+      (user-error "保留容量須為正整數位元組數")))
   (unless (cl-every #'booleanp (list (traceforge-text-request-case-sensitive request)
                                     (traceforge-text-request-regexp request)
                                     (traceforge-text-request-word request)
@@ -83,8 +86,8 @@
       patterns)))
 
 (cl-defstruct (traceforge-text--job (:conc-name traceforge-text--))
-  "一次查詢的原始根目錄、命中上限、完成函式與行程。取消或完成後不再持有回呼。"
-  root limit regexp filter excluded callback process stderr ready exit closed
+  "一次查詢的目錄、命中上限、剩餘容量、回呼與行程。取消或完成後釋放回呼。"
+  root limit bytes-left regexp filter excluded callback process stderr ready exit closed
   (fragment "") rows (count 0) (skipped 0) dropping truncated invalid (diagnostic "") write-error)
 
 (defun traceforge-text-search--dispose (job)
@@ -189,6 +192,17 @@
     (error "命中事件缺少命中範圍"))
   (list (cons (length raw) (length raw))))
 
+(defun traceforge-text-search--keep (job row)
+  "將 ROW 存入 JOB 並扣除可選的保留容量，放不下整列時標記截斷。"
+  (let* ((left (traceforge-text--bytes-left job))
+         (cost (when left (+ (string-bytes (traceforge-text-row-file row))
+                             (string-bytes (traceforge-text-row-text row))))))
+    (if (and left (> cost left))
+        (setf (traceforge-text--truncated job) t)
+      (when left (cl-decf (traceforge-text--bytes-left job) cost))
+      (cl-incf (traceforge-text--count job) (length (traceforge-text-row-ranges row)))
+      (push row (traceforge-text--rows job)))))
+
 (defun traceforge-text-search--match (job data)
   "將一行命中事件 DATA 登記在 JOB。"
   (let* ((name (plist-get (plist-get data :path) :text))
@@ -209,11 +223,9 @@
                                               (seq (or bos "/") ".." (or "/" eos)))) path)))
       (error "命中項目缺少有效的來源或位置"))
     (when ranges
-      (cl-incf (traceforge-text--count job) (length ranges))
-      (push (make-traceforge-text-row :file (concat (traceforge-text--root job)
-                                                     (string-remove-prefix "./" path))
-                                      :line line :text text :ranges ranges)
-            (traceforge-text--rows job)))
+      (let ((file (concat (traceforge-text--root job) (string-remove-prefix "./" path))))
+        (traceforge-text-search--keep
+         job (make-traceforge-text-row :file file :line line :text text :ranges ranges))))
     (when more (setf (traceforge-text--truncated job) t))))
 
 (defun traceforge-text-search--record (job data)
@@ -358,6 +370,7 @@
          (directory (traceforge-text-search-directory root))
          (job (make-traceforge-text--job :root (file-name-as-directory root)
                                          :limit (traceforge-text-request-limit request)
+                                         :bytes-left (traceforge-text-request-byte-limit request)
                                          :regexp (traceforge-text-request-regexp request)
                                          :filter (traceforge-text-search--filter patterns)
                                          :callback callback))

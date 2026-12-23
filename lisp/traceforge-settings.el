@@ -1,6 +1,7 @@
 ;;; traceforge-settings.el --- 設定視窗 -*- lexical-binding: t; -*-
 (require 'traceforge-actions)
 (require 'traceforge-plugins)
+(require 'traceforge-trust)
 (require 'traceforge-appearance)
 (require 'json)
 (require 'button)
@@ -23,6 +24,15 @@
 (defvar traceforge-settings--baseline nil "開啟或上次套用時的鍵位方案。")
 (defvar traceforge-settings--buffers nil "關閉設定時應清除的緩衝區。")
 (defvar traceforge-settings--scale 1.0 "顯示器的實體與邏輯像素比例。")
+
+(defvar traceforge-settings--locations nil "獨立捲動的信任位置清單窗格。")
+(defvar traceforge-settings--records 'unread "信任位置頁開啟時的記錄，未讀取時為 unread，無法讀取時為 failed。")
+(defvar traceforge-settings--changes nil "尚未套用的目錄選擇，由新到舊排列。")
+(defvar traceforge-settings--selected nil "目前選取的信任位置鍵。")
+(defvar traceforge-settings--notice nil "移除後的上層信任提示。")
+(defvar traceforge-settings--issue nil "信任位置頁最近一次讀寫錯誤。")
+(defvar traceforge-settings--sent nil "本次開窗是否曾送出信任變更。")
+(defvar traceforge-settings--preferences nil "開窗或上次保存時個人偏好的序列化內容。")
 
 (defun traceforge-settings-enable ()
   "核心動作就緒後註冊 Settings 並載入個人設定，無效檔案保留供修復。"
@@ -109,6 +119,7 @@
 (defvar traceforge-settings--plugin nil "右欄選定的外掛。")
 (defconst traceforge-settings--pages
   '((appearance "Appearance" "Appearance & Behavior" "Theme Editor color scheme")
+    (locations "Trusted Locations" "Appearance & Behavior" "Project Trust Safe Mode")
     (keymap "Keymap" nil "Keyboard Shortcut Mouse")
     (font "Font" "Editor" "Size")
     (scheme "Color Scheme" "Editor" "Colors")
@@ -129,7 +140,7 @@
   "切換到 PAGE 並更新導覽選取狀態。"
   (setq traceforge-settings--page page)
   (traceforge-settings--render)
-  (select-window traceforge-settings--pane))
+  (select-window (if (eq page 'locations) traceforge-settings--locations traceforge-settings--pane)))
 
 (defun traceforge-settings--nav-item (entry)
   "加入 ENTRY 對應的設定頁按鈕。"
@@ -353,18 +364,169 @@
     (mapc #'traceforge-settings--plugin-row rows)
     (traceforge-settings--plugin-details current)))
 
+(defun traceforge-settings--locations-reset ()
+  "結束本次信任位置編輯，清除選取與未保存的草稿。"
+  (setq traceforge-settings--records 'unread traceforge-settings--changes nil traceforge-settings--selected nil
+        traceforge-settings--notice nil traceforge-settings--issue nil traceforge-settings--sent nil))
+
+(defun traceforge-settings--read-locations (&optional saved)
+  "讀取目前記錄。SAVED 表示先前的寫入已完成。"
+  (setq traceforge-settings--changes nil traceforge-settings--selected nil traceforge-settings--notice nil traceforge-settings--issue nil)
+  (condition-case failure
+      (setq traceforge-settings--records (traceforge-trust-locations))
+    (error
+     (setq traceforge-settings--records 'failed
+           traceforge-settings--issue (concat (when saved "信任已保存，重新讀取失敗。")
+                            (error-message-string failure))))))
+
+(defun traceforge-settings--location-name (dir)
+  "將目錄鍵 DIR 顯示成 Windows 路徑，保留磁碟根斜線。"
+  (subst-char-in-string ?/ ?\\ (if (= (length dir) 3) dir (substring dir 0 -1))))
+
+(defun traceforge-settings--draft ()
+  "取得本次編輯後的全部明確選擇，保留預覽供上層判定。"
+  (when (listp traceforge-settings--records)
+    (append (seq-filter #'cdr traceforge-settings--changes)
+            (seq-remove (lambda (row) (assoc (car row) traceforge-settings--changes #'string-equal-ignore-case))
+                        traceforge-settings--records))))
+
+(defun traceforge-settings--trusted ()
+  "回傳草稿中可見的信任目錄，包含目前禁止新增的舊記錄。"
+  (cl-loop for (dir . choice) in (traceforge-settings--draft) when (eq choice 'trusted) collect dir))
+
+(defun traceforge-settings--revert ()
+  "只捨棄信任位置草稿，重新讀取磁碟。"
+  (traceforge-settings--read-locations)
+  (traceforge-settings--page 'locations))
+
+(defun traceforge-settings--list-close ()
+  "離開信任位置時回收專用清單窗格及緩衝區。"
+  (when (window-live-p traceforge-settings--locations)
+    (let ((buffer (window-buffer traceforge-settings--locations)))
+      (delete-window traceforge-settings--locations)
+      (setq traceforge-settings--locations nil traceforge-settings--buffers (delq buffer traceforge-settings--buffers))
+      (kill-buffer buffer)))
+  (when (window-live-p traceforge-settings--pane)
+    (with-current-buffer (window-buffer traceforge-settings--pane)
+      (setq truncate-lines t)
+      (kill-local-variable 'bidi-display-reordering))))
+
+(defun traceforge-settings--list-open ()
+  "使長清單與上方說明和工具列分開捲動，只在清單內綁定選取按鍵。"
+  (unless (window-live-p traceforge-settings--locations)
+    (let ((window-min-height 1) (window-resize-pixelwise t))
+      (setq traceforge-settings--locations (traceforge-settings--section (split-window traceforge-settings--pane nil 'below) " *Trusted Locations*")))
+    (set-window-fringes traceforge-settings--locations (traceforge-settings--px 16) (traceforge-settings--px 10))
+    (with-current-buffer (window-buffer traceforge-settings--locations)
+      (face-remap-add-relative 'fringe 'default)
+      (setq-local truncate-lines nil line-spacing (traceforge-settings--px 3) bidi-display-reordering nil)
+      (use-local-map (copy-keymap (current-local-map)))
+      (dolist (key '([up] [down] [home] [end]))
+        (local-set-key key #'traceforge-settings--move))
+      (local-set-key (kbd "M-<delete>") #'traceforge-settings--remove-location))))
+
+(defun traceforge-settings--list-size ()
+  "依標題、說明和錯誤文字高度調整兩個窗格，為清單保留空間。"
+  (let* ((top traceforge-settings--pane) (size (window-pixel-height top))
+         (height (cdr (window-text-pixel-size top (point-min) (point-max))))
+         (limit (- (+ size (window-pixel-height traceforge-settings--locations)) (traceforge-settings--px 56)))
+         (goal (min limit (max (traceforge-settings--px 107) height)))
+         (window-min-height 1) (window-resize-pixelwise t))
+    (when (> goal 0)
+      (window-resize top (window-resizable top (- goal size) nil nil t) nil nil t))))
+
+(defun traceforge-settings--location-row (dir)
+  "在目前清單加入 DIR 的選取按鈕。"
+  (let ((name (traceforge-settings--location-name dir)))
+    (traceforge-settings--button
+     (concat (traceforge-settings--space 3 18) name (unless (traceforge-trust-allowed-p dir) "  (Invalid)")
+             (propertize " " 'display '(space :align-to (- right 1))))
+     (lambda () (traceforge-settings--select-location dir))
+     (if (equal dir traceforge-settings--selected) 'highlight 'default))
+    (insert "\n")))
+
+(defun traceforge-settings--rows ()
+  "保留清單頂端位置並讓選取列可見。"
+  (let ((start (window-start traceforge-settings--locations)) (dirs (traceforge-settings--trusted)) selected)
+    (traceforge-settings--draw traceforge-settings--locations
+      (when (and (not dirs) (not (eq traceforge-settings--records 'failed)))
+        (insert (traceforge-settings--space 1 (min 248 (round (/ (window-pixel-height traceforge-settings--locations) (* 2 traceforge-settings--scale)))))
+                (propertize " " 'display '(space :align-to (- center 7)))
+                (propertize "Nothing to show" 'face 'shadow)))
+      (dolist (dir dirs)
+        (when (equal dir traceforge-settings--selected) (setq selected (point)))
+        (traceforge-settings--location-row dir)))
+    (with-selected-window traceforge-settings--locations
+      (goto-char (or selected (point-min)))
+      (set-window-start nil (min start (point-max)) t)
+      (when (and selected (not (pos-visible-in-window-p selected)))
+        (recenter (if (< selected start) 0 -1))))))
+
+(defun traceforge-settings--select-location (dir)
+  "選取 DIR 並保持焦點在清單。"
+  (setq traceforge-settings--selected dir)
+  (traceforge-settings--render)
+  (select-window traceforge-settings--locations))
+
+(defun traceforge-settings--move ()
+  "使用方向鍵、Home 或 End 單選位置。"
+  (interactive)
+  (let* ((dirs (traceforge-settings--trusted))
+         (index (seq-position dirs traceforge-settings--selected))
+         (last (1- (length dirs))))
+    (when dirs
+      (traceforge-settings--select-location
+       (nth (pcase last-command-event
+              ('home 0) ('end last)
+              ('up (max 0 (1- (or index 1))))
+              (_ (min last (1+ (or index -1)))))
+            dirs)))))
+
+(defun traceforge-settings--remove-location ()
+  "移除選取位置。若仍有上層授權，提示其路徑。"
+  (interactive)
+  (when-let* ((dir traceforge-settings--selected) (dirs (traceforge-settings--trusted)) (index (seq-position dirs dir)))
+    (push (cons dir nil) traceforge-settings--changes)
+    (let ((match (traceforge-trust-match dir (traceforge-settings--draft))))
+      (setq traceforge-settings--notice
+            (when (eq (car match) 'trusted)
+              (concat "仍由上層目錄信任  " (traceforge-settings--location-name (cdr match))))))
+    (traceforge-settings--select-location (or (nth (1+ index) dirs) (and (> index 0) (nth (1- index) dirs))))))
+
+(defun traceforge-settings--location-page ()
+  "顯示信任位置說明、復原及移除工具列。"
+  (when (eq traceforge-settings--records 'unread) (traceforge-settings--read-locations))
+  (traceforge-settings--list-open)
+  (setq-local truncate-lines nil bidi-display-reordering nil)
+  (when (or traceforge-settings--changes traceforge-settings--issue)
+    (insert "    ")
+    (traceforge-settings--button "Revert changes" #'traceforge-settings--revert 'link))
+  (insert "\n" (traceforge-settings--space 17 29) "Projects under these local directories are trusted unless a closer choice applies.\n")
+  (dolist (note (list traceforge-settings--issue traceforge-settings--notice))
+    (when note (insert (traceforge-settings--space 17) (propertize note 'face 'warning) "\n")))
+  (unless (eq traceforge-settings--records 'failed)
+    (insert (traceforge-settings--space 17 20))
+    (if traceforge-settings--selected
+        (traceforge-settings--button "  −  " #'traceforge-settings--remove-location)
+      (insert (propertize "  −  " 'face 'shadow))))
+  (traceforge-settings--list-size)
+  (traceforge-settings--rows))
+
 (defun traceforge-settings--render ()
   "更新分類和工作頁，不改動目前套用狀態。"
   (traceforge-settings--navigation)
   (traceforge-settings--footer)
+  (unless (eq traceforge-settings--page 'locations) (traceforge-settings--list-close))
   (traceforge-settings--plugin-layout)
   (traceforge-settings--draw traceforge-settings--pane
     (let ((entry (assq traceforge-settings--page traceforge-settings--pages)))
       (insert (traceforge-settings--space 18 36))
       (when (nth 2 entry) (insert (nth 2 entry) "   ›   "))
-      (insert (propertize (cadr entry) 'face 'bold) "\n"))
+      (insert (propertize (cadr entry) 'face 'bold))
+      (unless (eq traceforge-settings--page 'locations) (insert "\n")))
     (pcase traceforge-settings--page
       ('keymap (traceforge-settings--keymap-page))
+      ('locations (traceforge-settings--location-page))
       ('plugins (traceforge-settings--plugins-page))
       (_ (traceforge-settings--style-page)))))
 
@@ -516,6 +678,7 @@
           traceforge-settings--scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)
           traceforge-settings--baseline (traceforge-actions-snapshot)
           traceforge-settings--plugin-baseline (traceforge-plugins-snapshot)
+          traceforge-settings--preferences (traceforge-settings--preference-bytes traceforge-settings--baseline traceforge-settings--plugin-baseline)
           traceforge-settings--frame (traceforge-settings--new-frame))
     (add-hook 'delete-frame-functions #'traceforge-settings--closing)
     (let (complete)
@@ -593,7 +756,8 @@
     (traceforge-actions-restore traceforge-settings--baseline)
     (traceforge-plugins-restore traceforge-settings--plugin-baseline)
     (remove-hook 'delete-frame-functions #'traceforge-settings--closing)
-    (setq traceforge-settings--frame nil traceforge-settings--details nil)
+    (traceforge-settings--locations-reset)
+    (setq traceforge-settings--frame nil traceforge-settings--details nil traceforge-settings--locations nil traceforge-settings--preferences nil)
     (when (window-live-p traceforge-settings--origin)
       (select-frame-set-input-focus (window-frame traceforge-settings--origin))
       (select-window traceforge-settings--origin))
@@ -657,20 +821,46 @@
           (setq temp nil))
       (when (and temp (file-exists-p temp)) (delete-file temp)))))
 
-(defun traceforge-settings-apply ()
-  "套用目前的鍵位和外觀設定，更新取消操作的還原起點。"
-  (interactive)
-  (unless (frame-live-p traceforge-settings--frame) (user-error "請先開啟 Settings"))
+(defun traceforge-settings--preference-bytes (keys plugins)
+  "將目前外觀、KEYS 和 PLUGINS 轉成與設定檔相同的格式。"
+  (json-serialize (list :version 2 :appearance (traceforge-appearance-current)
+                        :keymap keys :plugins plugins)))
+
+(defun traceforge-settings--save-preferences ()
+  "視本次信任操作與一般偏好變動決定是否寫設定檔。回傳是否已寫入。"
   (let* ((keys (traceforge-actions-snapshot))
          (plugins (traceforge-plugins-snapshot))
-         (raw (json-serialize (list :version 2 :appearance (traceforge-appearance-current)
-                                    :keymap keys :plugins plugins))))
-    (traceforge-settings--save (traceforge-settings--file) raw)
-    (traceforge-appearance-confirm)
-    (traceforge-plugins-restore plugins)
-    (setq traceforge-settings--plugin-baseline plugins
-          traceforge-settings--baseline keys traceforge-settings--last raw
-          traceforge-settings--problem nil)))
+         (raw (traceforge-settings--preference-bytes keys plugins)))
+    (unless (and traceforge-settings--sent (equal traceforge-settings--preferences raw))
+      (traceforge-settings--save (traceforge-settings--file) raw)
+      (traceforge-appearance-confirm)
+      (traceforge-plugins-restore plugins)
+      (setq traceforge-settings--plugin-baseline plugins traceforge-settings--baseline keys
+            traceforge-settings--preferences raw traceforge-settings--last raw traceforge-settings--problem nil)
+      t)))
+
+(defun traceforge-settings--save-locations (saved)
+  "核對並保存信任位置。SAVED 表示個人偏好已成功保存。"
+  (condition-case failure
+      (progn
+        (traceforge-trust-replace traceforge-settings--records traceforge-settings--changes)
+        (traceforge-settings--read-locations t))
+    (error
+     (setq traceforge-settings--issue
+           (concat (if saved "設定已套用，信任未保存。" "信任未保存。")
+                   (error-message-string failure)))))
+  (when traceforge-settings--issue
+    (traceforge-settings--page 'locations)
+    (user-error "%s" traceforge-settings--issue))
+  (when (eq traceforge-settings--page 'locations) (traceforge-settings--render)))
+
+(defun traceforge-settings-apply ()
+  "先套用個人偏好，再保存獨立的信任位置，失敗時保留未保存的草稿。"
+  (interactive)
+  (unless (frame-live-p traceforge-settings--frame) (user-error "請先開啟 Settings"))
+  (when traceforge-settings--changes (setq traceforge-settings--sent t))
+  (let ((saved (traceforge-settings--save-preferences)))
+    (when traceforge-settings--changes (traceforge-settings--save-locations saved))))
 
 (defun traceforge-settings--filter (scope query)
   "在 SCOPE 中篩選 QUERY，名稱和按鍵的反查互斥。"

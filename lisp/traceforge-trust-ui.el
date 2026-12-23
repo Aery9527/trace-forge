@@ -152,7 +152,7 @@
   '("安全模式可以瀏覽、搜尋和編輯檔案。"
     "信任專案會記錄你的選擇，供需要執行專案工具的功能判斷。目前尚未提供自動啟動的語言服務。"
     "信任不是沙箱。已啟用的本機外掛另行管理，不受這項選擇限制。"
-    "目前尚未提供撤銷介面。")
+    "在 Settings → Appearance & Behavior → Trusted Locations 移除信任位置並套用。若上層仍受信任，專案會沿用該選擇。")
   "不連線的本機說明。")
 (defconst traceforge-trust-ui--blue "#3871e1" "Islands 預設按鈕的底色。")
 (defconst traceforge-trust-ui--order '(trust stay help) "確認頁的焦點順序。")

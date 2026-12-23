@@ -776,6 +776,320 @@
     (should (equal (string-replace "\n" "" actual) (string-replace "\n" "" prompt)))
     (dolist (line (split-string actual "\n")) (should (<= (string-width line) 30)))))
 
+(require 'traceforge-trust-ui)
+
+(defconst tf-settings-loc-title "Trusted Locations" "信任位置設定頁。")
+(defconst tf-settings-loc-base "C:/TraceForge/測試 A/" "範例上層位置。")
+(defconst tf-settings-loc-project "C:/TraceForge/測試 A/範例/" "範例子專案。")
+(defconst tf-settings-loc-hidden "C:/TraceForge/測試 A/範例/Preview/" "不可因移除信任而消失的選擇。")
+(defconst tf-settings-loc-label "C:\\TraceForge\\測試 A\\範例" "子專案顯示文字。")
+(defconst tf-settings-loc-remove "−" "移除所選位置的按鈕。")
+(defconst tf-settings-loc-revert "Revert changes" "捨棄位置草稿並重新讀取。")
+(defconst tf-settings-loc-broken "{bad" "損壞的設定或信任記錄。")
+
+(defun tf-settings-loc-open ()
+  "由設定視窗左欄進入信任位置。"
+  (traceforge-settings-open)
+  (tf-settings-press traceforge-settings--nav tf-settings-loc-title)
+  (should (window-live-p traceforge-settings--locations)))
+
+(defun tf-settings-loc-rows ()
+  "讀取右側實際清單的文字。"
+  (tf-settings-view traceforge-settings--locations))
+
+(defun tf-settings-loc-head ()
+  "讀取清單上方的標題、訊息和工具列。"
+  (tf-settings-view traceforge-settings--pane))
+
+(defun tf-settings-loc-seed ()
+  "準備明確信任的專案和未信任的子目錄。"
+  (traceforge-trust-update (list (cons tf-settings-loc-project 'trusted) (cons tf-settings-loc-hidden 'preview))))
+
+(defun tf-settings-loc-delete ()
+  "選取範例專案並用減號移除。"
+  (tf-settings-press traceforge-settings--locations tf-settings-loc-label)
+  (tf-settings-press traceforge-settings--pane tf-settings-loc-remove))
+
+(ert-deftest tf-settings-loc-lazy ()
+  "未進入信任位置頁時不讀取或保存信任。"
+  (tf-settings
+    (let ((reject (lambda (&rest args) (ert-fail args))))
+      (cl-letf (((symbol-function 'traceforge-trust-locations) reject)
+                ((symbol-function 'traceforge-trust-replace) reject))
+        (traceforge-settings-open)
+        (tf-settings-press traceforge-settings--nav "Font")
+        (traceforge-settings-ok)
+        (should (file-exists-p file))))))
+
+(ert-deftest tf-settings-loc-load ()
+  "透過分類搜尋開啟清單，跨頁保留第一次讀取的資料，重開才重新讀取。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (traceforge-settings-open)
+    (traceforge-settings--filter 'pages "trusted")
+    (should (string-search "Appearance & Behavior" (tf-settings-view traceforge-settings--nav)))
+    (should-not (string-search "Keymap" (tf-settings-view traceforge-settings--nav)))
+    (tf-settings-loc-open)
+    (should (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (should-not (string-search "Preview" (tf-settings-loc-rows)))
+    (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+    (traceforge-settings--filter 'pages "")
+    (tf-settings-press traceforge-settings--nav "Plugins")
+    (should-not (window-live-p traceforge-settings--locations))
+    (traceforge-trust-update (list (cons tf-settings-loc-project nil)))
+    (tf-settings-loc-open)
+    (should-not (window-live-p traceforge-settings--details))
+    (should (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (traceforge-settings-cancel)
+    (traceforge-settings-open)
+    (should (string-search "Nothing to show" (tf-settings-loc-rows)))))
+
+(ert-deftest tf-settings-loc-remove ()
+  "減號只刪草稿。切換頁面及還原不影響外觀和鍵位草稿。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (tf-settings-loc-open)
+    (tf-settings-change)
+    (tf-settings-loc-delete)
+    (should (string-search "Nothing to show" (tf-settings-loc-rows)))
+    (should (eq 'trusted (car (traceforge-trust-choice tf-settings-loc-project))))
+    (tf-settings-press traceforge-settings--nav "Keymap")
+    (tf-settings-loc-open)
+    (should-not (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (tf-settings-press traceforge-settings--pane tf-settings-loc-revert)
+    (should (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+    (should (equal tf-settings-profile (traceforge-actions-current)))
+    (should (equal "Islands Light" (plist-get (traceforge-appearance-current) :theme)))))
+
+(ert-deftest tf-settings-loc-inherited ()
+  "Alt+Delete 只移除所選位置，提示仍授權的上層，保留下層預覽。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (traceforge-trust-update (list (cons tf-settings-loc-base 'trusted)))
+    (tf-settings-loc-open)
+    (select-window traceforge-settings--locations)
+    (execute-kbd-macro (kbd "M-<delete>"))
+    (should (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (tf-settings-press traceforge-settings--locations tf-settings-loc-label)
+    (execute-kbd-macro (kbd "M-<delete>"))
+    (should-not (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+    (should (string-search "C:\\TraceForge\\測試 A" (tf-settings-loc-head)))
+    (tf-settings-press traceforge-settings--footer "OK")
+    (should (equal (cons 'trusted tf-settings-loc-base) (traceforge-trust-choice tf-settings-loc-project)))
+    (should (equal (cons 'preview tf-settings-loc-hidden) (traceforge-trust-choice tf-settings-loc-hidden)))
+    (should-not (file-exists-p file))))
+
+(ert-deftest tf-settings-loc-close ()
+  "取消、Esc 與關窗捨棄未保存的信任編輯。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (dolist (close '(cancel escape window))
+      (tf-settings-loc-open)
+      (tf-settings-loc-delete)
+      (pcase close
+        ('cancel (tf-settings-press traceforge-settings--footer "Cancel"))
+        ('escape (execute-kbd-macro [escape]))
+        ('window (delete-frame traceforge-settings--frame)))
+      (should-not (frame-live-p traceforge-settings--frame))
+      (should (eq 'trusted (car (traceforge-trust-choice tf-settings-loc-project)))))))
+
+(ert-deftest tf-settings-loc-invalid ()
+  "即使是禁止信任的磁碟根也能顯示、標示無效及移除。"
+  (tf-settings
+    (with-temp-file (expand-file-name "trust.json" root)
+      (insert "[1,[[\"C:/\",\"trusted\"]]]"))
+    (tf-settings-loc-open)
+    (should (string-search "Invalid" (tf-settings-loc-rows)))
+    (tf-settings-press traceforge-settings--locations "C:\\")
+    (tf-settings-press traceforge-settings--pane tf-settings-loc-remove)
+    (traceforge-settings-ok)
+    (should-not (traceforge-trust-locations))))
+
+(ert-deftest tf-settings-loc-damaged ()
+  "信任記錄損壞時仍可保存其他設定，修復後能重讀。"
+  (tf-settings
+    (let ((path (expand-file-name "trust.json" root)))
+      (with-temp-file path (insert tf-settings-loc-broken))
+      (tf-settings-loc-open)
+      (should (string-search "trust.json" (tf-settings-loc-head)))
+      (should-not (string-search tf-settings-loc-remove (tf-settings-loc-head)))
+      (tf-settings-change)
+      (traceforge-settings-apply)
+      (should (file-exists-p file))
+      (should (equal tf-settings-loc-broken (tf-settings-raw path)))
+      (delete-file path)
+      (tf-settings-loc-seed)
+      (tf-settings-press traceforge-settings--pane tf-settings-loc-revert)
+      (should (string-search tf-settings-loc-label (tf-settings-loc-rows)))
+      (should-not (string-search "trust.json" (tf-settings-loc-head))))))
+
+(defun tf-settings-loc-bad-settings (file)
+  "建立損壞的 FILE，啟用設定並準備移除專案。"
+  (with-temp-file file (insert tf-settings-loc-broken))
+  (traceforge-settings-enable)
+  (tf-settings-loc-seed)
+  (tf-settings-loc-open)
+  (tf-settings-loc-delete))
+
+(defun tf-settings-loc-unchanged (file)
+  "確認 FILE 未覆寫，也沒有產生多餘備份。"
+  (should (equal tf-settings-loc-broken (tf-settings-raw file)))
+  (should-not (directory-files (file-name-directory file) nil "\\.bak\\'"))
+  (should traceforge-settings--problem))
+
+(ert-deftest tf-settings-loc-only ()
+  "只移除信任，Apply 再 OK 均不影響損壞的設定。"
+  (tf-settings
+    (tf-settings-loc-bad-settings file)
+    (tf-settings-press traceforge-settings--footer "Apply")
+    (should (frame-live-p traceforge-settings--frame))
+    (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+    (should-not (traceforge-trust-choice tf-settings-loc-project))
+    (tf-settings-loc-unchanged file)
+    (tf-settings-press traceforge-settings--footer "OK")
+    (tf-settings-loc-unchanged file)))
+
+(ert-deftest tf-settings-loc-after ()
+  "移除信任後調整偏好，才備份壞設定並寫回。"
+  (tf-settings
+    (tf-settings-loc-bad-settings file)
+    (traceforge-settings-apply)
+    (tf-settings-loc-unchanged file)
+    (tf-settings-change)
+    (traceforge-settings-ok)
+    (should (equal tf-settings-loc-broken (tf-settings-raw (car (directory-files root t "\\.bak\\'")))))
+    (should-not traceforge-settings--problem)
+    (should-not (equal tf-settings-loc-broken (tf-settings-raw file)))))
+
+(ert-deftest tf-settings-loc-conflict ()
+  "其他視窗正在保護此目錄時，報出衝突並保留原有預覽，復原後可關窗。"
+  (tf-settings
+    (tf-settings-loc-bad-settings file)
+    (tf-settings-press traceforge-settings--nav "Keymap")
+    (traceforge-trust-update (list (cons tf-settings-loc-project 'preview)))
+    (should-error (traceforge-settings-ok) :type 'user-error)
+    (should (eq traceforge-settings--frame (selected-frame)))
+    (should (string-search tf-settings-loc-title (tf-settings-loc-head)))
+    (should (string-search "重新讀取" (tf-settings-loc-head)))
+    (should (string-search tf-settings-loc-project (tf-settings-loc-head)))
+    (tf-settings-press traceforge-settings--pane tf-settings-loc-revert)
+    (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+    (should (string-search "Nothing to show" (tf-settings-loc-rows)))
+    (traceforge-settings-ok)
+    (should (eq 'preview (car (traceforge-trust-choice tf-settings-loc-project))))
+    (tf-settings-loc-unchanged file)))
+
+(ert-deftest tf-settings-loc-settings-failure ()
+  "寫入一般設定失敗時不曾保存信任，兩份草稿仍可重試。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (tf-settings-loc-open)
+    (tf-settings-loc-delete)
+    (tf-settings-change)
+    (cl-letf (((symbol-function 'traceforge-settings--save) (lambda (&rest _) (error "測試偏好失敗"))))
+      (should-error (traceforge-settings-ok)))
+    (should (eq 'trusted (car (traceforge-trust-choice tf-settings-loc-project))))
+    (should (string-search tf-settings-loc-revert (tf-settings-loc-head)))
+    (should (equal tf-settings-profile (traceforge-actions-current)))
+    (traceforge-settings-ok)
+    (should (file-exists-p file))
+    (should-not (traceforge-trust-choice tf-settings-loc-project))))
+
+(ert-deftest tf-settings-loc-retry ()
+  "偏好已保存而信任失敗時，OK 保留草稿並提示部分成功，重試只寫信任。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (tf-settings-loc-open)
+    (tf-settings-loc-delete)
+    (tf-settings-change)
+    (cl-letf (((symbol-function 'traceforge-trust-replace) (lambda (&rest _) (user-error "測試衝突"))))
+      (should-error (traceforge-settings-ok) :type 'user-error))
+    (should (file-exists-p file))
+    (should (frame-live-p traceforge-settings--frame))
+    (should (string-search "設定已套用，信任未保存" (tf-settings-loc-head)))
+    (should (string-search "測試衝突" (tf-settings-loc-head)))
+    (should (eq 'trusted (car (traceforge-trust-choice tf-settings-loc-project))))
+    (cl-letf (((symbol-function 'traceforge-settings--save) (lambda (&rest args) (ert-fail args))))
+      (traceforge-settings-apply))
+    (should-not (traceforge-trust-choice tf-settings-loc-project))
+    (traceforge-settings-cancel)
+    (should (equal tf-settings-profile (traceforge-actions-current)))))
+
+(ert-deftest tf-settings-loc-reload-failure ()
+  "保存完成後讀取失敗，須清除已提交草稿，明示結果並允許重新讀取。"
+  (tf-settings
+    (tf-settings-loc-seed)
+    (tf-settings-loc-open)
+    (tf-settings-loc-delete)
+    (let ((replace (symbol-function 'traceforge-trust-replace))
+          (read (symbol-function 'traceforge-trust-locations)) saved)
+      (cl-letf (((symbol-function 'traceforge-trust-replace)
+                 (lambda (&rest args) (setq saved (apply replace args))))
+                ((symbol-function 'traceforge-trust-locations)
+                 (lambda () (if saved (user-error "測試重讀失敗") (funcall read)))))
+        (should-error (traceforge-settings-ok) :type 'user-error)))
+    (should (string-search "信任已保存" (tf-settings-loc-head)))
+    (should (string-search "測試重讀失敗" (tf-settings-loc-head)))
+    (should-not (string-search "未保存" (tf-settings-loc-head)))
+    (should-not (traceforge-trust-choice tf-settings-loc-project))
+    (tf-settings-press traceforge-settings--pane tf-settings-loc-revert)
+    (should-not (string-search tf-settings-loc-revert (tf-settings-loc-head)))))
+
+(ert-deftest tf-settings-loc-long ()
+  "窄窗中可讀取完整中文路徑，方向鍵移至末列並捲動，工具列保持可見。"
+  (tf-settings
+    (let* ((name (concat "C:\\" (make-string 60 ?長) "\\"))
+           (items (cl-loop for i below 40 collect (cons (format "%s%02d" name i) 'trusted))))
+      (traceforge-trust-replace nil items)
+      (tf-settings-loc-open)
+      (let ((frame-resize-pixelwise t))
+        (set-frame-size traceforge-settings--frame (traceforge-settings--px 566) (traceforge-settings--px 440) t))
+      (redisplay t)
+      (select-window traceforge-settings--locations)
+      (should-not truncate-lines)
+      (should (string-search (concat name "39") (tf-settings-loc-rows)))
+      (execute-kbd-macro [down down up])
+      (should (string-search "00" (thing-at-point 'line t)))
+      (execute-kbd-macro [end])
+      (redisplay t)
+      (should (string-search "39" (thing-at-point 'line t)))
+      (should (pos-visible-in-window-p (point)))
+      (should (> (window-start) (point-min)))
+      (should (window-live-p traceforge-settings--pane))
+      (should (string-search tf-settings-loc-remove (tf-settings-loc-head)))
+      (execute-kbd-macro (kbd "M-<delete>"))
+      (should-not (string-search (concat name "39") (tf-settings-loc-rows)))
+      (should (string-search "38" (thing-at-point 'line t)))
+      (should (> (window-start) (point-min))))))
+
+(ert-deftest tf-settings-loc-active ()
+  "移除目前專案後立即顯示文件提示，焦點留在淺色設定視窗。"
+  (tf-settings
+    (let* ((project (expand-file-name "測試/" root))
+           (sample (expand-file-name "sample.txt" project))
+           (traceforge-trust-changed-hook nil))
+      (make-directory project)
+      (with-temp-file sample (insert "abc"))
+      (traceforge-trust-update (list (cons project 'trusted)))
+      (unwind-protect
+          (progn
+            (set-frame-size home 167 42)
+            (traceforge-workbench-start project (find-file-noselect sample))
+            (traceforge-trust-ui-mode 1)
+            (traceforge-appearance-apply tf-settings-light)
+            (tf-settings-loc-open)
+            (tf-settings-press traceforge-settings--locations "測試")
+            (tf-settings-press traceforge-settings--pane tf-settings-loc-remove)
+            (should-not (window-parameter (traceforge-workbench-editor-window) 'header-line-format))
+            (tf-settings-press traceforge-settings--footer "Apply")
+            (should (eq traceforge-settings--frame (selected-frame)))
+            (should (string-search "Safe mode" (car (window-parameter (traceforge-workbench-editor-window) 'header-line-format)))))
+        (traceforge-settings-cancel)
+        (traceforge-trust-ui-mode -1)
+        (traceforge-workbench-stop)
+        (when-let* ((buffer (get-file-buffer sample))) (kill-buffer buffer))))))
+
 (defun tf-settings-run ()
   "在原生 GUI 執行設定測試。"
   (let ((stats (ert-run-tests-batch "^tf-settings-"))

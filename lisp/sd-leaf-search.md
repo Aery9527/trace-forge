@@ -35,7 +35,7 @@ flowchart LR
 
 ## 介面與資料
 
-[全域導覽](traceforge-search.el) 提供啟停、依類別開啟搜尋與取消操作。[五萬檔案量測](sd-leaf-search-perf.md)記錄開窗、首次列舉與再次查詢的效能。註冊 SearchEverywhere、GotoClass、GotoFile、GotoSymbol、GotoAction、RecentFiles，使用目前方案的按鍵。GotoClass 預設 Ctrl+N，GotoFile 預設 Ctrl+Shift+N，GotoSymbol 預設 Ctrl+Alt+Shift+N，GotoAction 預設 Ctrl+Shift+A，RecentFiles 預設 Ctrl+E。SearchEverywhere 先由頂欄及選單進入，預設鍵位待連按 Shift 實作。搜尋欄與結果共用焦點，點擊結果空白處也能繼續輸入與取消，輸入持續更新清單，按上下鍵循環選取，滑鼠點擊或 Enter 確認。沒有選取結果時按 Enter 提示錯誤並保留彈窗。Escape 取消並回到原窗格，還原原來的選取。點擊主視窗其他位置也會收合。開檔切回中央分頁。執行動作前先收合彈窗並回到發起操作的情境。
+[全域導覽](traceforge-search.el) 提供啟停、依類別開啟搜尋與取消操作。[導覽量測](sd-leaf-search-perf.md)記錄開窗、首次查詢與再次查詢的效能。註冊 SearchEverywhere、GotoClass、GotoFile、GotoSymbol、GotoAction、RecentFiles，使用目前方案的按鍵。GotoClass 預設 Ctrl+N，GotoFile 預設 Ctrl+Shift+N，GotoSymbol 預設 Ctrl+Alt+Shift+N，GotoAction 預設 Ctrl+Shift+A，RecentFiles 預設 Ctrl+E。SearchEverywhere 先由頂欄及選單進入，預設鍵位待連按 Shift 實作。搜尋欄與結果共用焦點，點擊結果空白處也能繼續輸入與取消，輸入持續更新清單，按上下鍵循環選取，滑鼠點擊或 Enter 確認。沒有選取結果時按 Enter 提示錯誤並保留彈窗。Escape 取消並回到原窗格，還原原來的選取。點擊主視窗其他位置也會收合。開檔切回中央分頁。執行動作前先收合彈窗並回到發起操作的情境。
 
 彈窗控制鍵優先。查詢欄的複製、剪下、貼上、全選、復原及重做沿用目前鍵位與單行限制，其次是導覽入口。最近檔案只保留控制鍵與導覽入口。彈窗開啟時攔截其他已登記的動作鍵，不讓快捷鍵關閉或儲存背景檔案。解除綁定的預設鍵仍依動作層規則處理。未登記的原生 Emacs 按鍵不在此限制內。
 

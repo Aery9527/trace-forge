@@ -2,17 +2,27 @@
 # code-mereology-leaf: lisp/sd-leaf-search.md
 <#
 .SYNOPSIS
-在同一個原生工作台量測五萬檔案的專案導覽。
+在原生工作台中量測五萬個檔案或一萬個符號的查詢。
+.PARAMETER Scope
+選擇 Files、All 或 Symbols 分頁，每次執行只量測一個分頁。
 .PARAMETER KeepProject
 保留本次建立的測試目錄，用於同一專案的手動桌面操作。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 #>
-param([switch]$KeepProject, [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+param(
+    [switch]$KeepProject,
+    [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
+    [ValidateSet('Files', 'All', 'Symbols')][string]$Scope = 'Files'
+)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
-$groups = @('u', 'unit-49999', 'zzzzz')
+$groups = @(switch ($Scope) {
+    'Files' { 'u', 'unit-49999', 'zzzzz' }
+    'All' { 'u' }
+    'Symbols' { 'Item' }
+})
 
 # 僅量測已提交的工作台與導覽程式。
 function Get-SearchRevision {
@@ -36,6 +46,30 @@ function New-SearchProject([string]$Root) {
     return Join-Path $Root 'dir-00/unit-00000.txt'
 }
 
+# 每份文件恰好 2,000 行，名稱跨檔唯一，每檔 200 個可搜尋的定義。
+function New-SymbolProject([string]$Root) {
+    for ($index = 0; $index -lt 25; $index++) {
+        $javaName = 'ItemJ{0:D2}' -f $index
+        $pythonName = 'ItemP{0:D2}' -f $index
+        $java = [string[]]::new(2000)
+        $python = [string[]]::new(2000)
+        $java[0] = "public class $javaName {"
+        for ($number = 1; $number -lt 200; $number++) {
+            $java[$number * 10] = '    public int {0}m{1:D3}() {{ return 1; }}' -f $javaName, $number
+        }
+        $java[-1] = '}'
+        for ($number = 0; $number -lt 100; $number++) {
+            $line = $number * 20
+            $python[$line] = 'class {0}c{1:D3}:' -f $pythonName, $number
+            $python[$line + 1] = '    def {0}f{1:D3}(self):' -f $pythonName, $number
+            $python[$line + 2] = '        pass'
+        }
+        [IO.File]::WriteAllLines((Join-Path $Root "$javaName.java"), $java)
+        [IO.File]::WriteAllLines((Join-Path $Root "$pythonName.py"), $python)
+    }
+    return Join-Path $Root 'ItemJ00.java'
+}
+
 # 使用隔離的設定與原始碼載入順序，不使用舊的編譯檔或個人外掛。
 function New-SearchProcessInfo([string]$Root, [string]$File) {
     $info = [Diagnostics.ProcessStartInfo]::new("$EmacsHome/bin/emacs.exe")
@@ -46,6 +80,7 @@ function New-SearchProcessInfo([string]$Root, [string]$File) {
     $info.Environment['TRACEFORGE_FILE'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($File))
     $info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
     $info.Environment['TRACEFORGE_NO_PLUGINS'] = '1'
+    $info.Environment['TF_NAV_SCOPE'] = $Scope
     foreach ($arg in @('-Q', '--init-directory', $runtime, '--load', "$repo/scripts/bootstrap.el",
                        '--load', "$PSScriptRoot/benchmark-search.el")) {
         $info.ArgumentList.Add($arg)
@@ -68,8 +103,12 @@ function Measure-SearchSession($Info) {
         if (!$session.WaitForExit(10000) -or $session.ExitCode) { throw 'Emacs 未正常退出' }
         $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
         if ($view.failure) { throw $view.failure }
-        if (!$peak -or $view.samples.Count -ne 60) { throw '量測資料不完整' }
-        return [ordered]@{Commit=$commit; PeakMiB=$peak / 1MB; Samples=$view.samples; Project=$(if ($KeepProject) { $project })}
+        if (!$peak -or $view.samples.Count -ne 20 * $groups.Count -or $view.warmup.Count -ne $groups.Count) {
+            throw '量測資料不完整'
+        }
+        $result = [ordered]@{Commit=$commit; PeakMiB=$peak / 1MB; Samples=$view.samples; Project=$(if ($KeepProject) { $project })}
+        if ($Scope -ne 'Files') { $result.Warmup = $view.warmup }
+        return $result
     } finally {
         $session.Dispose()
     }
@@ -83,6 +122,7 @@ function Get-SearchSummary($Samples) {
     $repeat = $Samples.repeatMs | Sort-Object
     $rate = 60000 * $Samples.Count / ($Samples.cycleMs | Measure-Object -Sum).Sum
     $responseLimit = 150
+    $firstLimit = if ($Scope -eq 'Symbols') { 1000 } else { 2000 }
     $p95 = 18
     return [ordered]@{
         PopupP95Ms=$popup[$p95]
@@ -92,7 +132,7 @@ function Get-SearchSummary($Samples) {
         RepeatP95Ms=$repeat[$p95]
         RepeatMaxMs=$repeat[-1]
         PerMinute=$rate
-        Passed=($popup[$p95] -le $responseLimit -and $first[$p95] -le 2000 -and
+        Passed=($popup[$p95] -le $responseLimit -and $first[$p95] -le $firstLimit -and
                 $repeat[$p95] -le $responseLimit -and $rate -ge 30 -and $summary.PeakMiB -le 400)
     }
 }
@@ -101,7 +141,7 @@ $commit = Get-SearchRevision
 $temp = [IO.Directory]::CreateTempSubdirectory('TraceForge-search-').FullName
 $runtime = [IO.Directory]::CreateDirectory("$temp/runtime").FullName
 $project = [IO.Directory]::CreateDirectory("$temp/project").FullName
-$sample = New-SearchProject $project
+$sample = if ($Scope -eq 'Symbols') { New-SymbolProject $project } else { New-SearchProject $project }
 $summary = Measure-SearchSession (New-SearchProcessInfo $project $sample)
 if ($commit -ne (Get-SearchRevision)) { throw '受測版本有變動' }
 foreach ($group in $groups) {

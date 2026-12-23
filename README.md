@@ -522,7 +522,7 @@ pwsh -NoProfile -File .\scripts\install-go-mode.ps1
 - 來源為 [MELPA Stable 的 go-mode 1.6.0](https://stable.melpa.org/packages/go-mode-1.6.0.tar)，[上游版本](https://github.com/dominikh/go-mode.el/tree/3273fcece5d9ab7edd4f15b2d6bce61f4e5a0666)採用 BSD-3-Clause 授權。封裝 SHA-256 為 `FEE5B3200E267EC1D4B4F7D0ABC5940E1826414F80F53AAA72FDB5837F88B752`。驗證通過後，Emacs 的 `package.el` 會在暫存目錄啟用並編譯套件。
 - 安裝位置為 `%LOCALAPPDATA%\TraceForge\packages\go-mode-1.6.0`。重跑時只核對 `go-mode.el` 摘要及必要檔案是否存在且非空，不驗證編譯內容。符合時不連網，衝突時停止。請只在自己管理的本機目錄使用。
 - 若要移除，關閉使用該套件的 TraceForge 視窗，將上述版本目錄移出 `packages`。要修復損壞的安裝，可先移出並保留原目錄，再執行安裝指令。
-- 目前只提供安裝。工作台尚未啟用此套件，也不會一併安裝 Go 或 gopls。
+- 安裝過程無需 C 或 C++ 編譯器，也不會一併安裝 Go 或 gopls。工作台尚未啟用此套件。
 - 可執行 `pwsh -NoProfile -File .\tests\go-install.ps1` 驗證安裝流程。測試使用本機回送位址和替身封裝，需要專用的 GNU Emacs 31.1。
 
 ### 專案信任與安全模式

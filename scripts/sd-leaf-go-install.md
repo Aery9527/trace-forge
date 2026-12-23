@@ -25,7 +25,7 @@ flowchart LR
 ## 介面與資料
 
 - [安裝命令](install-go-mode.ps1) 不接受自訂參數。使用 PowerShell 7.6 以上與專用的 GNU Emacs 31.1。安裝至 `%LOCALAPPDATA%\TraceForge\packages\go-mode-1.6.0`。
-- 來源固定為 [MELPA Stable 套件](https://stable.melpa.org/packages/go-mode-1.6.0.tar)。下載上限為 122,880 位元組，逾時為 20 秒。只接受指定 SHA-256 的封裝。安裝時 package.el 會啟用並編譯套件。
+- 來源固定為 [MELPA Stable 套件](https://stable.melpa.org/packages/go-mode-1.6.0.tar)。下載上限為 122,880 位元組，逾時為 20 秒。只接受指定 SHA-256 的封裝。安裝時 package.el 會啟用並編譯套件。編譯前略過 `ffap` 的 C、C++ 標頭路徑偵測，避免執行 `gcc` 和 `g++`。
 - 已有安裝須符合指定的主原始檔摘要，並具備描述檔、自動載入檔與位元組碼。符合時不連網。檢查不載入已安裝的套件，也不驗證編譯產物的內容。
 
 ## 限制與錯誤

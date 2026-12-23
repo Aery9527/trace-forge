@@ -64,6 +64,9 @@ function Invoke-GoModePackage([string]$Exe, [string]$Stage) {
         package-selected-packages '(go-mode)
         native-comp-jit-compilation nil package-native-compile nil)
   (startup-redirect-eln-cache (expand-file-name "eln-cache"))
+  ;; ffap 預設會在載入時執行 C 與 C++ 編譯器以查詢標頭位置。
+  (defvar ffap-c-path nil)
+  (defvar ffap-c++-path nil)
   (require 'package)
   (package-install-file (expand-file-name "go-mode-1.6.0.tar")))
 '@

@@ -46,6 +46,9 @@
     ("FindInPath" . "Find in Files…")
     ("ReplaceInPath" . "Replace in Files…")
     ("ActivateFindToolWindow" . "Find")
+    ;; IDEA 的動作識別碼使用單一 r 的 Occurence，顯示文字則使用 Occurrence。
+    ("PreviousOccurence" . "Previous Occurrence")
+    ("NextOccurence" . "Next Occurrence")
     ("FindNext" . "Find Next / Move to Next Occurrence")
     ("FindPrevious" . "Find Previous / Move to Previous Occurrence")
     ("FindWordAtCaret" . "Next Occurrence of the Word at Caret")

@@ -507,6 +507,16 @@
   (should (equal (traceforge-actions-name "ActivateFindToolWindow") "Find"))
   (should (equal (traceforge-actions-key-name "M-3") "Alt+3")))
 
+(ert-deftest tf-actions-label-previous-occurrence ()
+  "工具窗上一筆顯示名稱及方向鍵標籤沿用 Windows 版 IDEA。"
+  (should (equal (traceforge-actions-key-name "C-M-<up>") "Ctrl+Alt+Up"))
+  (should (equal (traceforge-actions-name "PreviousOccurence") "Previous Occurrence")))
+
+(ert-deftest tf-actions-label-next-occurrence ()
+  "工具窗下一筆顯示名稱及方向鍵標籤沿用 Windows 版 IDEA。"
+  (should (equal (traceforge-actions-key-name "C-M-<down>") "Ctrl+Alt+Down"))
+  (should (equal (traceforge-actions-name "NextOccurence") "Next Occurrence")))
+
 (ert-deftest tf-actions-label-names ()
   "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
   (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")

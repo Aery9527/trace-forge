@@ -9,7 +9,9 @@
 
 (defconst traceforge-find-window--id "ActivateFindToolWindow" "Find 工具窗的全域動作。")
 (defconst traceforge-find-window--name "Find" "標題與工具清單共用的名稱。")
-(defvar traceforge-find-window--installed nil "本模組是否已成功登記動作。")
+(defconst traceforge-find-window--prev-id "PreviousOccurence" "跳至前一筆的動作。")
+(defconst traceforge-find-window--next-id "NextOccurence" "跳至下一筆的動作。")
+(defvar traceforge-find-window--installed nil "本次成功登記的動作識別碼，停用時依序撤回。")
 (defvar traceforge-find-window--page nil "本次開啟的工具內容。")
 
 (defvar-local traceforge-find-window--scale 1.0 "每個邏輯像素使用的實體像素數。")
@@ -449,6 +451,15 @@
                                          "<header-line> <mouse-1>" command))
                 'mouse-face (when command 'highlight) 'pointer (when command 'hand))))
 
+(defun traceforge-find-window--hint (id)
+  "為 ID 建立按鈕提示函式，滑鼠停留時才查目前的第一組按鍵。"
+  (lambda (_window _object _position)
+    (let ((name (traceforge-actions-name id)) (key (car (traceforge-actions-keys id))))
+      (if key (format "%s (%s)" name (traceforge-actions-key-name key)) name))))
+
+(defconst traceforge-find-window--prev-hint (traceforge-find-window--hint traceforge-find-window--prev-id) "上一筆的按鈕提示。")
+(defconst traceforge-find-window--next-hint (traceforge-find-window--hint traceforge-find-window--next-id) "下一筆的按鈕提示。")
+
 (defun traceforge-find-window--toolbar ()
   "依選取列與命中邊界更新結果樹上方的工具列。"
   (let ((prev (and traceforge-find-window--first (> traceforge-find-window--choice traceforge-find-window--first)))
@@ -456,8 +467,8 @@
     (setq-local header-line-format
                 (list (traceforge-find-window--space 4 24)
                       (traceforge-find-window--control "\ue72c" "Rerun" #'traceforge-find-window--rerun)
-                      (traceforge-find-window--control "\ue74a" "Previous Occurrence" (and prev #'traceforge-find-window--previous))
-                      (traceforge-find-window--control "\ue74b" "Next Occurrence" (and next #'traceforge-find-window--next))
+                      (traceforge-find-window--control "\ue74a" traceforge-find-window--prev-hint (and prev #'traceforge-find-window--previous))
+                      (traceforge-find-window--control "\ue74b" traceforge-find-window--next-hint (and next #'traceforge-find-window--next))
                       (traceforge-find-window--control "⊞" "Expand All" (and traceforge-find-window--first #'traceforge-find-window--expand-all))
                       (traceforge-find-window--control "⊟" "Collapse All" (and traceforge-find-window--first #'traceforge-find-window--collapse-all))))))
 
@@ -508,14 +519,21 @@
       (traceforge-find-window--expand)
       (goto-char target))))
 
-(defun traceforge-find-window--jump (direction)
-  "沿 DIRECTION 選取並跳轉。來源過期時保留新選取，仍可繼續操作。"
-  (when-let* ((window (traceforge-find-window--window))
-              (target (with-current-buffer traceforge-find-window--tree (traceforge-find-window--neighbor direction))))
-    (select-window window)
+(defun traceforge-find-window--advance (direction)
+  "沿 DIRECTION 更新樹和預覽，回傳新的命中，不改變工作台焦點。"
+  (when-let* ((target (traceforge-find-window--neighbor direction)))
     (traceforge-find-window--reveal target)
     (traceforge-find-window--select)
-    (traceforge-find-window--open)))
+    (when-let* ((window (traceforge-find-window--window)))
+      (set-window-point window target))
+    (traceforge-find-window--data)))
+
+(defun traceforge-find-window--jump (direction)
+  "沿 DIRECTION 選取並跳轉。來源過期時保留新選取，仍可繼續操作。"
+  (when-let* (((buffer-live-p traceforge-find-window--tree))
+              (row (with-current-buffer traceforge-find-window--tree (traceforge-find-window--advance direction))))
+    (traceforge-text-preview-verify row)
+    (traceforge-text-preview-visit row)))
 
 (defun traceforge-find-window--highlight-range ()
   "回傳選取列範圍，讓捲動時移動的游標不影響底色。"
@@ -804,9 +822,18 @@
 (defun traceforge-find-window--enable ()
   "登記全域動作，直到首次開啟才加入工具清單。"
   (unless (traceforge-workbench-editor-window) (user-error "請先啟用工作台"))
-  (traceforge-actions-register traceforge-find-window--id #'traceforge-find-window-toggle '(:keys ("M-3")))
-  (add-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)
-  (setq traceforge-find-window--installed t))
+  (let (ids)
+    (unwind-protect
+        (progn
+          (pcase-dolist (`(,id ,command ,key)
+                         `((,traceforge-find-window--id traceforge-find-window-toggle "M-3")
+                           (,traceforge-find-window--prev-id traceforge-find-window--previous "C-M-<up>")
+                           (,traceforge-find-window--next-id traceforge-find-window--next "C-M-<down>")))
+            (traceforge-actions-register id command (list :keys (list key)))
+            (push id ids))
+          (add-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)
+          (setq traceforge-find-window--installed ids))
+      (unless traceforge-find-window--installed (mapc #'traceforge-actions-unregister ids)))))
 
 (define-minor-mode traceforge-find-window-mode
   "啟用工作台的 Find 工具窗。"
@@ -818,7 +845,7 @@
       (unless traceforge-find-window--installed (setq traceforge-find-window-mode nil))))
    ((and (not traceforge-find-window-mode) traceforge-find-window--installed)
     (traceforge-workbench-unregister-bottom traceforge-find-window--id)
-    (traceforge-actions-unregister traceforge-find-window--id)
+    (mapc #'traceforge-actions-unregister traceforge-find-window--installed)
     (remove-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)
     (setq traceforge-find-window--installed nil)
     (traceforge-find-window--release))))

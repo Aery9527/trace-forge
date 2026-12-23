@@ -1509,8 +1509,8 @@
 (defconst tf-fw-zero "0 results" "重查後沒有命中列。")
 (defconst tf-fw-group "Unclassified" "收合時選取的分類。")
 
-(defun tf-fw-controls ()
-  "依畫面順序取得控制項的提示與滑鼠命令，停用時命令為 nil。"
+(defun tf-fw-controls (&optional shortcuts)
+  "取得按鈕名稱與命令，停用時命令為 nil。SHORTCUTS 非空時保留提示中的鍵位。"
   (with-current-buffer traceforge-find-window--tree
     (let* ((window (get-buffer-window (current-buffer)))
            (line (format-mode-line header-line-format 'header-line window))
@@ -1519,8 +1519,10 @@
       (while (< pos (length line))
         (let ((label (get-text-property pos 'help-echo line))
               (map (get-text-property pos 'keymap line)))
+          (when (functionp label) (setq label (funcall label window line pos)))
           (when label
-            (push (cons (string-remove-suffix " (Ctrl+F5)" label) (and map (lookup-key map [header-line mouse-1]))) controls)))
+            (unless shortcuts (setq label (replace-regexp-in-string " (.*)\\'" "" label)))
+            (push (cons label (and map (lookup-key map [header-line mouse-1]))) controls)))
         (setq pos (next-single-property-change pos 'help-echo line (length line))))
       (nreverse controls))))
 
@@ -1910,6 +1912,181 @@
           (should (equal content (buffer-string)))
           (should (= at (point)))
           (tf-fw-absent))))))
+
+(defconst tf-fw-prev-id "PreviousOccurence" "前一筆的原廠動作識別碼。")
+(defconst tf-fw-next-id "NextOccurence" "下一筆的原廠動作識別碼。")
+(defconst tf-fw-prev-key "C-M-<up>" "前一筆的全域快捷鍵。")
+(defconst tf-fw-next-key "C-M-<down>" "下一筆的全域快捷鍵。")
+(defconst tf-fw-prev-tip "Previous Occurrence (Ctrl+Alt+Up)" "上一筆預設提示。")
+(defconst tf-fw-next-tip "Next Occurrence (Ctrl+Alt+Down)" "下一筆預設提示。")
+(defconst tf-fw-jump-chord "C-k C-p" "改綁上一筆的連續鍵。")
+(defconst tf-fw-jump-tip "Previous Occurrence (Ctrl+K, Ctrl+P)" "改綁上一筆的提示。")
+
+(defun tf-fw-check-jump (key line)
+  "按 KEY 跳至 LINE，核對編輯區、樹的選取及預覽。"
+  (tf-fw-key key)
+  (should (eq (traceforge-workbench-editor-window) (selected-window)))
+  (should (= line (line-number-at-pos)))
+  (tf-fw-selected line))
+
+(ert-deftest tf-find-window-occ-register ()
+  "兩個預設跳轉動作在工具尚未開啟時已登記，停用後完整撤回。"
+  (tf-fw
+    (let ((catalog (traceforge-actions-catalog)) (old (key-binding (kbd tf-fw-prev-key))))
+      (traceforge-find-window-mode 1)
+      (dolist (pair (list (cons tf-fw-prev-id tf-fw-prev-key) (cons tf-fw-next-id tf-fw-next-key)))
+        (should (eq 'global (cdr (assoc (car pair) (traceforge-actions-catalog)))))
+        (should (equal (list (cdr pair)) (traceforge-actions-keys (car pair)))))
+      (tf-fw-absent)
+      (let ((commands (mapcar (lambda (key) (key-binding (kbd key))) (list tf-fw-next-key tf-fw-prev-key))))
+        (traceforge-find-window-mode -1)
+        (should (equal catalog (traceforge-actions-catalog)))
+        (should (eq old (key-binding (kbd tf-fw-prev-key))))
+        (dolist (cmd commands) (call-interactively cmd))
+        (should (eq (current-buffer) editor))
+        (tf-fw-absent)))))
+
+(defun tf-fw-check-conflict (id key)
+  "以 ID 或 KEY 製造占用，確保原有動作、鍵位、工具不受影響。"
+  (tf-fw
+    (traceforge-actions-register id #'ignore (list :keys (list key)))
+    (let ((catalog (traceforge-actions-catalog)) (hook (copy-sequence traceforge-workbench-stop-hook)))
+      (should-error (traceforge-find-window-mode 1) :type 'user-error)
+      (should-not traceforge-find-window-mode)
+      (should (equal catalog (traceforge-actions-catalog)))
+      (should (eq #'ignore (key-binding (kbd key))))
+      (should (equal hook traceforge-workbench-stop-hook))
+      (tf-fw-absent))))
+
+(ert-deftest tf-find-window-occ-prev-conflict ()
+  "上一筆的識別碼或按鍵已占用都不得留下部分登記。"
+  (tf-fw-check-conflict tf-fw-prev-id tf-fw-jump-chord)
+  (tf-fw-check-conflict "OtherPrevious" tf-fw-prev-key))
+
+(ert-deftest tf-find-window-occ-next-conflict ()
+  "下一筆的識別碼或按鍵已占用都不得留下部分登記。"
+  (tf-fw-check-conflict tf-fw-next-id tf-fw-jump-chord)
+  (tf-fw-check-conflict "OtherNext" tf-fw-next-key))
+
+(ert-deftest tf-find-window-occ-focus ()
+  "樹、編輯區、Project 及預覽都以樹的選取為準，成功後聚焦編輯區。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-check-jump tf-fw-next-key 4)
+    (should (= 5 (current-column)))
+    (goto-char (point-min))
+    (tf-fw-check-jump tf-fw-next-key 6)
+    (tf-fw-key "M-1")
+    (should (derived-mode-p 'traceforge-workbench-project-mode))
+    (tf-fw-check-jump tf-fw-prev-key 4)
+    (select-window (get-buffer-window traceforge-find-window--preview))
+    (tf-fw-check-jump tf-fw-prev-key 2)))
+
+(defun tf-fw-stay (key)
+  "按 KEY 後焦點與游標不動，原選取也不變。"
+  (let ((window (selected-window)) (pos (point))
+        (choice (and traceforge-find-window--tree (buffer-local-value 'traceforge-find-window--choice traceforge-find-window--tree))))
+    (tf-fw-key key)
+    (should (eq window (selected-window)))
+    (should (= pos (point)))
+    (should (equal choice (and traceforge-find-window--tree (buffer-local-value 'traceforge-find-window--choice traceforge-find-window--tree))))))
+
+(ert-deftest tf-find-window-occ-edge ()
+  "首尾不循環，邊界不轉移焦點。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-stay tf-fw-prev-key)
+    (tf-fw-key tf-fw-end)
+    (tf-fw-stay tf-fw-next-key)
+    (tf-fw-key tf-fw-esc)
+    (tf-fw-stay tf-fw-next-key)))
+
+(ert-deftest tf-find-window-occ-hidden ()
+  "隱藏後持續前進不重開工具窗，重開後選取列可見，預覽到達該列。"
+  (tf-fw-search
+    (tf-fw-many)
+    (tf-fw-key)
+    (dotimes (i 29)
+      (tf-fw-key tf-fw-next-key)
+      (should-not (get-buffer-window traceforge-find-window--tree))
+      (should (eq editor (current-buffer)))
+      (should (= (line-number-at-pos) (+ i 2))))
+    (tf-fw-key tf-fw-prev-key)
+    (should (= 29 (line-number-at-pos)))
+    (should-not (get-buffer-window traceforge-find-window--tree))
+    (tf-fw-key)
+    (tf-fw-selected 29)
+    (should (eq (current-buffer) traceforge-find-window--tree))
+    (should (pos-visible-in-window-p traceforge-find-window--choice))
+    (should (= traceforge-find-window--choice (point)))
+    (let ((window (get-buffer-window traceforge-find-window--preview)))
+      (should (pos-visible-in-window-p (window-point window) window)))))
+
+(ert-deftest tf-find-window-occ-stale ()
+  "核對失敗保留編輯區焦點和游標，樹仍更新，按鍵可繼續前往下一筆。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-esc)
+    (unwind-protect
+        (progn
+          (goto-char (tf-fw-pos tf-fw-double))
+          (insert "changed ")
+          (let ((pos (point)))
+            (should-error (tf-fw-key tf-fw-next-key) :type 'user-error)
+            (should (eq (selected-window) (traceforge-workbench-editor-window)))
+            (should (= pos (point))))
+          (tf-fw-selected 4)
+          (tf-fw-check-jump tf-fw-next-key 6))
+      (with-current-buffer editor (set-buffer-modified-p nil)))))
+
+(ert-deftest tf-find-window-occ-empty ()
+  "空白頁、零筆結果或關閉結果後都不能跳轉。"
+  (tf-fw-search
+    (tf-fw-key)
+    (tf-fw-stay tf-fw-next-key)
+    (tf-fw-stay tf-fw-prev-key)
+    (traceforge-find-window-close)
+    (tf-fw-show)
+    (tf-fw-press tf-fw-run-label)
+    (tf-fw-reply '(:count 0))
+    (tf-fw-stay tf-fw-next-key)
+    (tf-fw-stay tf-fw-prev-key)
+    (traceforge-find-window-close)
+    (tf-fw-stay tf-fw-next-key)
+    (tf-fw-stay tf-fw-prev-key)
+    (tf-fw-absent)))
+
+(ert-deftest tf-find-window-occ-pending ()
+  "有待開啟的結果時仍巡覽目前的樹，切換至 Find 時才顯示新樹。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-submit tf-fw-other)
+    (tf-fw-defer (list :rows (last (tf-fw-rows)) :count 1))
+    (tf-fw-check-jump tf-fw-next-key 4)
+    (tf-fw-key)
+    (tf-fw-selected 8)))
+
+(ert-deftest tf-find-window-occ-keys ()
+  "按鈕提示反映目前第一組鍵位，改鍵和解除不必先移動選取。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((base (traceforge-actions-current)))
+      (should (assoc tf-fw-prev-tip (tf-fw-controls t)))
+      (should (assoc tf-fw-next-tip (tf-fw-controls t)))
+      (traceforge-actions-copy tf-fw-profile)
+      (traceforge-actions-bind tf-fw-prev-id (list tf-fw-jump-chord "<f8>"))
+      (traceforge-actions-bind tf-fw-next-id nil)
+      (should (assoc tf-fw-jump-tip (tf-fw-controls t)))
+      (should (assoc tf-fw-next-label (tf-fw-controls t)))
+      (should (eq #'ignore (key-binding (kbd tf-fw-next-key))))
+      (should (eq #'ignore (key-binding (kbd tf-fw-prev-key))))
+      (tf-fw-press tf-fw-next-label)
+      (tf-fw-selected 4)
+      (tf-fw-check-jump tf-fw-jump-chord 2)
+      (traceforge-actions-select base)
+      (should (assoc tf-fw-prev-tip (tf-fw-controls t)))
+      (should (assoc tf-fw-next-tip (tf-fw-controls t)))
+      (tf-fw-check-jump tf-fw-next-key 4))))
 
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"

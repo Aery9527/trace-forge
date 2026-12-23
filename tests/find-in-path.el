@@ -1846,6 +1846,17 @@
     (should (memq 'case traceforge-find-in-path--options))
     (tf-path-gap 'results 'reset)))
 
+(ert-deftest tf-find-in-path-occ-background ()
+  "查詢彈窗攔截工具窗的上下跳轉，不將操作送到背景。"
+  (tf-path-dock
+    (tf-path-search)
+    (dolist (key '("C-M-<up>" "C-M-<down>"))
+      (should (eq (key-binding (kbd key)) #'ignore))
+      (tf-path-key key)
+      (tf-path-focused 'query)
+      (should (equal (tf-path-text 'query) tf-path-word)))
+    (should-not calls)))
+
 (defun tf-find-in-path-run ()
   "在原生 Windows 視窗執行跨檔搜尋測試。"
   (prefer-coding-system 'utf-8)

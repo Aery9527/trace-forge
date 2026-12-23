@@ -508,9 +508,23 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 - 按 `Alt+1` 聚焦 Project，再按一次收合。也可以點左側資料夾圖示切換顯示。
 - 用方向鍵瀏覽、展開或收合。按 Enter 或雙擊開啟檔案。按 Escape 回到編輯區，按 `Shift+Escape` 收合有焦點的 Project。
 - 用 `Alt+←` 和 `Alt+→` 切換分頁，按 `Ctrl+F4` 關閉。若有修改，請選擇儲存、捨棄或取消。
-- 左上角主選單可開啟檔案和儲存全部。右上角鍵盤圖示可切換鍵位方案。右側文件圖示列出已開啟的分頁。
+- 左上角主選單可開啟檔案和儲存全部。右上角鍵盤圖示可暫時切換鍵位方案，齒輪可開啟 Settings。右側文件圖示列出已開啟的分頁。
 
 專案樹僅在展開目錄時讀取下一層。明確指定的根目錄可以是連結。展開其下的子目錄時，工作台會呼叫啟動器使用的 PowerShell 檢查目錄，遇到目錄連結、junction 或無法確認屬性的目錄就停止展開。根目錄無法列舉時，專案樹顯示原因，仍可開啟指定的檔案。這項檢查不限制使用者直接開啟專案外檔案。
+
+### 在 Settings 調整並保存設定
+
+按 `Ctrl+Alt+S`、點右上角齒輪，或從左上角主選單選 File → Settings。左欄可直接輸入英文搜尋字，按 Backspace 退格。右側提供以下設定。
+
+- **Appearance** 可分別選擇 Theme 和 Editor color scheme。切換後立即預覽。
+- **Editor** 下的 Font 可調整已安裝的字型與點數，Color Scheme 可選編輯器配色。
+- **Keymap** 可切換方案。方案旁的齒輪提供 Duplicate，個人副本還可 Rename、Restore Defaults 和 Delete。還原會回到複製時的按鍵。刪除後選用 IDEA 內建方案。
+- 點動作搜尋欄後輸入名稱或動作識別碼。點鍵盤圖示可依快捷鍵反查。雙擊動作列可增加鍵盤或滑鼠組合、移除按鍵或重設。修改唯讀方案前會要求建立個人副本。
+- 例如搜尋 `du`，雙擊 Duplicate Line or Selection，選 Add Keyboard Shortcut → Second stroke。依序按 `Ctrl+K`、`Ctrl+D`，為新方案命名，按 OK。重開後這組連續鍵和原本的 `Ctrl+D` 都能複製行。
+
+Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設定頁的 Cancel、Escape 及關閉按鈕會捨棄上次套用以後的變更。擷取按鍵時按 Escape 只取消擷取。
+
+設定保存在 `%LOCALAPPDATA%\TraceForge\settings.json`。載入失敗會顯示原因，保留原檔並使用原有鍵位和外觀。若載入失敗或其他工作階段改過設定，下一次保存前會先在同目錄建立 `settings.json.*.bak`。備份失敗時不寫入。多個工作階段的設定不會自動合併。保存時使用 Emacs 檔案鎖。若其他行程仍占用鎖，會提示位置並保留編輯。持鎖行程結束後可重試。
 
 ### 使用與調整快捷鍵
 
@@ -518,7 +532,7 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 `Shift+Enter` 和 `Ctrl+Alt+Enter` 在目前行下方或上方插入新行，`Ctrl+Shift+J` 合併下一行，`Ctrl+/` 切換行註解。Java 採第一欄註解，其他語言依 Emacs 主模式處理。
 `Ctrl+S` 會儲存這個工作階段所有已修改的檔案，包含專案外開啟的檔案。
 
-預設使用 IDEA · Windows copy。以 `M-x traceforge-actions-select` 切換方案。也可以用 `M-:` 逐行執行以下範例。Emacs 的 `M` 對應 Alt，`C` 對應 Ctrl。修改只在本次工作階段有效。
+尚未保存設定時使用 IDEA · Windows copy。以 `M-x traceforge-actions-select` 切換方案。也可以用 `M-:` 逐行執行以下範例。Emacs 的 `M` 對應 Alt，`C` 對應 Ctrl。直接修改不會自動寫入設定檔。若要保留，開啟 Settings 後按 OK。
 
 ```elisp
 (traceforge-actions-copy "我的方案")
@@ -531,7 +545,7 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 ### 預覽外觀
 
-目前可在 Emacs 用 `M-:` 執行下列任一行。前兩行可連續預覽。確認會保留當次工作階段的選擇，取消會還原最初的設定。重新啟動後會回到預設外觀。
+目前可在 Emacs 用 `M-:` 執行下列任一行。前兩行可連續預覽。確認會保留當次工作階段的選擇，取消會還原最初的設定。重新啟動後以最後保存的設定為準。
 
 ```elisp
 (traceforge-appearance-preview '(:theme "Islands Light" :scheme "Light"))
@@ -563,10 +577,10 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀與工作台測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台和設定測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-foreach ($suite in 'appearance', 'workbench') {
+foreach ($suite in 'appearance', 'workbench', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -581,6 +595,7 @@ foreach ($suite in 'appearance', 'workbench') {
 
 - [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
+- [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
@@ -678,9 +693,9 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 25 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、14 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位、設定保存與視覺比對尚未完成 |
-| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 22 個工作台測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。Settings 與擴充待實作 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 29 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、24 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 23 個工作台測試和 24 個設定測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。本機擴充待實作 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
@@ -693,6 +708,8 @@ C:\Users\User\Documents\程式專案\
 ## 驗收標準
 
 在本機 200% 縮放、最大化的 Emacs 31.1 視窗中，頂欄及分頁各高 42、Project 寬 315、左右入口各寬 37.5、編輯區狀態列高 31，單位為邏輯像素。仍有 Windows 標題列、原生選單與對話框、Emacs 輸入區。圖示、分頁樣式及狀態列範圍與 IDE 仍有差異。其他縮放倍率和螢幕待驗證。
+
+本機 IDEA 的 Settings 為 889 × 695，TraceForge 的初始視窗實測為 891 × 696，左欄同為 245 邏輯像素。設定頁僅含上述功能。與 IDEA 相比，控制項樣式、搜尋輸入、按鍵擷取、設定視窗開啟時主視窗仍可操作等行為還有差異。
 
 各階段需以相同輸入在對照產品和 TraceForge 操作。逐項檢查視窗位置與尺寸、圖示和文字、焦點、滑鼠與鍵盤效果、取消和重開後的結果。尚有差異或缺少證據時，保留未驗收狀態。
 

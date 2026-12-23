@@ -26,6 +26,9 @@
                  (list :pid (emacs-pid) :gui window-system
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style
+                       :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)
+                       :diagnostic (bound-and-true-p traceforge-settings--problem)
+                       :remap (eq (key-binding (kbd "C-k C-d")) 'traceforge-editing-duplicate)
                        :duplicate (eq (key-binding (kbd "C-d")) 'traceforge-editing-duplicate)
                        :save (eq (key-binding (kbd "C-s")) 'traceforge-editing-save-all)
                        :paper (face-background 'default)

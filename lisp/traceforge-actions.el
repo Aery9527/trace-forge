@@ -16,11 +16,14 @@
     ("GoLand · Windows copy" ,traceforge-actions--windows-copy nil))
   "唯讀方案，每筆依序包含名稱、初始覆寫及個人修改。")
 
-(defvar traceforge-actions--profile (car (cadr traceforge-actions--builtins))
+(defconst traceforge-actions--default-profile (car (cadr traceforge-actions--builtins))
+  "預設的 IDEA 方案名稱。")
+(defvar traceforge-actions--profile traceforge-actions--default-profile
   "目前鍵位方案名稱。")
 (defvar traceforge-actions--copies nil "本工作階段內建立的方案。")
 (defvar traceforge-actions--registry nil "已註冊動作的識別碼、命令、情境及預設鍵。")
 (defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
+(defvar-local traceforge-actions--paused nil "目前緩衝區是否暫停快捷鍵。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
 (defvar-local traceforge-actions--global nil "目前緩衝區是否適用全域動作。")
 
@@ -125,7 +128,8 @@
   (setq name (traceforge-actions--name name))
   (when (member name (traceforge-actions-profiles)) (user-error "方案已存在 %s" name))
   (let* ((source (traceforge-actions--scheme traceforge-actions--profile))
-         (base (append (nth 2 source) (nth 1 source))))
+         (base (seq-uniq (append (nth 2 source) (nth 1 source))
+                         (lambda (a b) (equal (car a) (car b))))))
     (push (list name base nil) traceforge-actions--copies)
     (setq traceforge-actions--profile name)))
 
@@ -133,12 +137,11 @@
   "用 REPLACEMENT 取代目前方案內 ID 的個人修改。"
   (traceforge-actions--action id)
   (let* ((name traceforge-actions--profile)
-         (current (or (assoc name traceforge-actions--copies) (user-error "請先複製唯讀方案")))
+         (current (traceforge-actions--personal))
          (others (assoc-delete-all id (copy-sequence (nth 2 current))))
          (edits (if replacement (cons replacement others) others))
          (next (list name (nth 1 current) edits)))
-    (traceforge-actions--install traceforge-actions--registry
-                                 (cons next (remq current traceforge-actions--copies)) name)))
+    (traceforge-actions--replace next)))
 
 (defun traceforge-actions-bind (id keys)
   "替動作 ID 設定 KEYS，空清單表示解除所有按鍵。"
@@ -247,7 +250,7 @@
 
 (defun traceforge-actions--context ()
   "根據緩衝區用途更新適用的動作情境。"
-  (setq traceforge-actions--global (not (minibufferp))
+  (setq traceforge-actions--global (not (or traceforge-actions--paused (minibufferp)))
         traceforge-actions--editor
         (and traceforge-actions--global
              (not (derived-mode-p 'special-mode 'dired-mode))
@@ -265,6 +268,101 @@
           (dolist (buf (buffer-list)) (with-current-buffer buf (traceforge-actions--context))))
       (setq emulation-mode-map-alists (remq 'traceforge-actions--maps emulation-mode-map-alists))
       (dolist (hook hooks) (remove-hook hook #'traceforge-actions--context)))))
+
+(defun traceforge-actions-catalog ()
+  "列出目前註冊的動作識別碼與情境，不提供可執行的命令。"
+  (mapcar (lambda (item) (cons (copy-sequence (car item)) (nth 2 item)))
+          traceforge-actions--registry))
+
+(defun traceforge-actions-suspend (paused)
+  "PAUSED 為 t 時暫停目前緩衝區的動作，nil 恢復。請在設定主模式後使用。"
+  (unless (booleanp paused) (user-error "暫停狀態須為 t 或 nil"))
+  (setq traceforge-actions--paused paused)
+  (traceforge-actions--context))
+
+(defun traceforge-actions-current ()
+  "回傳選用的鍵位方案名稱。"
+  (copy-sequence traceforge-actions--profile))
+
+(defun traceforge-actions--personal ()
+  "取得目前可編輯的方案，內建方案提示先複製。"
+  (or (assoc traceforge-actions--profile traceforge-actions--copies)
+      (user-error "請先複製唯讀方案")))
+
+(defun traceforge-actions--replace (next)
+  "以 NEXT 取代目前的個人方案。"
+  (let ((others (remq (traceforge-actions--personal) traceforge-actions--copies)))
+    (traceforge-actions--install traceforge-actions--registry (cons next others) (car next))))
+
+(defun traceforge-actions-rename (name)
+  "將選用的個人方案改名為 NAME，保留原來的按鍵。"
+  (let ((current (traceforge-actions--personal)))
+    (setq name (traceforge-actions--name name))
+    (when (member name (traceforge-actions-profiles)) (user-error "方案已存在 %s" name))
+    (traceforge-actions--replace (cons name (cdr current)))))
+
+(defun traceforge-actions-revert ()
+  "還原個人方案至建立時的全部鍵位。"
+  (let ((current (traceforge-actions--personal)))
+    (traceforge-actions--replace (list (car current) (cadr current) nil))))
+
+(defun traceforge-actions-delete ()
+  "刪除選用的個人方案，回到 IDEA 的內建方案。"
+  (traceforge-actions--install traceforge-actions--registry
+                               (remq (traceforge-actions--personal) traceforge-actions--copies)
+                               traceforge-actions--default-profile))
+
+(defun traceforge-actions--pack (entries)
+  "將 ENTRIES 的識別碼和按鍵複製到純資料陣列。"
+  (vconcat (mapcar (lambda (entry) (vconcat (mapcar #'substring-no-properties entry)))
+                   entries)))
+
+(defun traceforge-actions-snapshot ()
+  "匯出選用名稱和所有個人方案，每份包含名稱、初始覆寫、個人修改。"
+  (vector (traceforge-actions-current)
+          (vconcat
+           (cl-loop for (name base edits) in traceforge-actions--copies
+                    collect (vector (copy-sequence name)
+                                    (traceforge-actions--pack base)
+                                    (traceforge-actions--pack edits))))))
+
+(defun traceforge-actions--unique (items reserved)
+  "檢查 ITEMS 的首欄不可重複，也不能與 RESERVED 衝突。"
+  (let ((seen reserved))
+    (dolist (item items)
+      (when (member (car item) seen) (user-error "重複名稱 %s" (car item)))
+      (push (car item) seen)))
+  items)
+
+(defun traceforge-actions--unpack (entries)
+  "將 ENTRIES 中每筆動作轉成識別碼與按鍵，保留明確解除。"
+  (unless (vectorp entries) (user-error "按鍵覆寫應為陣列"))
+  (traceforge-actions--unique
+   (cl-loop for entry across entries
+            unless (and (vectorp entry) (> (length entry) 0))
+            do (user-error "按鍵覆寫缺少動作")
+            collect (cons (traceforge-actions--name (aref entry 0))
+                          (traceforge-actions--validated (cdr (append entry nil)))))
+   nil))
+
+(defun traceforge-actions--unpack-profile (item)
+  "檢查 ITEM 的名稱、初始鍵位和修改內容。"
+  (unless (and (vectorp item) (= (length item) 3))
+    (user-error "鍵位方案需要名稱、初始覆寫與修改"))
+  (list (traceforge-actions--name (aref item 0))
+        (traceforge-actions--unpack (aref item 1))
+        (traceforge-actions--unpack (aref item 2))))
+
+(defun traceforge-actions-restore (state)
+  "以 STATE 鍵位快照還原選用名稱和全部個人方案，不改變註冊的命令。"
+  (unless (and (vectorp state) (= 2 (length state)) (vectorp (aref state 1)))
+    (user-error "鍵位快照需要目前方案和個人方案陣列"))
+  (let ((name (traceforge-actions--name (aref state 0)))
+        (copies (mapcar #'traceforge-actions--unpack-profile (aref state 1))))
+    (traceforge-actions--unique copies (mapcar #'car traceforge-actions--builtins))
+    (unless (or (assoc name traceforge-actions--builtins) (assoc name copies))
+      (user-error "找不到鍵位方案 %s" name))
+    (traceforge-actions--install traceforge-actions--registry copies name)))
 
 (provide 'traceforge-actions)
 ;;; traceforge-actions.el ends here

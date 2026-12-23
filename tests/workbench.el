@@ -270,7 +270,8 @@
           (calls 0))
       (cl-letf (((symbol-function 'directory-files)
                  (lambda (dir &rest args)
-                   (if (file-equal-p dir drive)
+                   ;; file-equal-p 會比較存取時間，磁碟機根可能誤判。
+                   (if (equal (file-name-as-directory dir) drive)
                        (progn (cl-incf calls) (list root))
                      (apply read dir args)))))
         (traceforge-workbench-start drive nil)
@@ -333,7 +334,7 @@
           (read (symbol-function 'directory-files)))
       (cl-letf (((symbol-function 'directory-files)
                  (lambda (dir &rest args)
-                   (if (file-equal-p dir root) (signal 'file-error '("無權列舉"))
+                   (if (equal (file-name-as-directory dir) root) (signal 'file-error '("無權列舉"))
                      (apply read dir args)))))
         (traceforge-workbench-start root nil)
         (should (string-search "無權列舉" (buffer-string)))
@@ -447,6 +448,37 @@
             (insert-file-contents-literally path)
             (should (equal (buffer-string) (concat content (if lf "\n" "\r\n")))))
           (traceforge-workbench-close))))))
+
+(defun tf-workbench-settings-item ()
+  "取得實際傳給原生 File 選單的設定入口，不執行動作。"
+  (let (item)
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu)
+                 (setq item (assoc "Settings..." (cdr (assoc "File" (cdr menu)))))
+                 nil)))
+      (traceforge-workbench-menu))
+    item))
+
+(ert-deftest tf-workbench-settings ()
+  "設定動作稍後才註冊時，頂欄與 File 同時出現並能開啟設定。"
+  (tf-workspace t
+    (let ((calls 0)
+          (gear (lambda () (assq 'settings (tab-bar-format-list tab-bar-format)))))
+      (should-not (funcall gear))
+      (should-not (tf-workbench-settings-item))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register "ShowSettings" (lambda () (interactive) (cl-incf calls))
+                                         '(:keys ("C-M-s")))
+            (call-interactively (nth 3 (funcall gear)))
+            (should (= calls 1))
+            (cl-letf (((symbol-function 'x-popup-menu)
+                       (lambda (_ menu) (cdr (assoc "Settings..." (cdr (assoc "File" (cdr menu))))))))
+              (traceforge-workbench-menu))
+            (should (= calls 2)))
+        (traceforge-actions-unregister "ShowSettings"))
+      (should-not (tf-workbench-settings-item))
+      (should-not (funcall gear)))))
 
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"

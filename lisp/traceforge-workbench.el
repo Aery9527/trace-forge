@@ -451,14 +451,27 @@
   (interactive)
   (traceforge-actions-execute "SaveAll"))
 
+(defconst traceforge-workbench--settings-id "ShowSettings" "設定視窗的動作識別碼。")
+
+(defun traceforge-workbench--settings ()
+  "從主選單或工具列開啟設定。"
+  (interactive)
+  (traceforge-actions-execute traceforge-workbench--settings-id))
+
+(defun traceforge-workbench--settings-available-p ()
+  "設定動作已註冊時才顯示入口。"
+  (assoc traceforge-workbench--settings-id (traceforge-actions-catalog)))
+
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
   (interactive)
   (let ((choice
          (x-popup-menu t
-                       '("TraceForge"
+                       `("TraceForge"
                          ("File" ("Open..." . traceforge-workbench-open)
                           ("Save All" . traceforge-workbench--save)
+                          ,@(when (traceforge-workbench--settings-available-p)
+                              '(("Settings..." . traceforge-workbench--settings)))
                           ("Close Tab" . traceforge-workbench-close))
                          ("View" ("Project" . traceforge-workbench-project)
                           ("Open Files" . traceforge-workbench--recent)
@@ -479,11 +492,14 @@
                traceforge-workbench-project :help "Project"))))
 
 (defun traceforge-workbench--top-end ()
-  "在右上方列出開啟檔案和方案選擇動作。"
+  "在右上方提供開啟檔案、選擇鍵位和設定入口。"
   `((open menu-item ,(propertize "  \ue8e5   " 'face 'traceforge-workbench-symbol)
           traceforge-workbench-open :help "Open File")
     (choose-keys menu-item ,(propertize "  \ue765    " 'face 'traceforge-workbench-symbol)
-            traceforge-actions-select :help "Keymap")))
+            traceforge-actions-select :help "Keymap")
+    ,@(when (traceforge-workbench--settings-available-p)
+        `((settings menu-item ,(propertize "  \ue713    " 'face 'traceforge-workbench-symbol)
+                    traceforge-workbench--settings :help "Settings")))))
 
 (defun traceforge-workbench--rail (side)
   "建立 SIDE 側的工具入口，固定邏輯寬度。"

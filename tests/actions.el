@@ -28,6 +28,160 @@
   (traceforge-actions-register tf-action-complete #'completion-at-point
                                (list :context 'editor :keys tf-action-standard)))
 
+(defconst tf-action-next "第二份方案" "以個人方案為基礎的複製品。")
+(defconst tf-action-changed '("C-k") "個人補全按鍵。")
+
+(ert-deftest tf-actions-catalog ()
+  "動作查詢只提供註冊中的識別碼和情境，修改結果不影響動作。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register "SaveAll" #'save-buffer nil)
+    (let ((items (traceforge-actions-catalog)))
+      (should (= (length items) 2))
+      (should (eq (cdr (assoc tf-action-complete items)) 'editor))
+      (should (eq (cdr (assoc "SaveAll" items)) 'global))
+      (aset (caar items) 0 ?x))
+    (traceforge-actions-unregister "SaveAll")
+    (should (equal (traceforge-actions-catalog) (list (cons tf-action-complete 'editor))))))
+
+(ert-deftest tf-actions-dialog ()
+  "對話框暫停鍵位不影響其他緩衝區，重啟全域模式仍保留暫停。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register "SaveAll" #'ignore '(:keys ("C-s")))
+    (with-temp-buffer
+      (text-mode)
+      (traceforge-actions-suspend t)
+      (traceforge-actions-mode -1)
+      (traceforge-actions-mode 1)
+      (should-not (eq (key-binding (kbd "C-s")) #'ignore))
+      (should-not (eq (key-binding (kbd "M-,")) #'completion-at-point))
+      (should-error (traceforge-actions-execute "SaveAll") :type 'user-error)
+      (traceforge-actions-suspend nil)
+      (should (eq (key-binding (kbd "C-s")) #'ignore))
+      (traceforge-actions-suspend t))
+    (should (eq (key-binding (kbd "M-,")) #'completion-at-point))))
+
+(ert-deftest tf-actions-rename ()
+  "改名保留鍵位，空白或現有名稱不得取代原方案。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete tf-action-changed)
+    (traceforge-actions-rename tf-action-next)
+    (should-not (member tf-action-copy (traceforge-actions-profiles)))
+    (dolist (name (list " " tf-action-idea tf-action-next))
+      (should-error (traceforge-actions-rename name) :type 'user-error))
+    (should (equal (traceforge-actions-current) tf-action-next))
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-changed))))
+
+(ert-deftest tf-actions-revert ()
+  "還原整份方案同時撤銷改鍵和解除綁定，保留原來的方案名稱。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register "SaveAll" #'save-buffer '(:keys ("C-s")))
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete tf-action-changed)
+    (traceforge-actions-bind "SaveAll" nil)
+    (traceforge-actions-revert)
+    (should (equal (traceforge-actions-current) tf-action-copy))
+    (should (eq (key-binding (kbd "C-s")) #'save-buffer))
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))))
+
+(ert-deftest tf-actions-delete ()
+  "刪除目前的複製品只移除該方案，並切回 IDEA。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete tf-action-changed)
+    (traceforge-actions-copy tf-action-next)
+    (traceforge-actions-delete)
+    (should (equal (traceforge-actions-current) tf-action-idea))
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))
+    (should-not (member tf-action-next (traceforge-actions-profiles)))
+    (traceforge-actions-select tf-action-copy)
+    (should (equal (traceforge-actions-keys tf-action-complete) tf-action-changed))))
+
+(ert-deftest tf-actions-readonly ()
+  "所有內建方案都不可被修改或刪除。"
+  (tf-with-actions
+    (dolist (name (list tf-action-base tf-action-idea tf-action-go))
+      (traceforge-actions-select name)
+      (should-error (traceforge-actions-rename tf-action-copy) :type 'user-error)
+      (should-error (traceforge-actions-delete) :type 'user-error)
+      (should-error (traceforge-actions-revert) :type 'user-error)
+      (should (equal (traceforge-actions-current) name)))))
+
+(ert-deftest tf-actions-snapshot ()
+  "快照分開繼承值和個人設定，包含明確移除，且匯出與匯入不共享字串。"
+  (tf-with-actions
+    (let ((name "Copy"))
+      (tf-register-completion)
+      (traceforge-actions-select tf-action-base)
+      (traceforge-actions-copy name)
+      (traceforge-actions-bind tf-action-complete nil)
+      (let ((state (traceforge-actions-snapshot)))
+        (should (equal state (vector name (vector (vector name []
+                                                           (vector (vector tf-action-complete)))))))
+        (aset (aref state 0) 0 ?x)
+        (should (equal (traceforge-actions-current) name))
+        (aset state 0 (copy-sequence name))
+        (traceforge-actions-select tf-action-go)
+        (traceforge-actions-restore state)
+        (aset (aref state 0) 0 ?y)
+        (aset (aref (aref (aref (aref (aref state 1) 0) 2) 0) 0) 0 ?z)
+        (should (equal (traceforge-actions-current) name))
+        (should-not (traceforge-actions-keys tf-action-complete))
+        (should (eq (key-binding (kbd "C-SPC")) #'ignore))))))
+
+(ert-deftest tf-actions-roundtrip ()
+  "複製品再複製後，能以快照還原生效值與各自的重設起點。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete tf-action-changed)
+    (traceforge-actions-copy tf-action-next)
+    (let ((state (traceforge-actions-snapshot)))
+      (traceforge-actions-restore (vector tf-action-base []))
+      (should-not (member tf-action-next (traceforge-actions-profiles)))
+      (traceforge-actions-restore state)
+      (should (equal (traceforge-actions-current) tf-action-next))
+      (should (equal (traceforge-actions-keys tf-action-complete) tf-action-changed))
+      (traceforge-actions-bind tf-action-complete nil)
+      (traceforge-actions-reset tf-action-complete)
+      (should (equal (traceforge-actions-keys tf-action-complete) tf-action-changed))
+      (traceforge-actions-select tf-action-copy)
+      (traceforge-actions-reset tf-action-complete)
+      (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt)))))
+
+(ert-deftest tf-actions-dormant ()
+  "尚未註冊的動作在匯入後仍不可執行，註冊後使用匯入的兩組按鍵。"
+  (tf-with-actions
+    (traceforge-actions-restore ["自訂" [["自訂" [] [["Jump" "C-k C-j" "C-<mouse-1>"]]]]])
+    (should-error (traceforge-actions-execute "Jump") :type 'user-error)
+    (traceforge-actions-register "Jump" #'xref-find-definitions nil)
+    (should (equal (traceforge-actions-find tf-action-mouse) '("Jump")))
+    (should (eq (key-binding (kbd "C-k C-j")) #'xref-find-definitions))))
+
+(ert-deftest tf-actions-reject-snapshot ()
+  "不完整的資料、重複名稱、無效按鍵及非使用中方案衝突都不可污染原狀。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register "Other" #'undo '(:context editor :keys ("C-j")))
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-complete tf-action-changed)
+    (let ((original (traceforge-actions-snapshot)))
+      (dolist (bad (list nil [] ["A" []] ["A" [["A" []]]] ["A" [["A" [] []] ["A" [] []]]]
+                         (vector tf-action-base (vector (vector tf-action-base [] [])))
+                         ["A" [["A" [] [["X"] ["X" "C-j"]]]]]
+                         ["A" [["A" [["X" "Bad-key"]] []]]]
+                         ["A" [["A" [] [["X" "C-d" "C-d"]]]]]
+                         ["A" [["A" [] [["X" 5]]]]] ["A" [["A" [] [[]]]]] ["A" [["A" nil []]]]
+                         (vector tf-action-idea [["B" [] [["CodeCompletion" "C-j"]]]])))
+        (should-error (traceforge-actions-restore bad) :type 'user-error)
+        (should (equal (traceforge-actions-snapshot) original))
+        (should (eq (key-binding (kbd "C-k")) #'completion-at-point))))))
+
 (ert-deftest tf-actions-windows ()
   "切換方案要同時影響查詢和實際按鍵。"
   (tf-with-actions

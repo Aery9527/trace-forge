@@ -47,12 +47,13 @@
       (traceforge-configure-storage)
       (let ((modules (expand-file-name "../lisp/" (file-name-directory load-file-name))))
         (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
-                          "traceforge-workbench.el"))
+                          "traceforge-workbench.el" "traceforge-settings.el"))
           (load (expand-file-name module modules) nil t t)))
       (traceforge-appearance-apply (traceforge-appearance-defaults))
       (traceforge-actions-mode 1)
       (traceforge-editing-mode 1)
-      (traceforge-open-workspace))
+      (traceforge-open-workspace)
+      (traceforge-settings-enable))
   (error
    (delete-other-windows)
    (switch-to-buffer (get-buffer-create "*TraceForge*"))

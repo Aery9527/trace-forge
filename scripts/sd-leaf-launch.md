@@ -2,6 +2,7 @@
 
 - `parts`:
 - `depends`:
+    - [設定](../lisp/sd-leaf-settings.md): 註冊設定視窗入口並嘗試還原使用者偏好。
     - [工作台](../lisp/sd-leaf-workbench.md): 將專案與初始檔案交給主視窗。
     - [動作與快捷鍵](../lisp/sd-leaf-actions.md): 啟用工作階段的鍵位方案。
     - [文字編輯](../lisp/sd-leaf-editing.md): 安裝編輯動作。
@@ -26,6 +27,8 @@ flowchart LR
     Session -->|要求預設值| Appearance[外觀]
     Appearance --> Keys[啟用快捷鍵與文字編輯]
     Keys -->|初始化成功| Project[工作台與專案目錄或檔案]
+    Project -->|核心動作就緒| Settings[還原個人偏好]
+    Settings -->|偏好無效| Notice[提示原因並保留工作台]
     Project -->|載入失敗| Alert
     Appearance -->|套用失敗| Alert
     Keys -->|啟用失敗| Alert
@@ -42,5 +45,5 @@ flowchart LR
 - TraceForge 安裝目錄與 LOCALAPPDATA 路徑須能以 Windows 系統字碼頁表示。Emacs 本身安裝在超出字碼頁的路徑尚未驗證，建議也遵循此限制。
 - 選定執行檔缺少版本資訊或檔案主版本低於 30 時，啟動前報錯，不改用其他版本。
 - 僅接受既有資料夾與一般檔案。無效路徑、找不到執行檔或無法建立行程時，啟動器回報錯誤，不會重試。成功僅表示行程已建立。
-- 開啟檔案前停用目錄與檔案區域設定，不載入或覆寫個人 Emacs 設定。初始化錯誤須顯示於 GUI。
+- 開啟檔案前停用目錄與檔案區域設定，不載入或覆寫個人 Emacs 設定。初始化錯誤須顯示於 GUI。核心動作就緒後啟用設定入口並讀取個人設定。設定檔損壞不得阻斷啟動。
 - 重複啟動建立不同工作階段，共用同一使用者的 TraceForge 儲存空間。不協調多個行程的同時編輯。

@@ -30,6 +30,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-workbench.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -201,6 +202,45 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     $tree = Read-LaunchWindow @()
     if (!$editor.duplicate -or !$editor.save -or $tree.duplicate -or !$tree.save) {
         throw '編輯區與目錄的快捷鍵不符'
+    }
+}
+$settings = Join-Path $local 'TraceForge/settings.json'
+Test-LaunchCase '未曾保存時保留原始鍵位和設定入口' {
+    $view = Read-LaunchWindow $fromFile
+    if (!$view.settings -or !$view.duplicate -or [IO.File]::Exists($settings)) { throw '初始鍵位或入口錯誤' }
+}
+Test-LaunchCase '啟動時還原個人鍵位與外觀' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["EditorDuplicate","C-k C-d"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.settings -or !$view.remap -or $view.duplicate -or $view.appearance.theme -ne 'Islands Light') {
+            throw '未正確還原鍵位與外觀'
+        }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
+Test-LaunchCase '與工作台動作衝突時拒絕整份設定' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","M-1"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.settings -or $view.diagnostic -notmatch 'ActivateProjectToolWindow' -or
+            $view.appearance.theme -ne 'Islands Dark' -or $view.windows -ne 4) { throw '未保留預設工作台' }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
+Test-LaunchCase '損壞設定仍保留工作台及原始檔案' {
+    try {
+        [IO.File]::WriteAllText($settings, '{broken')
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.settings -or !$view.diagnostic -or !$view.duplicate -or $view.windows -ne 4 -or
+            [IO.File]::ReadAllText($settings) -ne '{broken') { throw '缺少設定診斷或原工作台' }
+        Assert-SamePath $view.file $inputFile
+    } finally {
+        [IO.File]::Delete($settings)
     }
 }
 Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {

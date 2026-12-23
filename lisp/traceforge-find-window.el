@@ -1,6 +1,10 @@
 ;;; traceforge-find-window.el --- Find 工具窗 -*- lexical-binding: t; -*-
 (require 'button)
+(require 'outline)
+(require 'hl-line)
 (require 'traceforge-actions)
+(require 'traceforge-text-search)
+(require 'traceforge-text-preview)
 (require 'traceforge-workbench)
 
 (defconst traceforge-find-window--id "ActivateFindToolWindow" "Find 工具窗的全域動作。")
@@ -137,12 +141,28 @@
           (traceforge-find-window--draw window bindings)
           (setq traceforge-find-window--state state))))))
 
+(defvar traceforge-find-window--tree nil "目前結果樹的緩衝區。")
+
+(defun traceforge-find-window--selection-face (window)
+  "依樹所在 WINDOW 的焦點與目前主題設定選取底色。"
+  (with-current-buffer (window-buffer window)
+    (when (overlayp hl-line-overlay)
+      (let* ((base (if (eq window (selected-window)) 'highlight 'mode-line))
+             (frame (window-frame window))
+             (style (list :background (face-background base frame t)
+                          :foreground (face-foreground 'traceforge-workbench-panel frame t) :extend t)))
+        (unless (equal (overlay-get hl-line-overlay 'face) style)
+          (overlay-put hl-line-overlay 'face style))))))
+
 (defun traceforge-find-window--before-display (_windows)
   "即使焦點在其他窗格或視窗，仍更新可見的 Find 內容。"
   (with-demoted-errors "Find 更新失敗 %S"
     (when-let* (((buffer-live-p traceforge-find-window--page))
                 (window (get-buffer-window traceforge-find-window--page t)))
-      (traceforge-find-window--refresh window))))
+      (traceforge-find-window--refresh window))
+    (when-let* (((buffer-live-p traceforge-find-window--tree))
+                (window (get-buffer-window traceforge-find-window--tree t)))
+      (traceforge-find-window--selection-face window))))
 
 (defun traceforge-find-window--buffer ()
   "取得專用的工具窗內容，首次開啟或緩衝區已刪除時建立。"
@@ -160,20 +180,507 @@
                   tab-line-format (traceforge-find-window--title))))
   traceforge-find-window--page)
 
-(defun traceforge-find-window-toggle ()
-  "切換 Find 工具窗。"
-  (interactive)
+(defvar traceforge-find-window--preview nil "目前結果的唯讀預覽區。")
+
+(defvar traceforge-find-window--job nil "仍接受回覆的搜尋工作。")
+(defvar traceforge-find-window--pending nil "其他視窗或小緩衝區輸入期間收到、尚未開啟的結果。")
+(defconst traceforge-find-window--limit 10000 "每次查詢最多保留的命中處數。")
+(defconst traceforge-find-window--bytes (* 16 1024 1024) "每次查詢保留原文與路徑的位元組上限。")
+
+(defun traceforge-find-window--check ()
+  "要求工作台與本模組均可接受操作。"
   (unless (and traceforge-find-window--installed (traceforge-workbench-editor-window))
-    (user-error "請先啟用工作台與 Find 工具窗"))
+    (user-error "請先啟用工作台與 Find 工具窗")))
+
+(defun traceforge-find-window--request (request scope)
+  "檢查 SCOPE，複製 REQUEST 並套用工具窗上限。"
+  (unless (and (traceforge-text-request-p request) (memq scope '(project directory)))
+    (user-error "請指定文字搜尋條件及專案或目錄範圍"))
+  (let ((dir (traceforge-text-request-directory request))
+        (query (traceforge-text-request-query request))
+        (mask (traceforge-text-request-mask request)))
+    (unless (and (stringp dir) (stringp query) (or (null mask) (stringp mask)))
+      (user-error "請使用文字指定目錄、查詢和檔名條件"))
+    (when (and (eq scope 'project)
+               (not (equal (file-name-as-directory dir) (traceforge-workbench-root))))
+      (user-error "專案範圍必須使用工作台的專案根目錄"))
+    (let ((copy (copy-traceforge-text-request request)))
+      (setf (traceforge-text-request-directory copy) (substring-no-properties dir)
+            (traceforge-text-request-query copy) (substring-no-properties query)
+            (traceforge-text-request-mask copy) (and mask (substring-no-properties mask))
+            (traceforge-text-request-limit copy) traceforge-find-window--limit
+            (traceforge-text-request-byte-limit copy) traceforge-find-window--bytes)
+      copy)))
+
+(defun traceforge-find-window--context ()
+  "保存目前選取窗格及編輯區的文件與輸入位置，供查詢完成時比較。"
+  (mapcar (lambda (window)
+            (let ((buffer (window-buffer window)))
+              (list (window-frame window) window buffer (window-point window)
+                    (with-current-buffer buffer (buffer-chars-modified-tick)))))
+          (list (selected-window) (traceforge-workbench-editor-window))))
+
+(defconst traceforge-find-window--waiting "Find  Searching…" "等待搜尋結果的提示。")
+
+(defun traceforge-find-window--clear-waiting ()
+  "移除搜尋中的提示，保留後來的其他訊息。"
+  (when (equal (current-message) traceforge-find-window--waiting) (message nil)))
+
+(defun traceforge-find-window--cancel ()
+  "不再接受前次搜尋的回覆與待開啟的結果。"
+  (let ((old traceforge-find-window--job))
+    (setq traceforge-find-window--job nil traceforge-find-window--pending nil)
+    (when old
+      (traceforge-text-search-cancel old)
+      (traceforge-find-window--clear-waiting))))
+
+(defun traceforge-find-window--reason (data)
+  "整理未能取得 DATA 完整結果的原因，正常時為空字串。"
+  (string-join
+   (delq nil
+         (list (when (plist-get data :truncated) "結果已截斷")
+               (when (> (or (plist-get data :skipped) 0) 0)
+                 (format "略過 %d 筆無法讀取的內容" (plist-get data :skipped)))
+               (when (plist-get data :problem)
+                 (let ((detail (plist-get data :message)))
+                   (if (string-blank-p (or detail "")) "搜尋失敗" (string-trim detail))))))
+   "  "))
+
+(defun traceforge-find-window--finish (job context result)
+  "只處理有效 JOB 的 RESULT。依 CONTEXT 判斷是否可移動焦點。"
+  (when (and job (eq job traceforge-find-window--job))
+    (setq traceforge-find-window--job nil)
+    (traceforge-find-window--clear-waiting)
+    (condition-case failure
+        (if (plist-get (nth 2 result) :rows)
+            (traceforge-find-window--receive result context)
+          (let ((reason (traceforge-find-window--reason (nth 2 result))))
+            (message "Find  %s" (if (string-empty-p reason) "Nothing found" reason))))
+      ((error quit) (message "Find  %s" (error-message-string failure))))))
+
+(defun traceforge-find-window-search (request scope)
+  "以 REQUEST 搜尋文字。SCOPE 為 project 或 directory。"
+  (traceforge-find-window--check)
+  (let* ((copy (traceforge-find-window--request request scope))
+         (context (traceforge-find-window--context)) job)
+    (setq job (traceforge-text-search-start copy (lambda (data)
+                                (traceforge-find-window--finish job context (list copy scope data)))))
+    (traceforge-find-window--cancel)
+    (setq traceforge-find-window--job job)
+    (message "%s" traceforge-find-window--waiting)))
+
+(defvar traceforge-find-window--preview-timer nil "等待選取穩定後更新預覽的計時器。")
+
+(defun traceforge-find-window--cancel-preview ()
+  "取消前一次尚未執行的預覽。"
+  (when traceforge-find-window--preview-timer
+    (cancel-timer traceforge-find-window--preview-timer)
+    (setq traceforge-find-window--preview-timer nil)))
+
+(defun traceforge-find-window--dispose (tree preview)
+  "清除本模組的 TREE 與 PREVIEW，避開正在刪除的緩衝區。"
+  (dolist (buffer (list tree preview))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (remove-hook 'kill-buffer-hook #'traceforge-find-window--killed t)
+        (kill-buffer buffer)))))
+
+(defun traceforge-find-window--release-results (&optional deleting)
+  "釋放現在顯示的結果，DELETING 已在刪除時略過。"
+  (traceforge-find-window--cancel-preview)
+  (let ((tree traceforge-find-window--tree) (preview traceforge-find-window--preview))
+    (setq traceforge-find-window--tree nil traceforge-find-window--preview nil)
+    (traceforge-find-window--dispose (unless (eq tree deleting) tree)
+                  (unless (eq preview deleting) preview))))
+
+(defun traceforge-find-window--killed ()
+  "任一窗格的緩衝區被外部刪除時，一併移除舊結果。"
+  (when (memq (current-buffer) (list traceforge-find-window--tree traceforge-find-window--preview))
+    (let ((deleted (current-buffer)))
+      (traceforge-workbench-hide-bottom traceforge-find-window--id)
+      (traceforge-find-window--release-results deleted))))
+
+(defconst traceforge-find-window--build-budget (* 32 1024 1024) "建樹時垃圾回收門檻的下限，單位為位元組。")
+(defconst traceforge-find-window--match '(:background "#447441" :foreground "#ffffff")
+  "預覽與摘要中的文字命中樣式。")
+(defconst traceforge-find-window--summary-match (append traceforge-find-window--match '(:weight bold))
+  "選取底色蓋住命中配色時，仍能用字重辨認命中。")
+(defconst traceforge-find-window--branch "▾" "展開的節點標記。")
+(defconst traceforge-find-window--row-height 24 "樹節點的邏輯高度。")
+(defvar-local traceforge-find-window--first nil "第一個命中列的起點。")
+
+(defun traceforge-find-window--groups (rows key)
+  "依 KEY 穩定分組 ROWS，保留組別及組內的原始順序。"
+  (let ((table (make-hash-table :test #'equal)) order)
+    (dolist (row rows)
+      (let ((key-value (funcall key row)))
+        (unless (gethash key-value table) (push key-value order))
+        (push row (gethash key-value table))))
+    (mapcar (lambda (key-value) (cons key-value (nreverse (gethash key-value table))))
+            (nreverse order))))
+
+(defun traceforge-find-window--node (level label &optional data)
+  "加入 LEVEL 層的 LABEL。DATA 可為 target、檔案路徑或命中列，預設只切換展開狀態。"
+  (unless (bobp) (insert "\n"))
+  (let ((start (point)) (branch (not (or (traceforge-text-row-p data) (eq data 'target)))))
+    (insert (traceforge-find-window--space (+ 10 (* 16 (1- level))) traceforge-find-window--row-height))
+    (if branch
+        (insert (propertize traceforge-find-window--branch 'pointer 'hand 'traceforge-find-window-arrow t 'face 'minibuffer-prompt
+                            'display '(when (traceforge-find-window--collapsed position) . "▸")))
+      (insert " "))
+    (insert " " label)
+    (add-text-properties start (point) (list 'traceforge-find-window-level level 'traceforge-find-window-data data 'traceforge-find-window-branch branch))
+    (when (and (traceforge-text-row-p data) (not traceforge-find-window--first)) (setq traceforge-find-window--first start))))
+
+(defun traceforge-find-window--count (name count &optional truncated)
+  "以 NAME、COUNT 及可選的 TRUNCATED 標記組成節點名稱。"
+  (concat name (propertize (format "  %d%s %s" count (if truncated "+" "")
+                                   (if (and (= count 1) (not truncated)) "result" "results"))
+                           'face 'minibuffer-prompt)))
+
+(defun traceforge-find-window--file (group)
+  "插入檔案 GROUP 及其命中列。"
+  (let ((path (car group)) (rows (cdr group)))
+    (traceforge-find-window--node 4 (traceforge-find-window--count (file-name-nondirectory path) (length rows)) path)
+    (dolist (row rows)
+      (traceforge-find-window--node 5 (concat (propertize (number-to-string (traceforge-text-row-line row)) 'face 'minibuffer-prompt)
+                           "  " (traceforge-text-preview-excerpt row 100 traceforge-find-window--summary-match))
+                 row))))
+
+(defun traceforge-find-window--directory (row)
+  "回傳 ROW 所在的目錄。"
+  (file-name-directory (traceforge-text-row-file row)))
+
+(defun traceforge-find-window--scope-name (request scope)
+  "取得 REQUEST 的 SCOPE 顯示文字。"
+  (if (eq scope 'project) "Project"
+    (file-name-as-directory (traceforge-text-request-directory request))))
+
+(defun traceforge-find-window--build (result title)
+  "將 RESULT 與 TITLE 依目錄及檔案顯示為大綱。"
+  (pcase-let* ((`(,request ,scope ,data) result)
+               (rows (plist-get data :rows)) (count (length rows))
+               (truncated (plist-get data :truncated))
+               (reason (traceforge-find-window--reason data))
+               (suffix (concat " in " (traceforge-find-window--scope-name request scope)))
+               (inhibit-read-only t)
+               (gc-cons-threshold (max gc-cons-threshold traceforge-find-window--build-budget)))
+    (traceforge-find-window--node 1 "Targets")
+    (traceforge-find-window--node 2 (concat title suffix) 'target)
+    (traceforge-find-window--node 1 (concat (traceforge-find-window--count (concat "Found occurrences" suffix) count truncated)
+                         (unless (string-empty-p reason)
+                           (concat "  不完整  " (replace-regexp-in-string "[\n\r\t]+" " " reason)))))
+    (traceforge-find-window--node 2 (traceforge-find-window--count "Unclassified" count truncated))
+    (pcase-dolist (`(,dir . ,members) (traceforge-find-window--groups rows #'traceforge-find-window--directory))
+      (traceforge-find-window--node 3 (traceforge-find-window--count dir (length members)))
+      (mapc #'traceforge-find-window--file (traceforge-find-window--groups members #'traceforge-text-row-file)))
+    (goto-char traceforge-find-window--first)))
+
+(defvar traceforge-find-window--close-map
+  (define-keymap "<tab-line> <down-mouse-1>" #'ignore
+                 "<tab-line> <mouse-1>" #'traceforge-find-window-close)
+  "查詢分頁關閉按鈕的滑鼠操作。")
+
+(defun traceforge-find-window--result-title (title)
+  "顯示帶有關閉鈕的 TITLE，百分號一律當成文字。"
+  (list (traceforge-find-window--space 12 42)
+        (propertize traceforge-find-window--name 'face 'traceforge-workbench-panel)
+        (traceforge-find-window--space 12 42)
+        (propertize (concat "  " (replace-regexp-in-string "%" "%%" (truncate-string-to-width title 52 nil nil "…")))
+                    'face 'highlight)
+        (propertize "  ×  " 'face 'highlight 'keymap traceforge-find-window--close-map
+                    'mouse-face 'mode-line-highlight 'pointer 'hand 'help-echo "Close")))
+
+(defun traceforge-find-window--level ()
+  "依節點屬性回報目前大綱層級。"
+  (get-text-property (pos-bol) 'traceforge-find-window-level))
+
+(defun traceforge-find-window--panel ()
+  "設定樹與預覽共用的工具窗操作。"
+  (special-mode)
+  (use-local-map (copy-keymap (current-local-map)))
+  (local-set-key [escape] #'traceforge-workbench-focus)
+  (local-set-key (kbd "q") #'ignore)
+  (setq-local traceforge-find-window--scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)
+              cursor-type nil truncate-lines t mode-line-format nil))
+
+(defconst traceforge-find-window--preview-delay 0.06 "選取穩定至更新預覽的等待秒數。")
+
+(defun traceforge-find-window--data ()
+  "取得本列的命中、檔案或其他節點資料。"
+  (get-text-property (pos-bol) 'traceforge-find-window-data))
+
+(defvar-local traceforge-find-window--choice nil "樹的選取列起點，捲動畫面時保留。")
+
+(defun traceforge-find-window--highlight-range ()
+  "回傳選取列範圍，讓捲動時移動的游標不影響底色。"
+  (save-excursion
+    (goto-char traceforge-find-window--choice)
+    (cons (point) (pos-bol 2))))
+
+(defun traceforge-find-window--select ()
+  "立即更新選取。快速移動只讀取最後一筆的預覽。"
+  (beginning-of-line)
+  (setq traceforge-find-window--choice (point))
+  (hl-line-highlight)
+  (traceforge-find-window--cancel-preview)
+  (let ((row (traceforge-find-window--data)))
+    (if (traceforge-text-row-p row)
+        (setq traceforge-find-window--preview-timer
+              (run-at-time traceforge-find-window--preview-delay nil
+                           (lambda ()
+                             (setq traceforge-find-window--preview-timer nil)
+                             (traceforge-find-window--preview-row row))))
+      (traceforge-find-window--preview-row nil))))
+
+(defun traceforge-find-window--step (direction)
+  "依 DIRECTION 的正負和數量移動可見列數，超出時停在邊界。"
+  (goto-char traceforge-find-window--choice)
+  (outline-next-visible-heading direction)
+  (when (eobp) (outline-back-to-heading))
+  (traceforge-find-window--select))
+
+(defun traceforge-find-window--page-step (direction)
+  "沿 DIRECTION 移動一頁，依可見列高預留三列重疊。"
+  (let* ((height (or (car (window-line-height 1)) (traceforge-find-window--px traceforge-find-window--row-height)))
+         (lines (/ (window-body-height nil t) (max height 1))))
+    (traceforge-find-window--step (* direction (max 1 (- lines 3))))))
+
+(defun traceforge-find-window--start ()
+  "選取首列。"
+  (interactive)
+  (goto-char (point-min))
+  (traceforge-find-window--select))
+
+(defun traceforge-find-window--end ()
+  "選取末端的可見列。"
+  (interactive)
+  (goto-char (point-max))
+  (outline-back-to-heading)
+  (traceforge-find-window--select))
+
+(defun traceforge-find-window--collapsed (pos)
+  "判斷 POS 所在節點的子項目前是否隱藏。"
+  (save-excursion
+    (goto-char pos)
+    (invisible-p (pos-eol))))
+
+(defun traceforge-find-window--branch-p ()
+  "判斷目前列能否展開。"
+  (get-text-property (pos-bol) 'traceforge-find-window-branch))
+
+(defun traceforge-find-window--expand ()
+  "展開直接子項目，若子項目只有一個則連同展開。"
+  (let ((level (traceforge-find-window--level)))
+    (outline-show-children 1)
+    (save-excursion
+      (forward-line 1)
+      (when (and (traceforge-find-window--branch-p)
+                 (save-excursion
+                   (outline-end-of-subtree)
+                   (or (not (zerop (forward-line 1))) (<= (traceforge-find-window--level) level))))
+        (traceforge-find-window--expand)))))
+
+(defun traceforge-find-window--fold ()
+  "切換目前節點的展開狀態。"
+  (if (traceforge-find-window--collapsed (point))
+      (traceforge-find-window--expand)
+    (outline-hide-subtree)))
+
+(defun traceforge-find-window--left ()
+  "收合節點，否則移到父節點。"
+  (interactive)
+  (goto-char traceforge-find-window--choice)
+  (cond ((and (traceforge-find-window--branch-p) (not (traceforge-find-window--collapsed (point)))) (traceforge-find-window--fold))
+        ((> (traceforge-find-window--level) 1) (outline-up-heading 1)))
+  (traceforge-find-window--select))
+
+(defun traceforge-find-window--right ()
+  "展開節點，否則移到首個子節點。"
+  (interactive)
+  (goto-char traceforge-find-window--choice)
+  (when (traceforge-find-window--branch-p)
+    (if (traceforge-find-window--collapsed (point)) (traceforge-find-window--fold) (forward-line 1))
+    (traceforge-find-window--select)))
+
+(defun traceforge-find-window--open ()
+  "跳到命中列、聚焦檔案或切換節點。"
+  (interactive)
+  (let ((data (get-text-property traceforge-find-window--choice 'traceforge-find-window-data)))
+    (cond
+     ((traceforge-text-row-p data)
+      (traceforge-text-preview-verify data)
+      (traceforge-text-preview-visit data))
+     ((stringp data) (traceforge-workbench-open data))
+     ((get-text-property traceforge-find-window--choice 'traceforge-find-window-branch)
+      (goto-char traceforge-find-window--choice)
+      (traceforge-find-window--fold)
+      (traceforge-find-window--select)))))
+
+(defvar-local traceforge-find-window--clicked nil "同一棵樹內可構成雙擊的第一擊列首。")
+
+(defun traceforge-find-window--below-p (where)
+  "判斷 WHERE 是否在最後一列下方，排除同列右側的空白。"
+  (and (= (posn-point where) (point-max))
+       (>= (cdr (posn-x-y where))
+           (cdr (window-text-pixel-size nil (window-start) (point-max))))))
+
+(defun traceforge-find-window--mouse-row (pos kind first)
+  "依 POS 與 KIND 選取可見節點。只有兩擊都在 FIRST 時才啟動雙擊操作。"
+  (let ((origin (point)) (arrow (get-text-property pos 'traceforge-find-window-arrow)))
+    (goto-char pos)
+    (outline-back-to-heading)
+    (let ((double (and (eq kind 'double) (not arrow) (eq first (point))))
+          (partial (cddr (pos-visible-in-window-p (point) nil t))))
+      (deactivate-mark)
+      (when (and (eq kind 'click) (not arrow)) (setq traceforge-find-window--clicked (point)))
+      (when (or (and (eq kind 'click) arrow) (and double (traceforge-find-window--branch-p)))
+        (traceforge-find-window--fold))
+      (traceforge-find-window--select)
+      ;; 部分可見列若成為原生游標所在列，重繪會把另一筆捲到第二擊下方。
+      (when partial (goto-char origin))
+      (when (and double (traceforge-text-row-p (get-text-property traceforge-find-window--choice 'traceforge-find-window-data)))
+        (traceforge-find-window--open)))))
+
+(defun traceforge-find-window--click (event)
+  "在 EVENT 所屬結果樹處理單擊、雙擊或拖曳，空白只聚焦。"
+  (interactive "e")
+  (let* ((where (event-start event)) (window (posn-window where)))
+    (when (and (window-live-p window) (eq (window-buffer window) traceforge-find-window--tree))
+      (select-window window)
+      (let ((first traceforge-find-window--clicked) (kind (car (event-modifiers (car event)))))
+        (setq traceforge-find-window--clicked nil)
+        (when (and (integer-or-marker-p (posn-point where)) (not (traceforge-find-window--below-p where)))
+          (traceforge-find-window--mouse-row (posn-point where) kind first))))))
+
+(defun traceforge-find-window--bind-tree ()
+  "為結果樹設定巡覽、開檔與滑鼠操作。"
+  (local-set-key [up] (lambda () (interactive) (traceforge-find-window--step -1)))
+  (local-set-key [down] (lambda () (interactive) (traceforge-find-window--step 1)))
+  (local-set-key [prior] (lambda () (interactive) (traceforge-find-window--page-step -1)))
+  (local-set-key [next] (lambda () (interactive) (traceforge-find-window--page-step 1)))
+  (local-set-key [home] #'traceforge-find-window--start)
+  (local-set-key [end] #'traceforge-find-window--end)
+  (local-set-key [left] #'traceforge-find-window--left)
+  (local-set-key [right] #'traceforge-find-window--right)
+  (local-set-key [return] #'traceforge-find-window--open)
+  (local-set-key (kbd "RET") #'traceforge-find-window--open)
+  (local-set-key [f4] #'traceforge-find-window--open)
+  (local-set-key [down-mouse-1] #'ignore)
+  (local-set-key [mouse-1] #'traceforge-find-window--click)
+  (local-set-key [drag-mouse-1] #'traceforge-find-window--click)
+  (local-set-key [double-mouse-1] #'traceforge-find-window--click))
+
+(defun traceforge-find-window--prepare (result tree preview)
+  "在 TREE 建立 RESULT 的結果樹，另備 PREVIEW 顯示內容。"
+  (with-current-buffer preview
+    (traceforge-find-window--panel)
+    (setq-local tab-line-format (cons (traceforge-find-window--space 1 42) (nthcdr 2 (traceforge-find-window--title)))
+                line-spacing (traceforge-find-window--px 6) display-line-numbers t))
+  (with-current-buffer tree
+    (traceforge-find-window--panel)
+    (face-remap-add-relative 'default 'traceforge-workbench-panel)
+    (let ((title (format "Occurrences of '%s'" (traceforge-text-request-query (car result)))))
+      (setq-local outline-regexp (concat " [ " traceforge-find-window--branch "]") outline-level #'traceforge-find-window--level
+                  hl-line-sticky-flag t tab-line-format (traceforge-find-window--result-title title))
+      (outline-minor-mode 1)
+      (remove-from-invisibility-spec '(outline . t))
+      (add-to-invisibility-spec 'outline)
+      (traceforge-find-window--bind-tree)
+      (traceforge-find-window--build result title)
+      (setq-local traceforge-find-window--choice (point)
+                  hl-line-range-function #'traceforge-find-window--highlight-range)
+      (hl-line-mode 1))))
+
+(defun traceforge-find-window--preview-note (text)
+  "清除原有預覽及快取，顯示 TEXT。"
+  (traceforge-text-preview-clear)
+  (setq-local display-line-numbers nil)
+  (let ((inhibit-read-only t))
+    (insert "  " text)
+    (goto-char (point-min))))
+
+(defun traceforge-find-window--preview-row (row)
+  "在預覽窗格顯示 ROW。選到其他節點時改顯示提示。"
+  (when (buffer-live-p traceforge-find-window--preview)
+    (with-current-buffer traceforge-find-window--preview
+      (let ((window (get-buffer-window (current-buffer) t)))
+        (when window (set-window-hscroll window 0))
+        (if (not (traceforge-text-row-p row))
+            (traceforge-find-window--preview-note "Select item to preview")
+          (setq-local display-line-numbers t)
+          (condition-case failure
+              (traceforge-text-preview-render row window traceforge-find-window--match)
+            (error (traceforge-find-window--preview-note (error-message-string failure)))))))))
+
+(defun traceforge-find-window--register ()
+  "確保工作台有 Find 入口。"
+  (traceforge-workbench-register-bottom traceforge-find-window--id traceforge-find-window--name "\ue721"))
+
+(defun traceforge-find-window--activate (tree preview)
+  "成功顯示新的 TREE 與 PREVIEW 後，才釋放先前的結果。"
+  (traceforge-find-window--release-results)
+  (setq traceforge-find-window--tree tree traceforge-find-window--preview preview)
+  (add-function :before pre-redisplay-function #'traceforge-find-window--before-display)
+  (dolist (buffer (list tree preview))
+    (with-current-buffer buffer (add-hook 'kill-buffer-hook #'traceforge-find-window--killed nil t)))
+  (with-current-buffer tree
+    (hl-line-highlight)
+    (traceforge-find-window--preview-row (get-text-property traceforge-find-window--choice 'traceforge-find-window-data))))
+
+(defun traceforge-find-window--present (result focus)
+  "顯示 RESULT，FOCUS 為非空時聚焦結果樹。"
+  (let ((tree (generate-new-buffer " *TraceForge Find Results*"))
+        (preview (generate-new-buffer " *TraceForge Find Preview*"))
+        (known (rassoc traceforge-find-window--id (traceforge-workbench-tools)))
+        (origin (selected-window)) shown)
+    (unwind-protect
+        (progn
+          (traceforge-find-window--prepare result tree preview)
+          (traceforge-find-window--register)
+          (setq shown (traceforge-workbench-show-bottom traceforge-find-window--id tree preview))
+          (traceforge-find-window--activate tree preview)
+          shown)
+      (unless shown
+        (traceforge-find-window--dispose tree preview)
+        (unless known (traceforge-workbench-unregister-bottom traceforge-find-window--id)))
+      (when (and (not focus) (window-live-p origin)) (select-window origin)))))
+
+(defun traceforge-find-window--receive (result context)
+  "接收 RESULT，依 CONTEXT 決定聚焦、保留輸入位置或延後開啟。"
+  (if (or (active-minibuffer-window)
+          (not (eq (window-frame (traceforge-workbench-editor-window)) (selected-frame))))
+      (progn
+        (traceforge-find-window--register)
+        (setq traceforge-find-window--pending result)
+        (message "Find  搜尋結果已就緒"))
+    (traceforge-find-window--present result (equal context (traceforge-find-window--context)))))
+
+(defun traceforge-find-window--toggle-empty ()
+  "切換空白頁，首次顯示失敗時還原入口。"
   (let ((known (rassoc traceforge-find-window--id (traceforge-workbench-tools))) complete)
-    (traceforge-workbench-register-bottom traceforge-find-window--id traceforge-find-window--name "\ue721")
+    (traceforge-find-window--register)
     (unwind-protect
         (prog1 (traceforge-workbench-toggle-bottom traceforge-find-window--id (traceforge-find-window--buffer))
           (setq complete t))
       (unless (or complete known) (traceforge-find-window-close)))))
 
+(defun traceforge-find-window-toggle ()
+  "開啟待顯示的結果，否則切換 Find 工具窗。"
+  (interactive)
+  (traceforge-find-window--check)
+  (cond
+   (traceforge-find-window--pending
+    (let ((result traceforge-find-window--pending))
+      (setq traceforge-find-window--pending nil)
+      (traceforge-find-window--present result t)))
+   (traceforge-find-window--tree (traceforge-workbench-toggle-bottom traceforge-find-window--id traceforge-find-window--tree traceforge-find-window--preview))
+   (t (traceforge-find-window--toggle-empty))))
+
 (defun traceforge-find-window--release ()
   "釋放本模組建立的工具內容。"
+  (traceforge-find-window--cancel)
+  (traceforge-find-window--release-results)
   (remove-function pre-redisplay-function #'traceforge-find-window--before-display)
   (when (buffer-live-p traceforge-find-window--page) (kill-buffer traceforge-find-window--page))
   (setq traceforge-find-window--page nil))
@@ -189,6 +696,7 @@
   "登記全域動作，直到首次開啟才加入工具清單。"
   (unless (traceforge-workbench-editor-window) (user-error "請先啟用工作台"))
   (traceforge-actions-register traceforge-find-window--id #'traceforge-find-window-toggle '(:keys ("M-3")))
+  (add-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)
   (setq traceforge-find-window--installed t))
 
 (define-minor-mode traceforge-find-window-mode
@@ -202,6 +710,7 @@
    ((and (not traceforge-find-window-mode) traceforge-find-window--installed)
     (traceforge-workbench-unregister-bottom traceforge-find-window--id)
     (traceforge-actions-unregister traceforge-find-window--id)
+    (remove-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)
     (setq traceforge-find-window--installed nil)
     (traceforge-find-window--release))))
 

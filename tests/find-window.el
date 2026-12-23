@@ -423,6 +423,1083 @@
     (should (tf-fw-pos tf-fw-path-name))
     (should (tf-fw-rail))))
 
+(defconst tf-fw-word "echo" "測試搜尋文字。")
+(defconst tf-fw-other "world" "替代查詢文字。")
+(defconst tf-fw-lines "start\necho world alpha\nskip\nmore echo! echo again\nskip\necho and world\nlast\necho end\n"
+  "純文字搜尋範例。")
+(defconst tf-fw-short "echo end" "最後一列文字。")
+(defconst tf-fw-first "echo world alpha" "第一列文字。")
+(defconst tf-fw-double "more echo! echo again" "同一行有兩個命中的文字。")
+(defconst tf-fw-empty "Select item to preview" "未選取命中列時的提示。")
+(defconst tf-fw-title "Occurrences of 'echo'" "查詢標題。")
+(defconst tf-fw-results "4 results" "五處命中對應的列數。")
+(defconst tf-fw-partial "不完整" "有部分結果的提示。")
+(defconst tf-fw-main "main.txt" "預設檔名。")
+(defconst tf-fw-enter "<return>" "開啟目前項目。")
+(defconst tf-fw-down "<down>" "下一個可見節點。")
+(defconst tf-fw-up "<up>" "上一個可見節點。")
+(defconst tf-fw-left "<left>" "收合或回上層。")
+(defconst tf-fw-right "<right>" "展開或進入。")
+(defconst tf-fw-home "<home>" "移至第一個節點。")
+(defconst tf-fw-end "<end>" "移至最後一個節點。")
+(defconst tf-fw-delay 0.15 "等待預覽的秒數。")
+(defvar tf-fw-job nil "測試用的最近一次請求與回覆函式。")
+(defvar tf-fw-stopped nil "已被取消的工作，依取消順序反向排列。")
+
+(defun tf-fw-request (&optional query directory)
+  "以 QUERY 與 DIRECTORY 建立請求，預設搜尋專案內的範例文字。"
+  (make-traceforge-text-request :query (copy-sequence (or query tf-fw-word))
+             :directory (or directory (traceforge-workbench-root)) :limit 100 :byte-limit 10))
+
+(defun tf-fw-row (file line)
+  "從範例 FILE 的 LINE 產生文字命中。"
+  (let ((text (nth (1- line) (split-string tf-fw-lines "\n"))) (start 0) ranges)
+    (while (string-search tf-fw-word text start)
+      (let ((at (string-search tf-fw-word text start)))
+        (setq start (+ at (length tf-fw-word)))
+        (push (cons at start) ranges)))
+    (make-traceforge-text-row :file file :line line :text text :ranges (nreverse ranges))))
+
+(defun tf-fw-rows ()
+  "專案根目錄內四列共五次命中。"
+  (let ((path (expand-file-name tf-fw-main (traceforge-workbench-root))))
+    (mapcar (lambda (line) (tf-fw-row path line)) '(2 4 6 8))))
+
+(defun tf-fw-submit (&optional query)
+  "送出 QUERY，預設使用範例文字。"
+  (traceforge-find-window-search (tf-fw-request query) 'project))
+
+(defun tf-fw-reply (data &optional job)
+  "交付 DATA 給 JOB，預設使用目前工作。"
+  (funcall (cdr (or job tf-fw-job)) data)
+  (redisplay t))
+
+(defun tf-fw-show ()
+  "交付標準的四列結果。"
+  (tf-fw-submit)
+  (tf-fw-reply (list :rows (tf-fw-rows) :count 5)))
+
+(defun tf-fw-text (buffer)
+  "取得 BUFFER 的可讀文字。"
+  (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun tf-fw-line ()
+  "目前選取的結果樹文字。"
+  (with-current-buffer traceforge-find-window--tree
+    (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+
+(defun tf-fw-fill ()
+  "把測試檔設為純文字範例並歸位。"
+  (erase-buffer)
+  (insert tf-fw-lines)
+  (let ((make-backup-files nil)) (save-buffer))
+  (goto-char (point-min)))
+
+(defmacro tf-fw-search (&rest body)
+  "在模擬搜尋引擎上執行 BODY，可自行控制回覆順序。"
+  (declare (indent 0))
+  `(tf-fw
+     (tf-fw-fill)
+     (traceforge-find-window-mode 1)
+     (let ((tf-fw-job nil) (tf-fw-stopped nil))
+       (cl-letf (((symbol-function 'traceforge-text-search-start)
+                  (lambda (request reply) (setq tf-fw-job (cons request reply))))
+                 ((symbol-function 'traceforge-text-search-cancel)
+                  (lambda (job) (push job tf-fw-stopped))))
+         (unwind-protect (progn ,@body)
+           (traceforge-find-window-mode -1))))))
+
+(ert-deftest tf-find-window-result-request ()
+  "請求副本保留篩選與文字，覆蓋兩個上限，專案範圍錯誤及啟動失敗保留工作。"
+  (tf-fw-search
+    (let ((request (tf-fw-request)) (mask "*.txt"))
+      (setf (traceforge-text-request-mask request) (copy-sequence mask)
+            (traceforge-text-request-case-sensitive request) t (traceforge-text-request-regexp request) t
+            (traceforge-text-request-top-only request) t (traceforge-text-request-word request) t)
+      (traceforge-find-window-search request 'project)
+      (let ((job tf-fw-job) (sent (car tf-fw-job)))
+        (should (= (traceforge-text-request-limit request) 100))
+        (should (= (traceforge-text-request-byte-limit request) 10))
+        (aset (traceforge-text-request-query request) 0 ?X)
+        (aset (traceforge-text-request-directory request) 0 ?X)
+        (aset (traceforge-text-request-mask request) 0 ?X)
+        (should (equal sent (make-traceforge-text-request :query tf-fw-word :directory root :mask mask
+                                          :case-sensitive t :word t :regexp t :top-only t
+                                          :limit 10000 :byte-limit 16777216)))
+        (let ((wrong (tf-fw-request nil temporary-file-directory)))
+          (should-error (traceforge-find-window-search wrong 'project) :type 'user-error)
+          (should-error (traceforge-find-window-search wrong 'other) :type 'user-error))
+        (should-error (traceforge-find-window-search nil 'project) :type 'user-error)
+        (cl-letf (((symbol-function 'traceforge-text-search-start) (lambda (&rest _) (user-error "測試啟動失敗"))))
+          (should-error (tf-fw-submit) :type 'user-error))
+        (should (eq job tf-fw-job))
+        (should-not tf-fw-stopped)
+        (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+        (should (string-search tf-fw-title (format-mode-line tab-line-format)))))))
+
+(ert-deftest tf-find-window-result-directory ()
+  "可搜尋專案外的指定目錄，標題與範圍不誤稱為專案。"
+  (tf-fw-search
+    (let* ((folder (file-name-directory (directory-file-name root)))
+           (file (concat (directory-file-name root) "-outside.txt"))
+           (request (tf-fw-request nil folder)))
+      (traceforge-find-window-search request 'directory)
+      (should (equal (traceforge-text-request-directory (car tf-fw-job)) folder))
+      (tf-fw-reply (list :rows (list (tf-fw-row file 2)) :count 1))
+      (should (string-search folder (tf-fw-text traceforge-find-window--tree)))
+      (should-not (string-search "in Project" (tf-fw-text traceforge-find-window--tree))))))
+
+(ert-deftest tf-find-window-result-latest ()
+  "啟動成功才取消舊查詢，最後回覆即使較早抵達也不被舊工作覆蓋。"
+  (tf-fw-search
+    (tf-fw-submit tf-fw-other)
+    (let ((old tf-fw-job))
+      (tf-fw-show)
+      (should (equal tf-fw-stopped (list old)))
+      (let ((tree traceforge-find-window--tree) (config (current-window-configuration)) (notice (current-message)))
+        (tf-fw-reply '(:problem failed :message "late") old)
+        (tf-fw-reply (list :rows (last (tf-fw-rows)) :count 1) old)
+        (should (equal notice (current-message)))
+        (should (eq tree traceforge-find-window--tree))
+        (should (compare-window-configurations config (current-window-configuration)))
+        (should (string-search tf-fw-first (tf-fw-line)))
+        (should (tf-fw-rail))))))
+
+(ert-deftest tf-find-window-result-late ()
+  "關閉、停用或工作台重啟後，舊查詢回覆不能再加入入口或顯示提示。"
+  (tf-fw-search
+    (dolist (operation '(close disable stop restart))
+      (traceforge-find-window-mode 1)
+      (tf-fw-submit)
+      (let ((reply (list :rows (tf-fw-rows) :count 5)) (job tf-fw-job))
+        (pcase operation
+          ('close (traceforge-find-window-close))
+          ('disable (traceforge-find-window-mode -1))
+          ('stop (traceforge-workbench-stop))
+          ('restart (traceforge-workbench-stop) (traceforge-workbench-start root editor)))
+        (should (eq (car tf-fw-stopped) job))
+        (redisplay t)
+        (let ((config (current-window-configuration)) (notice (current-message)))
+          (tf-fw-reply reply job)
+          (should (equal notice (current-message)))
+          (should (compare-window-configurations config (current-window-configuration))))
+        (unless (traceforge-workbench-editor-window) (traceforge-workbench-start root editor))
+        (tf-fw-absent)))))
+
+(defun tf-fw-await-preview ()
+  "等滿預覽延遲再重繪，不受待處理輸入影響。"
+  (sleep-for tf-fw-delay)
+  (redisplay t))
+
+(defun tf-fw-wait (ready)
+  "等到 READY 傳回非空值，最多五秒。"
+  (let ((end (+ (float-time) 5)))
+    (while (and (not (funcall ready)) (< (float-time) end))
+      (accept-process-output nil 0.01))
+    (redisplay t)
+    (should (funcall ready))))
+
+(ert-deftest tf-find-window-result-live ()
+  "使用原生 rg 搜尋五處文字，聚焦、計數及預覽首列，保留原文件選取。"
+  (tf-fw
+    (tf-fw-fill)
+    (traceforge-find-window-mode 1)
+    (goto-char 4)
+    (push-mark 2 t t)
+    (let ((tick (buffer-chars-modified-tick)))
+      (tf-fw-submit)
+      (tf-fw-wait (lambda () (buffer-live-p traceforge-find-window--tree)))
+      (should (eq (window-buffer (selected-window)) traceforge-find-window--tree))
+      (should (get-buffer-window traceforge-find-window--preview))
+      (should (tf-fw-rail))
+      (should (string-search tf-fw-first (tf-fw-line)))
+      (should (string-search tf-fw-results (tf-fw-text traceforge-find-window--tree)))
+      (should (equal tf-fw-lines (tf-fw-text traceforge-find-window--preview)))
+      (with-current-buffer traceforge-find-window--preview
+        (should buffer-read-only)
+        (should (= (line-number-at-pos) 2))
+        (should (get-text-property (point) 'face)))
+      (with-current-buffer editor
+        (should mark-active)
+        (should (= 2 (mark)))
+        (should (= 4 (point)))
+        (should (= tick (buffer-chars-modified-tick)))))))
+
+(ert-deftest tf-find-window-result-focus ()
+  "等待搜尋時移動、修改、切換分頁或聚焦專案，完成後仍保留目前操作位置。"
+  (tf-fw-search
+    (let ((other (expand-file-name "second.txt" root)))
+      (unwind-protect
+          (progn
+            (with-temp-file other (insert "第二份"))
+            (dolist (operation '(point edit file window))
+              (traceforge-workbench-open file)
+              (tf-fw-submit)
+              (pcase operation
+                ('point (forward-char))
+                ('edit (save-excursion (goto-char (point-max)) (insert "修改")))
+                ('file (traceforge-workbench-open other))
+                ('window (tf-fw-key "M-1")))
+              (let ((target (selected-window)) (buffer (current-buffer)) (pos (point)))
+                (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+                (should (get-buffer-window traceforge-find-window--tree))
+                (should (eq target (selected-window)))
+                (should (eq buffer (window-buffer target)))
+                (should (= pos (window-point target))))
+              (traceforge-find-window-close)))
+        (when-let* ((buf (get-file-buffer other))) (kill-buffer buf))
+        (with-current-buffer editor (set-buffer-modified-p nil))))))
+
+(defun tf-fw-replace-later ()
+  "交付替換結果，確認目前輸入與版面未被替換。"
+  (redisplay t)
+  (let* ((main (window-frame (traceforge-workbench-editor-window)))
+         (home (current-window-configuration main))
+         (old traceforge-find-window--tree) (text (buffer-string)) (focus (selected-window)) (pos (point))
+        (config (current-window-configuration)))
+    (should (string-search "就緒" (tf-fw-log-reply (list :rows (last (tf-fw-rows)) :count 1))))
+    (should (eq old traceforge-find-window--tree))
+    (should (eq focus (selected-window)))
+    (should (eq (window-frame focus) (selected-frame)))
+    (should (equal text (buffer-string)))
+    (should (= pos (point)))
+    (should (compare-window-configurations home (current-window-configuration main)))
+    (should (compare-window-configurations config (current-window-configuration)))))
+
+(defun tf-fw-reveal-pending (old)
+  "經 Alt+3 開啟新結果並確認 OLD 已經釋放。"
+  (tf-fw-key)
+  (should-not (buffer-live-p old))
+  (should (eq (window-buffer (selected-window)) traceforge-find-window--tree))
+  (should (string-search tf-fw-short (tf-fw-line))))
+
+(ert-deftest tf-find-window-result-frame ()
+  "切至另一個視窗只提示就緒，回到原視窗後按 Alt+3 顯示待開的結果。"
+  (tf-fw-search
+    (tf-fw-submit)
+    (let ((home (selected-frame)) (other (make-frame '((width . 40) (height . 12)))))
+      (unwind-protect
+          (progn
+            (select-frame other)
+            (tf-fw-replace-later))
+        (select-frame home)
+        (delete-frame other)))
+    (should (tf-fw-rail))
+    (tf-fw-reveal-pending nil)))
+
+(ert-deftest tf-find-window-result-minibuffer ()
+  "小緩衝區輸入時不替換原樹，結束後即使焦點在原樹 Alt+3 仍顯示新樹。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-submit)
+    (let ((old traceforge-find-window--tree) (text "輸入中") failure)
+      (should (equal text
+                     (minibuffer-with-setup-hook
+                         (lambda ()
+                           (condition-case err
+                               (progn (insert text) (tf-fw-replace-later))
+                             (error (setq failure err)))
+                           (push ?\r unread-command-events))
+                       (read-string "測試 "))))
+      (should-not failure)
+      (should (eq old (window-buffer (selected-window))))
+      (should (string-search tf-fw-first (tf-fw-line)))
+      (tf-fw-reveal-pending old))))
+
+(ert-deftest tf-find-window-result-frame-old ()
+  "另一視窗收到新結果後關閉 Find，不可在下次開啟時顯示待開內容。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-submit)
+    (let ((home (selected-frame)) (other (make-frame '((width . 40) (height . 12)))))
+      (unwind-protect
+          (progn
+            (select-frame other)
+            (tf-fw-replace-later))
+        (select-frame home)
+        (delete-frame other)))
+    (traceforge-find-window-close)
+    (tf-fw-absent)
+    (tf-fw-key)
+    (should-not (buffer-live-p traceforge-find-window--tree))
+    (should (tf-fw-pos tf-fw-path-name))))
+
+(defun tf-fw-log-reply (data)
+  "交付 DATA 並取得當次提示。"
+  (let* ((log (messages-buffer)) (start (with-current-buffer log (point-max))))
+    (tf-fw-reply data)
+    (with-current-buffer log (buffer-substring-no-properties start (point-max)))))
+
+(ert-deftest tf-find-window-result-none ()
+  "零列、查詢失敗、截斷或略過時各自提示，不加入口也不清除舊樹。"
+  (tf-fw-search
+    (dolist (existing '(nil t))
+      (when existing (tf-fw-show))
+      (let ((old traceforge-find-window--tree))
+        (pcase-dolist (`(,data ,text)
+                       '(((:rows nil :count 0) "Nothing found")
+                         ((:problem failed :message "invalid expression") "invalid expression")
+                         ((:truncated t) "截斷")
+                         ((:skipped 2) "略過")))
+          (tf-fw-submit)
+          (let ((log (tf-fw-log-reply data)))
+            (should (string-search text log))
+            (unless (equal text "Nothing found") (should-not (string-search "Nothing found" log))))
+          (should (eq old traceforge-find-window--tree))
+          (if existing (should (get-buffer-window old)) (tf-fw-absent)))))))
+
+(ert-deftest tf-find-window-result-partial ()
+  "部分資料仍可瀏覽，註明原因，只有超限時加上加號。"
+  (tf-fw-search
+    (pcase-dolist (`(,data ,reason)
+                   '(((:truncated t) "截斷")
+                     ((:problem failed :message "denied") "denied")
+                     ((:skipped 2) "略過")))
+      (tf-fw-submit)
+      (tf-fw-reply (append data (list :rows (tf-fw-rows) :count 5)))
+      (let ((text (tf-fw-text traceforge-find-window--tree)))
+        (should (string-search tf-fw-partial text))
+        (should (string-search reason text))
+        (should (eq (not (null (string-search "4+ results" text))) (plist-get data :truncated)))
+        (should (string-search tf-fw-first (tf-fw-line)))))))
+
+(ert-deftest tf-find-window-result-group ()
+  "路徑、同名檔與不連續命中按第一筆順序分組，每列只出現一次。"
+  (tf-fw-search
+    (let* ((dir (expand-file-name "folder" root))
+           (extra (expand-file-name tf-fw-main dir))
+           (rows (tf-fw-rows)))
+      (make-directory dir)
+      (with-temp-file extra (insert tf-fw-lines))
+      (tf-fw-submit)
+      (tf-fw-reply (list :rows (list (car rows) (tf-fw-row extra 8) (cadr rows)) :count 4))
+      (should (derived-mode-p 'special-mode))
+      (should buffer-read-only)
+      (save-excursion
+        (goto-char (point-min))
+        (dolist (label (list "Targets" tf-fw-title "in Project" "Found occurrences in Project"
+                             "3 results" "Unclassified" "3 results" (directory-file-name root)
+                             "2 results" tf-fw-main "2 results" tf-fw-first tf-fw-double
+                             dir "1 result" tf-fw-main "1 result" tf-fw-short))
+          (should (search-forward label nil t)))
+        (should (= 2 (how-many (regexp-quote tf-fw-main) (point-min) (point-max))))
+        (should (= 1 (how-many tf-fw-double (point-min) (point-max)))))
+      (should (string-search tf-fw-title (format-mode-line tab-line-format)))
+      (should (tf-fw-rail)))))
+
+(defun tf-fw-hidden-p (text)
+  "判斷 TEXT 所在的列是否已收合。"
+  (invisible-p (tf-fw-pos text)))
+
+(ert-deftest tf-find-window-result-navigation ()
+  "方向鍵與首尾鍵依可見列移動，單一路徑自動展開且能用 Enter 切換。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-down)
+    (should (string-search tf-fw-double (tf-fw-line)))
+    (tf-fw-key tf-fw-up)
+    (should (string-search tf-fw-first (tf-fw-line)))
+    (tf-fw-key tf-fw-left)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (tf-fw-key tf-fw-left)
+    (should (tf-fw-hidden-p tf-fw-first))
+    (tf-fw-key tf-fw-end)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (tf-fw-key tf-fw-down)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (tf-fw-key tf-fw-left)
+    (should (string-search (directory-file-name root) (tf-fw-line)))
+    (tf-fw-key tf-fw-enter)
+    (should (tf-fw-hidden-p tf-fw-main))
+    (tf-fw-key tf-fw-right)
+    (should-not (tf-fw-hidden-p tf-fw-main))
+    (should-not (tf-fw-hidden-p tf-fw-first))
+    (tf-fw-key tf-fw-right)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (tf-fw-key tf-fw-right)
+    (should (string-search tf-fw-first (tf-fw-line)))
+    (tf-fw-key tf-fw-end)
+    (should (string-search tf-fw-short (tf-fw-line)))
+    (tf-fw-key tf-fw-home)
+    (should (string-search "Targets" (tf-fw-line)))
+    (tf-fw-key tf-fw-up)
+    (should (string-search "Targets" (tf-fw-line)))
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-down)
+    (should (string-search "Found occurrences" (tf-fw-line)))
+    (tf-fw-key tf-fw-up)
+    (should (string-search "Targets" (tf-fw-line)))))
+
+(defun tf-fw-mouse (key pos &optional end)
+  "在樹的 POS 位置依實際滑鼠鍵位 KEY 執行，可指定拖曳終點 END。"
+  (let* ((window (get-buffer-window traceforge-find-window--tree))
+         (event (append (list key (list window pos '(1 . 1) 0))
+                        (when end (list (list window end '(4 . 54) 100)))))
+         (cmd (with-current-buffer traceforge-find-window--tree (key-binding (vector key) nil nil pos)))
+         (last-input-event event))
+    (should window)
+    (should (commandp cmd))
+    (call-interactively cmd nil (vector event))))
+
+(ert-deftest tf-find-window-result-mouse ()
+  "點擊展開圖示可切換，單擊命中列只移動預覽，雙擊跳到該列第一處。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((arrow (save-excursion
+                   (goto-char (tf-fw-pos tf-fw-main))
+                   (beginning-of-line)
+                   (skip-chars-forward " ")
+                   (point))))
+      (tf-fw-mouse 'mouse-1 arrow)
+      (should (tf-fw-hidden-p tf-fw-double))
+      (tf-fw-mouse 'mouse-1 arrow)
+      (should-not (tf-fw-hidden-p tf-fw-double)))
+    (let ((pos (+ 13 (tf-fw-pos tf-fw-double))))
+      (tf-fw-mouse 'mouse-1 pos)
+      (should (string-search tf-fw-double (tf-fw-line)))
+      (tf-fw-await-preview)
+      (should (eq (current-buffer) traceforge-find-window--tree))
+      (should (= 1 (window-point (traceforge-workbench-editor-window))))
+      (with-current-buffer traceforge-find-window--preview
+        (should (= 4 (line-number-at-pos)))
+        (let ((at (line-beginning-position)))
+          (should (get-text-property (+ at 5) 'face))
+          (should-not (eq (get-text-property (+ at 5) 'face) 'hl-line))
+          (should (equal (get-text-property (+ at 5) 'face) (get-text-property (+ at 11) 'face)))))
+      (tf-fw-mouse 'double-mouse-1 pos)
+      (should (eq editor (current-buffer)))
+      (should (= (line-number-at-pos) 4))
+      (should (= (current-column) 5))
+      (should (get-buffer-window traceforge-find-window--tree)))))
+
+(ert-deftest tf-find-window-result-visit ()
+  "Enter 及 F4 都核對命中並取消選取，檔案節點只聚焦檔案，不覆寫游標。"
+  (tf-fw-search
+    (dolist (key (list tf-fw-enter "<f4>"))
+      (goto-char 2)
+      (push-mark 1 t t)
+      (tf-fw-show)
+      (tf-fw-key tf-fw-down)
+      (tf-fw-key key)
+      (should (eq editor (current-buffer)))
+      (should-not mark-active)
+      (should (= 4 (line-number-at-pos)))
+      (should (= 5 (current-column)))
+      (should (get-buffer-window traceforge-find-window--tree))
+      (goto-char 3)
+      (tf-fw-key)
+      (tf-fw-key tf-fw-left)
+      (should (string-search tf-fw-main (tf-fw-line)))
+      (tf-fw-key tf-fw-enter)
+      (should (eq editor (current-buffer)))
+      (should (= 3 (point))))))
+
+(ert-deftest tf-find-window-result-stale ()
+  "未儲存內容與來源不符時拒絕舊位置，不離開樹。"
+  (tf-fw-search
+    (tf-fw-show)
+    (unwind-protect
+        (progn
+          (with-current-buffer editor (goto-char (tf-fw-pos tf-fw-first)) (insert "修改"))
+          (should-error (tf-fw-key tf-fw-enter) :type 'user-error)
+          (should (eq (current-buffer) traceforge-find-window--tree))
+          (should (string-search "修改" (tf-fw-text editor))))
+      (with-current-buffer editor (set-buffer-modified-p nil)))))
+
+(ert-deftest tf-find-window-result-preview ()
+  "連續移動僅預覽最後一列，選到檔案清除標記，再換列出錯時可以繼續導覽。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((render (symbol-function 'traceforge-text-preview-render)) calls)
+      (cl-letf (((symbol-function 'traceforge-text-preview-render)
+                 (lambda (row window &optional face)
+                   (push (traceforge-text-row-line row) calls)
+                   (funcall render row window face))))
+        (dotimes (_ 3) (tf-fw-key tf-fw-down))
+        (should (string-search tf-fw-short (tf-fw-line)))
+        (should-not calls)
+        (tf-fw-await-preview)
+        (should (equal calls '(8)))
+        (tf-fw-key tf-fw-left)
+        (tf-fw-await-preview)
+        (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))
+        (should-not (buffer-local-value 'traceforge-text-preview--marked traceforge-find-window--preview)))
+      (let ((reason "預覽測試失敗"))
+        (cl-letf (((symbol-function 'traceforge-text-preview-render)
+                   (lambda (&rest _) (user-error "%s" reason))))
+          (tf-fw-key tf-fw-down)
+          (tf-fw-await-preview)
+          (should (string-search reason (tf-fw-text traceforge-find-window--preview)))))
+      (tf-fw-key tf-fw-down)
+      (tf-fw-await-preview)
+      (should (= 4 (with-current-buffer traceforge-find-window--preview (line-number-at-pos)))))))
+
+(ert-deftest tf-find-window-result-replace ()
+  "替換完成前保留舊樹，成功後釋放並取消先前的預覽。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tree traceforge-find-window--tree) (preview traceforge-find-window--preview)
+          (render (symbol-function 'traceforge-text-preview-render)) calls)
+      (cl-letf (((symbol-function 'traceforge-text-preview-render)
+                 (lambda (row window &optional face)
+                   (push (traceforge-text-row-line row) calls)
+                   (funcall render row window face))))
+        (tf-fw-key tf-fw-down)
+        (tf-fw-submit)
+        (should (eq tree (current-buffer)))
+        (should (buffer-live-p preview))
+        (tf-fw-reply (list :rows (last (tf-fw-rows)) :count 1))
+        (tf-fw-await-preview)
+        (should (equal calls '(8)))
+        (should-not (buffer-live-p tree))
+        (should-not (buffer-live-p preview))
+        (should (string-search tf-fw-short (tf-fw-line)))))))
+
+(ert-deftest tf-find-window-result-reopen ()
+  "收合後重開保留選取、展開狀態及預覽，兩個窗格的 Escape 行為相同。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-down)
+    (tf-fw-await-preview)
+    (let ((preview traceforge-find-window--preview))
+      (tf-fw-key tf-fw-esc)
+      (should (eq editor (current-buffer)))
+      (select-window (get-buffer-window preview))
+      (tf-fw-key tf-fw-esc)
+      (should (eq editor (current-buffer)))
+      (select-window (get-buffer-window preview))
+      (tf-fw-key tf-fw-hide)
+      (should-not (get-buffer-window traceforge-find-window--tree))
+      (tf-fw-key)
+      (should (string-search tf-fw-double (tf-fw-line)))
+      (should (eq preview traceforge-find-window--preview))
+      (should (= 4 (with-current-buffer preview (line-number-at-pos))))
+      (tf-fw-key tf-fw-left)
+      (tf-fw-key tf-fw-left)
+      (tf-fw-key tf-fw-hide)
+      (tf-fw-key)
+      (should (string-search tf-fw-main (tf-fw-line)))
+      (should (tf-fw-hidden-p tf-fw-double)))))
+
+(ert-deftest tf-find-window-result-split ()
+  "右欄分割失敗時不增加入口，也不替換既有空白頁與收合的舊結果。"
+  (tf-fw-search
+    (let ((split (symbol-function 'split-window)) (reason "測試分割失敗"))
+      (dolist (state '(first empty tree))
+        (pcase state
+          ('empty (tf-fw-key))
+          ('tree (tf-fw-show) (tf-fw-key tf-fw-left) (tf-fw-key tf-fw-left) (tf-fw-key)))
+        (let ((windows (window-list)) (focus (current-buffer)) (old traceforge-find-window--tree)
+              (data (list :rows (tf-fw-rows) :count 5)))
+          (tf-fw-submit)
+          (cl-letf (((symbol-function 'split-window)
+                     (lambda (window size side &optional pixel)
+                       (if (eq side 'right) (error "%s" reason)
+                         (funcall split window size side pixel)))))
+            (should (string-search reason (tf-fw-log-reply data))))
+          (should (equal (window-list) windows))
+          (should (eq focus (current-buffer)))
+          (should (eq old traceforge-find-window--tree))
+          (if (eq state 'first) (tf-fw-absent) (should (tf-fw-rail)))
+          (when (eq state 'tree)
+            (tf-fw-key)
+            (should (string-search tf-fw-main (tf-fw-line)))
+            (should (tf-fw-hidden-p tf-fw-first))))))))
+
+(ert-deftest tf-find-window-result-small ()
+  "高度不足以開啟結果樹時保留原畫面，沒有多餘入口。"
+  (tf-fw-search
+    (redisplay t)
+    (let ((width (frame-width)) (height (frame-height)))
+      (unwind-protect
+          (progn
+            (set-frame-size nil (frame-pixel-width) (+ (- (frame-pixel-height) (window-body-height nil t))
+                                         (* 5 (frame-char-height))) t)
+            (sit-for 0.2)
+            (let ((windows (window-list)))
+              (tf-fw-submit)
+              (should (string-search "高度不足" (tf-fw-log-reply (list :rows (tf-fw-rows) :count 5))))
+              (should (equal windows (window-list)))
+              (should (eq editor (current-buffer)))
+              (tf-fw-absent)))
+        (set-frame-size nil width height)
+        (sit-for 0.2)))))
+
+(ert-deftest tf-find-window-result-external-kill ()
+  "刪除樹或預覽一方會釋放另一方並保留入口，重開回空白頁。"
+  (tf-fw-search
+    (dolist (target '(tree preview))
+      (tf-fw-show)
+      (let ((tree traceforge-find-window--tree) (preview traceforge-find-window--preview))
+        (kill-buffer (if (eq target 'tree) tree preview))
+        (should-not (buffer-live-p tree))
+        (should-not (buffer-live-p preview))
+        (should (tf-fw-rail))
+        (tf-fw-key)
+        (should (tf-fw-pos tf-fw-path-name))))))
+
+(defun tf-fw-tab-close ()
+  "執行查詢分頁關閉鈕。"
+  (let* ((title (format-mode-line tab-line-format))
+         (pos (string-search "×" title))
+         (map (and pos (get-text-property pos 'keymap title))))
+    (should (keymapp map))
+    (call-interactively (lookup-key map [tab-line mouse-1]))))
+
+(ert-deftest tf-find-window-result-cleanup ()
+  "關閉查詢、停用模組與工作台都釋放內容、停止預覽並移除重繪檢查。"
+  (tf-fw-search
+    (dolist (operation '(tab disable stop))
+      (traceforge-find-window-mode 1)
+      (tf-fw-key)
+      (let ((page (current-buffer)) calls)
+        (tf-fw-show)
+        (let ((tree traceforge-find-window--tree) (preview traceforge-find-window--preview))
+          (cl-letf (((symbol-function 'traceforge-text-preview-render)
+                     (lambda (&rest _) (push (current-buffer) calls))))
+            (tf-fw-key tf-fw-down)
+            (pcase operation
+              ('tab (tf-fw-tab-close))
+              ('disable (traceforge-find-window-mode -1))
+              ('stop (traceforge-workbench-stop)))
+            (tf-fw-await-preview)
+            (should-not calls))
+          (dolist (item (list page tree preview)) (should-not (buffer-live-p item)))
+          (should-not (advice-function-member-p #'traceforge-find-window--before-display pre-redisplay-function))
+          (unless (traceforge-workbench-editor-window) (traceforge-workbench-start root editor))
+          (tf-fw-absent))))))
+
+(ert-deftest tf-find-window-result-disabled ()
+  "模組或工作台停用時拒絕搜尋。"
+  (tf-fw
+    (let ((request (tf-fw-request)))
+      (should-error (traceforge-find-window-search request 'project) :type 'user-error)
+      (traceforge-find-window-mode 1)
+      (traceforge-workbench-stop)
+      (should-error (traceforge-find-window-search request 'project) :type 'user-error))))
+
+(defconst tf-fw-busy "Searching" "搜尋中的提示片段。")
+
+(ert-deftest tf-find-window-result-message ()
+  "完成或取消時只清除本次搜尋的等待提示。"
+  (tf-fw-search
+    (let ((other "其他操作的訊息"))
+      (tf-fw-submit)
+      (let ((prior tf-fw-job))
+        (tf-fw-submit)
+        (tf-fw-reply '(:count 0) prior)
+        (should (string-search tf-fw-busy (current-message))))
+      (dolist (operation '(complete cancel))
+        (dolist (replace '(nil t))
+          (tf-fw-submit)
+          (should (string-search tf-fw-busy (current-message)))
+          (when replace (message "%s" other))
+          (if (eq operation 'complete)
+              (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+            (traceforge-find-window-close))
+          (should-not (string-search tf-fw-busy (or (current-message) "")))
+          (when replace (should (equal other (current-message)))))))))
+
+(defun tf-fw-step-height (buffer)
+  "取得 BUFFER 前兩行之間的實體像素距離。"
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-min))
+      (let* ((window (get-buffer-window buffer))
+             (y (cdr (posn-x-y (posn-at-point (point) window)))))
+        (forward-line 1)
+        (- (cdr (posn-x-y (posn-at-point (point) window))) y)))))
+
+(ert-deftest tf-find-window-result-line-height ()
+  "相同純文字在編輯區與預覽區有相同的行距。"
+  (tf-fw-search
+    (tf-fw-show)
+    (should (<= (abs (- (tf-fw-step-height editor) (tf-fw-step-height traceforge-find-window--preview))) 1))))
+
+(ert-deftest tf-find-window-result-selection ()
+  "深淺主題與聚焦狀態改變時，選中列前景仍使用面板文字顏色。"
+  (tf-fw-search
+    (tf-fw-show)
+    (dolist (theme '("Islands Light" "Islands Dark"))
+      (traceforge-appearance-apply (list :theme theme))
+      (dolist (base '(highlight mode-line))
+        (if (eq base 'highlight)
+            (select-window (get-buffer-window traceforge-find-window--tree))
+          (traceforge-workbench-focus))
+        (redisplay t)
+        (with-current-buffer traceforge-find-window--tree
+          (let ((style (overlay-get hl-line-overlay 'face)) (pos (tf-fw-pos tf-fw-first)))
+            (should (equal (plist-get style :foreground) (face-foreground 'traceforge-workbench-panel nil t)))
+            (should (eq 'bold (plist-get (get-text-property pos 'face) :weight)))
+            (should-not (eq 'bold (plist-get (get-text-property (+ 5 pos) 'face) :weight)))
+            (should (equal (plist-get style :background) (face-background base nil t)))))))))
+
+(defun tf-fw-edge (label pos)
+  "在收合的 LABEL 右側空白 POS 單擊及雙擊，仍須留在該節點。"
+  (should (invisible-p (1- pos)))
+  (tf-fw-mouse 'mouse-1 pos)
+  (tf-fw-await-preview)
+  (should (string-search label (tf-fw-line)))
+  (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))
+  (should (tf-fw-hidden-p tf-fw-first))
+  (tf-fw-mouse 'double-mouse-1 pos)
+  (should (eq (current-buffer) traceforge-find-window--tree))
+  (should (string-search label (tf-fw-line)))
+  (should-not (tf-fw-hidden-p tf-fw-first))
+  (should (= 1 (window-point (traceforge-workbench-editor-window)))))
+
+(ert-deftest tf-find-window-fold-end ()
+  "收合位於樹尾的檔案或目錄時，右側空白仍屬於該節點。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-edge tf-fw-main (point-max))
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-edge (directory-file-name root) (point-max))
+    (tf-fw-mouse 'mouse-1 (tf-fw-pos tf-fw-main))
+    (tf-fw-mouse 'double-mouse-1 (tf-fw-pos tf-fw-main))
+    (should (tf-fw-hidden-p tf-fw-first))
+    (should (eq (current-buffer) traceforge-find-window--tree))))
+
+(ert-deftest tf-find-window-fold-middle ()
+  "後面還有別的檔案時，點擊收合檔案的可見行尾仍選擇檔案。"
+  (tf-fw-search
+    (let ((extra (expand-file-name "extra.txt" root)))
+      (with-temp-file extra (insert tf-fw-lines))
+      (tf-fw-submit)
+      (tf-fw-reply (list :rows (append (tf-fw-rows) (list (tf-fw-row extra 2))) :count 6))
+      (tf-fw-key tf-fw-left)
+      (tf-fw-key tf-fw-left)
+      (tf-fw-edge tf-fw-main (save-excursion (goto-char (tf-fw-pos tf-fw-short)) (pos-eol))))))
+
+(defconst tf-fw-page-down "<next>" "向後翻頁。")
+(defconst tf-fw-page-up "<prior>" "向前翻頁。")
+(defconst tf-fw-pages 100 "足以讓原選取列捲出畫面的測試行數。")
+
+(defun tf-fw-many ()
+  "送出每行一筆的多頁文字查詢，回傳第一筆的選取位置。"
+  (let ((rows nil) (path buffer-file-name))
+    (erase-buffer)
+    (dotimes (i tf-fw-pages)
+      (let ((text (format "%s row %d" tf-fw-word (1+ i))))
+        (insert text "\n")
+        (push (make-traceforge-text-row :file path :text text :line (1+ i)
+                        :ranges (list (cons 0 (length tf-fw-word)))) rows)))
+    (let ((make-backup-files nil)) (save-buffer))
+    (goto-char (point-max))
+    (tf-fw-submit)
+    (tf-fw-reply (list :rows (nreverse rows) :count tf-fw-pages))
+    (point)))
+
+(defun tf-fw-selected (line)
+  "確認高亮的命中及預覽均指向 LINE。"
+  (tf-fw-await-preview)
+  (with-current-buffer traceforge-find-window--tree
+    (let* ((pos (overlay-start hl-line-overlay))
+           (data (get-text-property pos 'traceforge-find-window-data)))
+      (should (traceforge-text-row-p data))
+      (should (= line (traceforge-text-row-line data)))))
+  (with-current-buffer traceforge-find-window--preview (should (= line (line-number-at-pos)))))
+
+(ert-deftest tf-find-window-scroll-page ()
+  "連續翻頁後，反向翻頁會回到前次選取，按 Enter 跳到預覽行。"
+  (tf-fw-search
+    (tf-fw-many)
+    (let* ((height (tf-fw-step-height traceforge-find-window--tree))
+           (step (max 1 (- (/ (window-body-height nil t) height) 3))))
+      (tf-fw-key tf-fw-page-down)
+      (tf-fw-selected (1+ step))
+      (tf-fw-key tf-fw-page-down)
+      (tf-fw-selected (1+ (* 2 step)))
+      (tf-fw-key tf-fw-page-up)
+      (tf-fw-selected (1+ step))
+      (tf-fw-key tf-fw-enter)
+      (should (eq (current-buffer) editor))
+      (should (= (1+ step) (line-number-at-pos))))))
+
+(ert-deftest tf-find-window-scroll-bounds ()
+  "翻頁超出首末列時停在可見邊界，不會選取收合的內容。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-key tf-fw-end)
+    (tf-fw-key tf-fw-page-down)
+    (tf-fw-selected 8)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-left)
+    (tf-fw-key tf-fw-page-down)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (tf-fw-key tf-fw-home)
+    (tf-fw-key tf-fw-page-up)
+    (should (string-search "Targets" (tf-fw-line)))))
+
+(defun tf-fw-away ()
+  "選取第 17 行，再用滾輪的垂直捲動命令讓選取捲出畫面。"
+  (tf-fw-mouse 'mouse-1 (tf-fw-pos "echo row 17"))
+  (redisplay t)
+  (tf-fw-selected 17)
+  (let ((at (point)))
+    (funcall mwheel-scroll-up-function 31)
+    (run-hooks 'post-command-hook)
+    (redisplay t)
+    (should-not (pos-visible-in-window-p at))
+    (should (/= (pos-bol) at))))
+
+(ert-deftest tf-find-window-scroll-selected ()
+  "捲動後保留選取與預覽。"
+  (tf-fw-search
+    (tf-fw-many)
+    (tf-fw-away)
+    (tf-fw-selected 17)))
+
+(ert-deftest tf-find-window-scroll-open ()
+  "捲離後 Enter 與 F4 都開啟原選取。"
+  (tf-fw-search
+    (tf-fw-many)
+    (dolist (key (list tf-fw-enter "<f4>"))
+      (tf-fw-away)
+      (tf-fw-key key)
+      (should (eq editor (current-buffer)))
+      (should (= 17 (line-number-at-pos)))
+      (should (= 0 (current-column)))
+      (tf-fw-key))))
+
+(ert-deftest tf-find-window-scroll-step ()
+  "捲離後從原選取繼續移動，讓新選取再次可見。"
+  (tf-fw-search
+    (tf-fw-many)
+    (tf-fw-away)
+    (tf-fw-key tf-fw-down)
+    (tf-fw-selected 18)
+    (should (pos-visible-in-window-p (overlay-start hl-line-overlay)))
+    (tf-fw-away)
+    (tf-fw-key tf-fw-left)
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))))
+
+(ert-deftest tf-find-window-scroll-drag ()
+  "拖曳選取起點，不切換展開狀態或建立文字選取。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-mouse 'drag-mouse-1 (tf-fw-pos tf-fw-double) (tf-fw-pos "echo and world"))
+    (tf-fw-selected 4)
+    (should-not mark-active)
+    (let ((arrow (save-excursion
+                   (goto-char (tf-fw-pos tf-fw-main))
+                   (beginning-of-line)
+                   (skip-chars-forward " ")
+                   (point))))
+      (tf-fw-mouse 'drag-mouse-1 arrow (tf-fw-pos tf-fw-double))
+      (should (string-search tf-fw-main (tf-fw-line)))
+      (should-not (tf-fw-hidden-p tf-fw-first))
+      (should-not mark-active))))
+
+(ert-deftest tf-find-window-scroll-preserve ()
+  "捲離後跳轉到原本的命中，不改變結果樹的可見範圍。"
+  (tf-fw-search
+    (tf-fw-many)
+    (dolist (key (list tf-fw-enter "<f4>"))
+      (tf-fw-away)
+      (let ((tree (selected-window)) (start (window-start)))
+        (tf-fw-key key)
+        (should (eq editor (current-buffer)))
+        (should (= 17 (line-number-at-pos)))
+        (should (= 0 (current-column)))
+        (should (eq (window-buffer tree) traceforge-find-window--tree))
+        (should (= start (window-start tree)))
+        (tf-fw-selected 17))
+      (tf-fw-key))))
+
+(ert-deftest tf-find-window-scroll-directory ()
+  "目錄捲離後按 Enter 仍選取並收合該目錄。"
+  (tf-fw-search
+    (tf-fw-many)
+    (tf-fw-mouse 'mouse-1 (tf-fw-pos (directory-file-name root)))
+    (let ((at (overlay-start hl-line-overlay)))
+      (should (string-search (directory-file-name root) (tf-fw-line)))
+      (funcall mwheel-scroll-up-function 31)
+      (run-hooks 'post-command-hook)
+      (redisplay t)
+      (should-not (pos-visible-in-window-p at))
+      (tf-fw-key tf-fw-enter)
+      (should (= at (overlay-start hl-line-overlay)))
+      (should (tf-fw-hidden-p tf-fw-main))
+      (should (eq (current-buffer) traceforge-find-window--tree)))))
+
+(defun tf-fw-pixel (key window y)
+  "在 WINDOW 內容區距頂端 Y 像素的右側空白，依當下畫面送出 KEY。"
+  (let* ((x (/ (* 2 (window-body-width window t)) 3))
+         (top (+ (window-tab-line-height window) (window-header-line-height window)))
+         (where (posn-at-x-y x (+ top y) window))
+         (event (append (list key where)
+                        (when (eq key 'drag-mouse-1) (list (posn-at-x-y x (+ top 25) window)))))
+         (cmd (with-current-buffer (window-buffer window) (key-binding (vector key))))
+         (last-input-event event))
+    (should (eq window (posn-window where)))
+    (should (integerp (posn-point where)))
+    (should (= y (cdr (posn-x-y where))))
+    (with-current-buffer (window-buffer window)
+      (when (>= y (cdr (window-text-pixel-size window (window-start window) (point-max))))
+        (should (= (posn-point where) (point-max)))))
+    (should (commandp cmd))
+    (call-interactively cmd nil (vector event))
+    (redisplay t)))
+
+(defun tf-fw-one ()
+  "顯示單一命中，從編輯區準備測試樹的點擊範圍。"
+  (tf-fw-submit)
+  (tf-fw-reply (list :rows (list (car (tf-fw-rows))) :count 1))
+  (tf-fw-key tf-fw-left)
+  (tf-fw-key tf-fw-esc)
+  (get-buffer-window traceforge-find-window--tree))
+
+(ert-deftest tf-find-window-pixel-below ()
+  "下方空白只聚焦樹，不選取或開啟最後一筆。"
+  (tf-fw-search
+    (let* ((tree (tf-fw-one))
+           (y (1- (window-body-height tree t))) (start (window-start tree)))
+      (should (> y (* 7 (tf-fw-step-height traceforge-find-window--tree))))
+      (dolist (key '(mouse-1 double-mouse-1))
+        (tf-fw-pixel key tree y)
+        (tf-fw-await-preview)
+        (should (eq (selected-window) tree))
+        (should (= start (window-start tree)))
+        (should-not (tf-fw-hidden-p tf-fw-first))
+        (should (string-search tf-fw-main (tf-fw-line)))
+        (should (string-search tf-fw-empty (tf-fw-text traceforge-find-window--preview)))
+        (should (= 1 (window-point (traceforge-workbench-editor-window))))))))
+
+(ert-deftest tf-find-window-pixel-right ()
+  "最後一筆右側空白仍能單擊預覽、雙擊開啟。"
+  (tf-fw-search
+    (let* ((tree (tf-fw-one))
+           (y (1- (* 7 (tf-fw-step-height traceforge-find-window--tree)))))
+      (tf-fw-pixel 'mouse-1 tree y)
+      (tf-fw-selected 2)
+      (tf-fw-pixel 'double-mouse-1 tree y)
+      (should (eq (current-buffer) editor))
+      (should (= 2 (line-number-at-pos))))))
+
+(ert-deftest tf-find-window-pixel-partial ()
+  "部分可見的命中列在第一擊重畫後，第二擊仍能開啟同一列。"
+  (tf-fw-search
+    (tf-fw-many)
+    (let* ((tree (selected-window)) (height (tf-fw-step-height traceforge-find-window--tree))
+           (bottom (window-body-height tree t)) (visible (% bottom height))
+           (y (- bottom 1)) (start (window-start))
+           (line (- (/ bottom height) 5)))
+      (should (> visible 0))
+      (should (> line 1))
+      (let* ((where (posn-at-x-y 225 (+ y (window-tab-line-height tree) (window-header-line-height tree)) tree))
+             (pos (posn-point where)))
+        (should (= line (traceforge-text-row-line (get-text-property pos 'traceforge-find-window-data))))
+        (should (> (nth 3 (pos-visible-in-window-p pos tree t)) 0)))
+      (tf-fw-pixel 'mouse-1 tree y)
+      (tf-fw-selected line)
+      (should (= start (window-start tree)))
+      (tf-fw-pixel 'double-mouse-1 tree y)
+      (should (eq editor (current-buffer)))
+      (should (= line (line-number-at-pos))))))
+
+(ert-deftest tf-find-window-pixel-other ()
+  "兩擊位於不同節點時只選取第二列，不開檔或切換。"
+  (tf-fw-search
+    (tf-fw-show)
+    (tf-fw-mouse 'mouse-1 (tf-fw-pos tf-fw-first))
+    (tf-fw-mouse 'double-mouse-1 (tf-fw-pos tf-fw-double))
+    (should (eq (current-buffer) traceforge-find-window--tree))
+    (tf-fw-selected 4)
+    (tf-fw-mouse 'mouse-1 (tf-fw-pos tf-fw-first))
+    (tf-fw-mouse 'double-mouse-1 (tf-fw-pos tf-fw-main))
+    (should (string-search tf-fw-main (tf-fw-line)))
+    (should-not (tf-fw-hidden-p tf-fw-double))))
+
+(ert-deftest tf-find-window-pixel-replaced ()
+  "兩擊間換樹，即使點擊同樣的位置也不跨樹開啟命中。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((pos (tf-fw-pos tf-fw-double)))
+      (tf-fw-submit)
+      (tf-fw-mouse 'mouse-1 pos)
+      (tf-fw-reply (list :rows (tf-fw-rows) :count 5))
+      (should (= pos (tf-fw-pos tf-fw-double)))
+      (tf-fw-mouse 'double-mouse-1 pos)
+      (should (eq (current-buffer) traceforge-find-window--tree))
+      (tf-fw-selected 4)
+      (should (= 1 (window-point (traceforge-workbench-editor-window)))))))
+
+(ert-deftest tf-find-window-pixel-drag ()
+  "從下方空白開始拖曳不改變選取。"
+  (tf-fw-search
+    (let ((tree (tf-fw-one)))
+      (tf-fw-pixel 'drag-mouse-1 tree (1- (window-body-height tree t)))
+      (should (eq (selected-window) tree))
+      (should (string-search tf-fw-main (tf-fw-line)))
+      (should-not mark-active))))
+
+(ert-deftest tf-find-window-pixel-blank-first ()
+  "空白的第一擊不可讓後來的命中列被當成雙擊而開啟。"
+  (tf-fw-search
+    (let* ((tree (tf-fw-one))
+           (y (1- (* 7 (tf-fw-step-height traceforge-find-window--tree)))))
+      (tf-fw-pixel 'mouse-1 tree y)
+      (tf-fw-pixel 'mouse-1 tree (1- (window-body-height tree t)))
+      (tf-fw-pixel 'double-mouse-1 tree y)
+      (should (eq (selected-window) tree))
+      (tf-fw-selected 2))))
+
+(ert-deftest tf-find-window-pixel-horizontal ()
+  "水平捲動後，即使行首不可見仍可雙擊命中。"
+  (tf-fw-search
+    (let ((tree (tf-fw-one)))
+      (set-window-hscroll tree 12)
+      (redisplay t)
+      (dolist (key '(mouse-1 double-mouse-1))
+        (with-current-buffer traceforge-find-window--tree
+          (let* ((start (tf-fw-pos tf-fw-first))
+                 (pos (save-excursion (goto-char start) (pos-bol)))
+                 (xy (pos-visible-in-window-p pos tree t)))
+            (when (eq key 'mouse-1) (should (< (car xy) 0)))
+            (tf-fw-pixel key tree (- (+ 10 (cadr xy)) (window-tab-line-height tree)
+                                    (window-header-line-height tree))))))
+      (should (eq (window-buffer (selected-window)) editor))
+      (should (= 2 (with-current-buffer editor (line-number-at-pos)))))))
+
+(ert-deftest tf-find-window-pixel-third ()
+  "第三擊沿用雙擊鍵位時不再次切換檔案節點。"
+  (tf-fw-search
+    (tf-fw-show)
+    (dolist (key '(mouse-1 double-mouse-1 double-mouse-1))
+      (tf-fw-mouse key (tf-fw-pos tf-fw-main)))
+    (should (tf-fw-hidden-p tf-fw-first))
+    (should (string-search tf-fw-main (tf-fw-line)))))
+
+(ert-deftest tf-find-window-pixel-branch ()
+  "雙擊部分可見的檔案節點只切換該節點，不捲動或開啟其他項目。"
+  (tf-fw-search
+    (tf-fw-many)
+    (let* ((tree (selected-window)) (height (tf-fw-step-height traceforge-find-window--tree))
+           (bottom (window-body-height tree t)) (y (1- bottom))
+           (before (- (/ bottom height) 6))
+           (name "second.txt") (path (expand-file-name name root))
+           (rows (cl-loop for i from 1 to before collect
+                          (make-traceforge-text-row :file file :line i :text (format "echo row %d" i)
+                                    :ranges '((0 . 4))))))
+      (should (> before 0))
+      (with-temp-file path (insert tf-fw-lines))
+      (tf-fw-submit)
+      (tf-fw-reply (list :rows (append rows (list (tf-fw-row path 8))) :count (1+ before)))
+      (let ((pos (tf-fw-pos name)) (start (window-start tree)))
+        (should (> (nth 3 (pos-visible-in-window-p pos tree t)) 0))
+        (tf-fw-pixel 'mouse-1 tree y)
+        (should (= start (window-start tree)))
+        (tf-fw-pixel 'double-mouse-1 tree y)
+        (should (eq (selected-window) tree))
+        (should (= start (window-start tree)))
+        (should (tf-fw-hidden-p tf-fw-short))))))
+
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"
   (prefer-coding-system 'utf-8)

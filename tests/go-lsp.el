@@ -651,6 +651,115 @@
         (should-not (traceforge-go-lsp-status))
         (tf-gl-stopped)))))
 
+(defconst tf-gl-exit "textDocument/didClose" "關閉文件的通知名稱。")
+
+(defun tf-gl-documents ()
+  "依伺服器收件順序列出開啟及關閉操作與文件 URI。"
+  (cl-loop for packet in (tf-gl-read)
+           for method = (plist-get packet :method)
+           for params = (plist-get packet :params)
+           when (member method (list tf-gl-entry tf-gl-exit))
+           collect (cons method (plist-get (plist-get params :textDocument) :uri))))
+
+(defun tf-gl-reopened ()
+  "同一文件須先關閉再重開，不能重複送出任何通知。"
+  (tf-gl-wait (lambda () (>= (length (tf-gl-opens)) 2)))
+  (let* ((ops (tf-gl-documents))
+         (uri (cdar ops)))
+    (should (stringp uri))
+    (should (equal ops (list (cons tf-gl-entry uri)
+                             (cons tf-gl-exit uri)
+                             (cons tf-gl-entry uri))))))
+
+(ert-deftest tf-gl-close-mode ()
+  "離開 Go 主模式再重新核准，伺服器收到完整的關閉與開啟序列。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (text-mode)
+      (go-mode)
+      (should-not (eglot-managed-p))
+      (should (eq server (tf-gl-ready)))
+      (tf-gl-reopened))))
+
+(ert-deftest tf-gl-close-reinit ()
+  "原地重跑 Go 主模式也須關閉上一次開啟的文件。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (go-mode)
+      (should (eq server (eglot-current-server)))
+      (tf-gl-reopened))))
+
+(ert-deftest tf-gl-close-revert ()
+  "重讀文件由 Eglot 自行通知關閉，不可加送一次。"
+  (tf-gl
+    (tf-gl-ready)
+    (revert-buffer t t)
+    (tf-gl-reopened)))
+
+(ert-deftest tf-gl-close-kill ()
+  "關閉分頁只送一次關閉通知。"
+  (tf-gl
+    (tf-gl-ready)
+    (let ((uri (cdar (tf-gl-documents))))
+      (traceforge-workbench-close file)
+      (tf-gl-wait (lambda () (>= (length (tf-gl-documents)) 2)))
+      (should (equal (tf-gl-documents) (list (cons tf-gl-entry uri) (cons tf-gl-exit uri)))))))
+
+(ert-deftest tf-gl-close-off ()
+  "服務已停用時，切換模式不再送關閉通知。"
+  (tf-gl
+    (tf-gl-ready)
+    (traceforge-go-lsp-stop)
+    (let (calls)
+      (cl-letf (((symbol-function 'jsonrpc-notify)
+                 (lambda (_server method _params) (push method calls))))
+        (text-mode))
+      (should-not calls))))
+
+(ert-deftest tf-gl-close-connecting ()
+  "尚未接管時切換模式，握手完成也不開啟或關閉已切換的文件。"
+  (tf-gl
+    (let ((connected nil)
+          (eglot-connect-hook eglot-connect-hook))
+      (add-hook 'eglot-connect-hook (lambda (_) (setq connected t)) 90)
+      (traceforge-go-lsp-start)
+      (should (eq 'starting (traceforge-go-lsp-status)))
+      (text-mode)
+      (tf-gl-wait (lambda () connected))
+      (accept-process-output nil 0.1)
+      (should-not (eglot-managed-p))
+      (should-not (tf-gl-documents)))))
+
+(ert-deftest tf-gl-close-dirty ()
+  "有未存內容時切換到純文字，通知關閉且保留文字和修改狀態。"
+  (tf-gl
+    (tf-gl-ready)
+    (insert "// 修改\n")
+    (let ((before (buffer-string))
+          (uri (cdar (tf-gl-documents))))
+      (text-mode)
+      (should (equal before (buffer-string)))
+      (should (buffer-modified-p))
+      (tf-gl-wait (lambda () (assoc tf-gl-exit (tf-gl-documents))))
+      (should (equal (tf-gl-documents) (list (cons tf-gl-entry uri) (cons tf-gl-exit uri)))))))
+
+(ert-deftest tf-gl-close-peer ()
+  "同模組只關閉切換模式的文件，另一份仍受原服務接管。"
+  (tf-gl
+    (let ((server (tf-gl-ready))
+          (peer (tf-gl-open tf-gl-other)))
+      (should (eq server (tf-gl-ready)))
+      (tf-gl-wait (lambda () (= 2 (length (tf-gl-opens)))))
+      (let* ((ops (tf-gl-documents))
+             (uri (cdar ops)))
+        (should-not (equal uri (cdr (cadr ops))))
+        (with-current-buffer file (text-mode))
+        (tf-gl-wait (lambda () (assoc tf-gl-exit (tf-gl-documents))))
+        (should (equal (tf-gl-documents) (append ops (list (cons tf-gl-exit uri)))))
+        (with-current-buffer peer
+          (should (eglot-managed-p))
+          (should (eq server (eglot-current-server))))))))
+
 (defun tf-gl-run ()
   "以 Windows 原生視窗驗證 Go 語言服務生命週期。"
   (prefer-coding-system 'utf-8)

@@ -131,6 +131,20 @@
   (when-let* ((link (traceforge-go-lsp--owner)))
     (traceforge-go-lsp--stop link)))
 
+(defun traceforge-go-lsp--reverting-p ()
+  "判斷目前是否正在重新載入文件。"
+  (if (boundp 'revert-buffer-in-progress) revert-buffer-in-progress
+    (bound-and-true-p revert-buffer-in-progress-p)))
+
+(defun traceforge-go-lsp--close-mode ()
+  "只在重設主模式時補送關閉通知，重新載入時由 Eglot 處理。"
+  (when-let* (((not (traceforge-go-lsp--reverting-p)))
+              (link (traceforge-go-lsp--owner))
+              ((traceforge-go-lsp--current-p link))
+              ((eglot-managed-p))
+              ((eq (eglot-current-server) (traceforge-go-link-server link))))
+    (eglot--signal-textDocument/didClose)))
+
 (defun traceforge-go-lsp--rebind ()
   "還原同名分頁的局部設定，主模式或名稱改變時撤銷歸屬。"
   (when-let* ((link (traceforge-go-lsp--owner)))
@@ -138,11 +152,11 @@
      ((not (equal buffer-file-name (cdr (assq (current-buffer) (traceforge-go-link-files link)))))
       (traceforge-go-lsp--rename))
      ((not (eq major-mode 'go-mode))
-      (unless (if (boundp 'revert-buffer-in-progress) revert-buffer-in-progress
-                (bound-and-true-p revert-buffer-in-progress-p))
+      (unless (traceforge-go-lsp--reverting-p)
         (traceforge-go-lsp--leave)))
      (t
       (setq-local eglot-ignored-server-capabilities traceforge-go-lsp--ignore)
+      (add-hook 'change-major-mode-hook #'traceforge-go-lsp--close-mode -90 t)
       (add-hook 'after-set-visited-file-name-hook #'traceforge-go-lsp--rename -90 t)
       (add-hook 'kill-buffer-hook #'traceforge-go-lsp--leave 90 t)))))
 
@@ -260,6 +274,7 @@
   (dolist (pair (traceforge-go-link-files link))
     (when (buffer-live-p (car pair))
       (with-current-buffer (car pair)
+        (remove-hook 'change-major-mode-hook #'traceforge-go-lsp--close-mode t)
         (remove-hook 'after-set-visited-file-name-hook #'traceforge-go-lsp--rename t)
         (remove-hook 'kill-buffer-hook #'traceforge-go-lsp--leave t)
         (kill-local-variable 'eglot-ignored-server-capabilities)))))

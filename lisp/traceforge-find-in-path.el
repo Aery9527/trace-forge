@@ -287,7 +287,8 @@
   (let ((disabled (if (eq name 'find-window)
                       (traceforge-find-in-path--send-blocker)
                     (and (memq name traceforge-find-in-path--disabled) "尚未支援"))))
-    (propertize label 'traceforge-control name
+    ;; 滑鼠鍵位只屬於按鈕，不延伸到緊鄰的空白或換行。
+    (propertize label 'traceforge-control name 'rear-nonsticky t
                 'face (cond (disabled 'shadow) (chosen 'highlight) (t 'default))
                 'mouse-face (unless disabled 'highlight)
                 'help-echo (or disabled (if (eq name 'find-window) "Open in Find Window"
@@ -325,8 +326,7 @@
     (unless (get-text-property 0 'mouse-face button)
       (add-face-text-property 0 (length button) muted nil button))
     (concat (traceforge-find-in-path--align 241) (propertize "Ctrl+Enter" 'face muted)
-            ;; 行尾及下方空白的按鍵查找會沿用末字元，最後保留一格普通空白。
-            (traceforge-find-in-path--align 172) button " ")))
+            (traceforge-find-in-path--align 172) button)))
 
 (defun traceforge-find-in-path--footer (&optional hint)
   "顯示 HINT 及查詢附帶的提示，保留工具窗入口。"

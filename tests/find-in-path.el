@@ -1646,26 +1646,205 @@
       (tf-path-event buffer label 'mouse-1)
       (tf-path-sent calls))))
 
+(defun tf-path-plain-click (buffer pos)
+  "確認 BUFFER 的 POS 在控制項外，以該區預設鍵位處理點擊。"
+  (should (integerp pos))
+  (with-current-buffer buffer
+    (should-not (get-text-property pos 'traceforge-control))
+    (should (eq (key-binding [mouse-1] nil nil pos)
+                (lookup-key (current-local-map) [mouse-1]))))
+  (tf-path-event buffer pos 'mouse-1))
+
 (ert-deftest tf-find-in-path-send-margin ()
   "按鈕右側與下方的空白不能沿用按鈕的點擊動作。"
   (tf-path-dock
     (tf-path-search)
     (redisplay t)
     (let* ((buffer (tf-path-buffer 'footer)) (window (get-buffer-window buffer t))
-           (end (with-current-buffer buffer (1- (point-max))))
            (width (window-pixel-width window)) (height (window-pixel-height window)))
       (dolist (offset '((11 . 20) (106 . 3)))
         (let* ((x (- width (traceforge-popup-px (car offset))))
                (y (- height (traceforge-popup-px (cdr offset))))
                (pos (posn-point (posn-at-x-y x y window))))
-          (should (integerp pos))
-          (tf-path-event buffer pos 'mouse-1)
+          (tf-path-plain-click buffer pos)
           (should-not calls)
           (tf-path-focused 'query)))
-      (dolist (property '(traceforge-control keymap mouse-face pointer))
-        (should-not (get-text-property end property buffer)))
       (tf-path-click 'find-window)
       (tf-path-sent calls))))
+
+(defun tf-path-blank (role)
+  "點擊 ROLE 內容下方及右側的空白，條件、歷史、提示和焦點都不得改變。"
+  (redisplay t)
+  (let* ((buffer (tf-path-buffer role)) (window (get-buffer-window buffer t))
+         (width (window-pixel-width window)) (height (window-pixel-height window))
+         (options (copy-sequence traceforge-find-in-path--options))
+         (query (tf-path-text 'query))
+         (focus (selected-window)) (footer (tf-path-text 'footer)))
+    (dolist (xy (list (cons (/ width 2) (- height 3)) (cons (- width 5) (/ height 2))))
+      (let ((pos (posn-point (posn-at-x-y (car xy) (cdr xy) window))))
+        (tf-path-plain-click buffer pos)
+        (should (equal traceforge-find-in-path--options options))
+        (should (equal query (tf-path-text 'query)))
+        (should-not (tf-path-menu))
+        (should (equal footer (tf-path-text 'footer)))
+        (should (eq focus (selected-window)))
+        (should-not traceforge-find-in-path--ticket)))))
+
+(ert-deftest tf-find-in-path-margin-header ()
+  "在檔名遮罩控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-blank 'header)
+    (tf-path-click 'mask)
+    (should (memq 'mask traceforge-find-in-path--options))))
+
+(ert-deftest tf-find-in-path-margin-search ()
+  "在查詢歷史控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-memorize tf-path-missing)
+    (tf-path-search)
+    (tf-path-blank 'search)
+    (tf-path-click 'history)
+    (should (tf-path-menu))))
+
+(ert-deftest tf-find-in-path-margin-switches ()
+  "在正規式控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-blank 'switches)
+    (tf-path-click 'regexp)
+    (should (memq 'regexp traceforge-find-in-path--options))))
+
+(ert-deftest tf-find-in-path-margin-folders ()
+  "在搜尋子目錄控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-click 'directory)
+    (tf-path-wait)
+    (tf-path-blank 'folders)
+    (tf-path-click 'recursive)
+    (should (memq 'top-only traceforge-find-in-path--options))))
+
+(ert-deftest tf-find-in-path-margin-extra ()
+  "在釘選控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-blank 'extra)
+    (tf-path-click 'pin)
+    (tf-path-has 'footer "尚未支援")))
+
+(ert-deftest tf-find-in-path-margin-scopes ()
+  "在範圍控制項旁點擊無作用，點擊控制項本身仍有回應。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-blank 'scopes)
+    (tf-path-click 'scope)
+    (tf-path-has 'footer "尚未支援")))
+
+(ert-deftest tf-find-in-path-margin-recurse ()
+  "無命中連結下方的空白不會把搜尋範圍擴大至子目錄。"
+  (tf-path
+    (tf-path-search tf-path-missing)
+    (tf-path-click 'directory)
+    (tf-path-click 'recursive)
+    (tf-path-wait)
+    (tf-path-has 'results tf-path-recurse-label)
+    (tf-path-blank 'results)
+    (tf-path-click 'recurse)
+    (should-not (memq 'top-only traceforge-find-in-path--options))))
+
+(defun tf-path-gap (role control &optional offset)
+  "點擊 ROLE 的 CONTROL 右側 OFFSET 像素，預設緊鄰一像素。"
+  (redisplay t)
+  (let* ((buffer (tf-path-buffer role)) (window (get-buffer-window buffer t))
+         (xy (with-current-buffer buffer
+               (let* ((start (text-property-any (point-min) (point-max) 'traceforge-control control))
+                      (end (next-single-property-change start 'traceforge-control nil (point-max))))
+                 (posn-x-y (posn-at-point end window)))))
+         (x (+ (car xy) (or offset 1))) (y (+ (cdr xy) (traceforge-popup-px 9)))
+         (focus (selected-window)) (options (copy-sequence traceforge-find-in-path--options))
+         (footer (tf-path-text 'footer)))
+    (should (< x (window-pixel-width window)))
+    (tf-path-plain-click buffer (posn-point (posn-at-x-y x y window)))
+    (should (eq focus (selected-window)))
+    (should-not (tf-path-menu))
+    (should (equal options traceforge-find-in-path--options))
+    (should (equal footer (tf-path-text 'footer)))
+    (should-not traceforge-find-in-path--ticket)))
+
+(ert-deftest tf-find-in-path-gap-mask ()
+  "點擊檔名遮罩控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-gap 'header 'mask)))
+
+(ert-deftest tf-find-in-path-gap-regexp ()
+  "點擊正規式控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-gap 'switches 'regexp)))
+
+(ert-deftest tf-find-in-path-gap-recursive ()
+  "點擊遞迴搜尋控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-click 'directory)
+    (tf-path-wait)
+    (tf-path-gap 'folders 'recursive)))
+
+(ert-deftest tf-find-in-path-gap-history ()
+  "點擊查詢歷史控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-memorize tf-path-missing)
+    (tf-path-search)
+    (tf-path-gap 'search 'history)))
+
+(ert-deftest tf-find-in-path-gap-pin ()
+  "點擊釘選控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-gap 'extra 'pin)))
+
+(ert-deftest tf-find-in-path-gap-scope ()
+  "點擊搜尋範圍控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-gap 'scopes 'scope)))
+
+(ert-deftest tf-find-in-path-gap-new-tab ()
+  "點擊新分頁控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search)
+    (tf-path-gap 'footer 'new-tab)
+    (tf-path-gap 'footer 'new-tab 20)))
+
+(ert-deftest tf-find-in-path-gap-find-window ()
+  "點擊工具窗控制項緊鄰的空白處不執行動作。"
+  (tf-path-dock
+    (tf-path-search)
+    (tf-path-gap 'footer 'find-window)
+    (should-not calls)))
+
+(ert-deftest tf-find-in-path-gap-recurse ()
+  "點擊搜尋子目錄控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search tf-path-missing)
+    (dolist (control '(directory recursive case)) (tf-path-click control))
+    (tf-path-wait)
+    (should (memq 'top-only traceforge-find-in-path--options))
+    (should (memq 'case traceforge-find-in-path--options))
+    (tf-path-gap 'results 'recurse)
+    (tf-path-gap 'results 'recurse 20)))
+
+(ert-deftest tf-find-in-path-gap-reset ()
+  "點擊清除選項控制項緊鄰的空白處不執行動作。"
+  (tf-path
+    (tf-path-search tf-path-missing)
+    (dolist (control '(directory recursive case)) (tf-path-click control))
+    (tf-path-wait)
+    (should (memq 'top-only traceforge-find-in-path--options))
+    (should (memq 'case traceforge-find-in-path--options))
+    (tf-path-gap 'results 'reset)))
 
 (defun tf-find-in-path-run ()
   "在原生 Windows 視窗執行跨檔搜尋測試。"

@@ -2,7 +2,7 @@
 
 - `parts`:
     - [工作區啟動](../scripts/sd-leaf-launch.md): 在獨立的原生 Emacs 工作階段開啟指定專案。
-    - [工作台](../lisp/sd-leaf-workbench.md) (planned): 組合專案樹、工具列、工具視窗、編輯分頁與狀態列。
+    - [工作台](../lisp/sd-leaf-workbench.md): 組合專案樹、工具列、工具視窗、編輯分頁與狀態列。
     - [動作與快捷鍵](../lisp/sd-leaf-actions.md): 依操作情境提供鍵盤、滑鼠、選單和搜尋共用的動作。
     - [文字編輯](../lisp/sd-leaf-editing.md): 提供剪貼、選取、復原、行操作與儲存。
     - [外觀](../lisp/sd-leaf-appearance.md): 分開管理介面主題、編輯器配色與字型。

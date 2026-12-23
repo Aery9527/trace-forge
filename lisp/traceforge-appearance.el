@@ -87,6 +87,7 @@
         (font-lock-constant-face :foreground ,(e :constant))
         (font-lock-function-name-face :foreground ,(e :function))
         (font-lock-number-face :foreground ,(e :number))
+        (tab-bar :background ,(u :window) :foreground ,(u :text) :box nil)
         (mode-line :background ,(u :window) :foreground ,(u :text) :box nil)
         (mode-line-inactive :background ,(u :window) :foreground ,(u :muted) :box nil)
         (header-line :background ,(u :panel) :foreground ,(u :text) :box nil)

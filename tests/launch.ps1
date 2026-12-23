@@ -29,6 +29,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-appearance.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-workbench.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -136,8 +137,11 @@ foreach ($incomplete in @('C:foo', '\foo', '/foo')) {
 Test-LaunchCase '目前目錄與獨立行程' {
     $first = Read-LaunchWindow @()
     $second = Read-LaunchWindow @()
-    if ($first.pid -eq $second.pid -or $first.mode -ne 'dired-mode') { throw '工作階段或目錄錯誤' }
+    if ($first.pid -eq $second.pid -or $first.mode -ne 'traceforge-workbench-project-mode') {
+        throw '工作階段或專案樹錯誤'
+    }
     Assert-SamePath $first.dir $workspace
+    if (!$first.text.Contains('src')) { throw '未顯示專案的 src 目錄' }
     Assert-SamePath $second.root $workspace
 }
 Test-LaunchCase '相對專案、尾端分隔符、大小寫與特殊字元' {
@@ -145,6 +149,13 @@ Test-LaunchCase '相對專案、尾端分隔符、大小寫與特殊字元' {
     Assert-SamePath $view.root $workspace
     Assert-SamePath $view.file $inputFile
     if (!$view.text.StartsWith('繁體中文') -or !$view.name.Contains('範例')) { throw '編碼或視窗標題錯誤' }
+}
+Test-LaunchCase '專案名稱與檔名的百分號原樣顯示' {
+    $folder = Join-Path $workspace '100%'
+    [void][IO.Directory]::CreateDirectory($folder)
+    [IO.File]::WriteAllText((Join-Path $folder 'a%b.md'), '資料')
+    $view = Read-LaunchWindow @('-Project', $folder, '-File', 'a%b.md')
+    if (!$view.name.Contains('100% — a%b.md')) { throw $view.name }
 }
 Test-LaunchCase '專案及檔案含本機字碼頁以外的字元' {
     $folder = Join-Path $workspace '開發 🧩'
@@ -190,6 +201,20 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     $tree = Read-LaunchWindow @()
     if (!$editor.duplicate -or !$editor.save -or $tree.duplicate -or !$tree.save) {
         throw '編輯區與目錄的快捷鍵不符'
+    }
+}
+Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-workbench.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        $fail = '(defun traceforge-workbench-start (&rest _) (select-window (split-window-right)) (error "版面失敗"))'
+        [IO.File]::AppendAllText($module, [Environment]::NewLine + $fail)
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '版面失敗' -or $view.windows -ne 1) {
+            throw '未在主視窗顯示工作台錯誤'
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
     }
 }
 Test-LaunchCase '文字編輯模組失敗時顯示原因' {

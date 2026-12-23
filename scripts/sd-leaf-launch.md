@@ -2,6 +2,7 @@
 
 - `parts`:
 - `depends`:
+    - [工作台](../lisp/sd-leaf-workbench.md): 將專案與初始檔案交給主視窗。
     - [動作與快捷鍵](../lisp/sd-leaf-actions.md): 啟用工作階段的鍵位方案。
     - [文字編輯](../lisp/sd-leaf-editing.md): 安裝編輯動作。
     - [外觀](../lisp/sd-leaf-appearance.md): 為新工作階段套用初始介面主題和編輯器配色。
@@ -13,7 +14,7 @@
 每次啟動都保留指定的專案根目錄。未指定專案時使用目前的檔案系統目錄。
 可開啟既有初始檔案。相對檔名以專案為基準，正規化後不得超出專案目錄。外部檔案須給完整絕對路徑。
 拒絕磁碟機相對路徑及以單一分隔符開頭的路徑。路徑檢查不解析連結或 junction，無法提供沙箱隔離。
-未指定檔案時顯示專案目錄。工作台布局、鍵位和語言服務另行管理。
+未指定檔案時聚焦專案樹，指定檔案時聚焦編輯區。工作台布局、鍵位和語言服務另行管理。
 
 ## 資料流
 
@@ -24,7 +25,8 @@ flowchart LR
     Launcher -->|建立行程| Session[獨立 GUI]
     Session -->|要求預設值| Appearance[外觀]
     Appearance --> Keys[啟用快捷鍵與文字編輯]
-    Keys -->|初始化成功| Project[專案目錄或檔案]
+    Keys -->|初始化成功| Project[工作台與專案目錄或檔案]
+    Project -->|載入失敗| Alert
     Appearance -->|套用失敗| Alert
     Keys -->|啟用失敗| Alert
     Session -->|初始化失敗| Alert[顯示錯誤]
@@ -33,7 +35,7 @@ flowchart LR
 ## 介面與資料
 
 - [PowerShell 啟動入口](start.ps1) 接受字面路徑，含繁體中文、空白、方括號與目錄尾端分隔符。指定 Emacs 安裝目錄時只用該處的 `bin/emacs.exe`。未指定時依序尋找 TraceForge 專用的 `emacs-31.1` 與 PATH 中的 `emacs.exe`。
-- [Emacs 初始化](bootstrap.el) 以使用者本機的 TraceForge 目錄隔離設定、套件、快取、備份與自動儲存。顯示工作區名稱，使用 UTF-8 讀取繁體中文。
+- [Emacs 初始化](bootstrap.el) 以使用者本機的 TraceForge 目錄隔離設定、套件、快取、備份與自動儲存。將啟動使用的 PowerShell 執行檔位置提供給工作台。顯示工作區名稱，使用 UTF-8 讀取繁體中文。
 
 ## 限制與錯誤
 

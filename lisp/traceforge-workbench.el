@@ -1,0 +1,607 @@
+;;; traceforge-workbench.el --- 工作台 -*- lexical-binding: t; -*-
+(require 'traceforge-appearance)
+(require 'traceforge-actions)
+
+(require 'tree-widget)
+(require 'face-remap)
+(defvar traceforge-workbench-project-mode-map)
+(require 'tab-bar)
+(require 'tab-line)
+
+(defvar traceforge-workbench--width nil "上次完成配置時的主視窗寬度。")
+(defvar traceforge-workbench--root nil "目前專案的根目錄。")
+(defvar traceforge-workbench--editor nil "顯示檔案或操作提示的主視窗。")
+(defvar traceforge-workbench--left nil "左側工具入口。")
+(defvar traceforge-workbench--right nil "右側工具入口。")
+(defvar traceforge-workbench--project nil "Project 的視窗，收合時為 nil。")
+(defvar traceforge-workbench--tree nil "專案樹緩衝區，收合時保留展開狀態。")
+(defvar traceforge-workbench--tabs nil "依開啟順序排列的檔案緩衝區。")
+(defvar traceforge-workbench--buffers nil "只屬於這個工作台的工具緩衝區。")
+(defvar traceforge-workbench--installed nil "由工作台成功註冊的動作識別碼。")
+(defvar traceforge-workbench--previous nil "啟用前的布局和工具列設定。")
+(defvar traceforge-workbench--scale 1.0 "每個 96 DPI 邏輯像素對應的實體像素。")
+(defvar-local traceforge-workbench--saved nil "工作台接管前的緩衝區顯示設定。")
+
+(defface traceforge-workbench-panel
+  '((t :inherit header-line :family "Segoe UI" :height 98))
+  "工具區內文。" :group 'frames)
+(defface traceforge-workbench-chrome
+  '((t :inherit mode-line :family "Segoe UI" :height 98))
+  "工具列與狀態列。" :group 'frames)
+(defface traceforge-workbench-symbol
+  '((t :inherit traceforge-workbench-chrome :family "Segoe Fluent Icons" :height 120))
+  "Windows 工具列圖示。" :group 'frames)
+
+(defun traceforge-workbench--px (size)
+  "將邏輯像素 SIZE 換成目前螢幕的像素。"
+  (round (* size traceforge-workbench--scale)))
+
+(defun traceforge-workbench--space (width height)
+  "產生指定邏輯寬 WIDTH 和高 HEIGHT 的留白。"
+  (propertize " " 'display
+              `(space :width (,(traceforge-workbench--px width))
+                      :height (,(traceforge-workbench--px height)) :ascent 68)))
+
+(defun traceforge-workbench--tool (name)
+  "建立隨工作台關閉的 NAME 緩衝區。"
+  (let ((buffer (generate-new-buffer name)))
+    (push buffer traceforge-workbench--buffers)
+    buffer))
+
+(defun traceforge-workbench--keep-tool ()
+  "工作台啟用期間保留工具緩衝區。"
+  nil)
+
+(defun traceforge-workbench--protect-tool ()
+  "工具區不接受原生的退出與刪除緩衝區命令。"
+  (local-set-key (kbd "q") #'ignore)
+  (add-hook 'kill-buffer-query-functions #'traceforge-workbench--keep-tool nil t))
+
+(defun traceforge-workbench--plain-directory-p (path)
+  "用啟動器提供的 PowerShell 確認 PATH 沒有轉向其他目錄。"
+  (let ((shell (or (getenv "TRACEFORGE_SHELL") (executable-find "pwsh")))
+        (process-environment (copy-sequence process-environment))
+        (default-directory user-emacs-directory)
+        (command (concat "$ErrorActionPreference='Stop'; "
+                         "$b=[Convert]::FromBase64String($env:TRACEFORGE_DIRECTORY); "
+                         "$d=[IO.DirectoryInfo]::new([Text.Encoding]::UTF8.GetString($b)); "
+                         "if (!$d.Exists -or $d.LinkTarget) {exit 1}")))
+    (setenv "TRACEFORGE_DIRECTORY" (base64-encode-string (encode-coding-string path 'utf-8-unix) t))
+    (and shell (not (file-symlink-p path))
+         (equal 0 (call-process shell nil nil nil "-NoProfile" "-NonInteractive" "-Command" command)))))
+
+(defun traceforge-workbench--children (directory)
+  "只列出 DIRECTORY 的直接子項。只有指定的專案根可為連結。"
+  (let ((path (directory-file-name directory)))
+    (when (or (file-remote-p path) (not (file-directory-p path)))
+      (user-error "無法展開目錄 %s" path))
+    (unless (or (equal path (directory-file-name traceforge-workbench--root))
+                (traceforge-workbench--plain-directory-p path))
+      (user-error "目錄是連結或無法確認其屬性 %s" path))
+    (condition-case failure
+        (let* ((paths (directory-files path t directory-files-no-dot-files-regexp))
+               (groups (seq-group-by #'file-directory-p paths)))
+          (append (alist-get t groups) (alist-get nil groups)))
+      (file-error (user-error "讀取目錄失敗 %s" (error-message-string failure))))))
+
+(defun traceforge-workbench--icon (path)
+  "依 PATH 的副檔名提供短標記，其他檔案使用 Windows 文件圖示。"
+  (let ((style (pcase (downcase (or (file-name-extension path) ""))
+                 ("java" '("J" "#e58a4b")) ("py" '("Py" "#6aa7dc"))
+                 ("go" '("Go" "#44b4cc")) ("md" '("M↓" "#599bdf"))
+                 ("el" '("λ" "#bb8fe3")) ("sql" '("DB" "#b6ac71")))))
+    (if style
+        (propertize (car style) 'face `(:family "Segoe UI" :weight bold :height 86
+                                                :foreground ,(cadr style)))
+      (propertize "\ue8a5" 'face '(:family "Segoe Fluent Icons" :height 100)))))
+
+(defun traceforge-workbench--create-label (widget)
+  "以獨立的圖示顯示 WIDGET，避免文字按鈕覆蓋圖示字型。"
+  (widget-default-create widget)
+  (let ((icon (if (widget-get widget :folder)
+                  (propertize "\ue8b7" 'face '(:family "Segoe Fluent Icons" :height 104))
+                (traceforge-workbench--icon (widget-get widget :path)))))
+    (overlay-put (widget-get widget :button-overlay) 'before-string (concat " " icon "  "))))
+
+(defun traceforge-workbench-display-name (path)
+  "取得 PATH 的字面名稱，磁碟機根目錄保留完整路徑。"
+  (unless (and (stringp path) (not (string-empty-p path)))
+    (user-error "請提供檔案或目錄路徑"))
+  (let ((name (file-name-nondirectory (directory-file-name path))))
+    (if (string-empty-p name) path name)))
+
+(defun traceforge-workbench--label (path folder)
+  "建立 PATH 的節點標籤，FOLDER 指定是否為目錄。"
+  (let ((name (traceforge-workbench-display-name path)))
+    `(push-button :format "%[%t%]\n" :button-face traceforge-workbench-panel
+                  :create traceforge-workbench--create-label
+                  :keymap ,traceforge-workbench-project-mode-map
+                  :path ,path :folder ,folder :tag ,name :help-echo ,path)))
+
+(defun traceforge-workbench--entry (path)
+  "以內建樹狀元件表示 PATH，目錄在第一次展開時讀取。"
+  (if (or (equal path traceforge-workbench--root) (file-directory-p path))
+      `(tree-widget :path ,path :node ,(traceforge-workbench--label path t)
+                    :guide (item :format "  ") :no-guide (item :format "  ")
+                    :nohandle-guide (item :format "  ") :end-guide (item :format "  ")
+                    :handle (item :format "  ") :no-handle (item :format "  ")
+                    :open-icon (tree-widget-open-icon :tag "▾" :button-face traceforge-workbench-panel
+                                                       :action traceforge-workbench--expand-button)
+                    :close-icon (tree-widget-close-icon :tag "›" :button-face traceforge-workbench-panel
+                                                         :action traceforge-workbench--expand-button)
+                    :empty-icon (tree-widget-empty-icon :tag "▾" :button-face traceforge-workbench-panel
+                                                         :action traceforge-workbench--expand-button)
+                    :leaf-icon (tree-widget-leaf-icon :tag "  "))
+    (traceforge-workbench--label path nil)))
+
+(defun traceforge-workbench--expand (widget)
+  "讀取 WIDGET 對應目錄的下一層。"
+  (mapcar #'traceforge-workbench--entry
+          (traceforge-workbench--children (widget-get widget :path))))
+
+(defun traceforge-workbench--node ()
+  "從目前行找出代表檔名的節點。"
+  (cl-loop for pos from (line-beginning-position) below (line-end-position)
+           for node = (widget-at pos)
+           when (and node (eq (widget-type node) 'push-button)) return node))
+
+(defun traceforge-workbench--toggle (node)
+  "展開或收合 NODE，先確認能讀取子項，避免清除舊版面。"
+  (let ((tree (widget-get node :parent)) (inhibit-read-only t)
+        (begin (line-beginning-position)))
+    (unless (widget-get tree :open)
+      (widget-put tree :args (mapcar #'widget-convert (traceforge-workbench--expand tree)))
+      (when (equal (widget-get tree :path) traceforge-workbench--root)
+        (delete-region (line-beginning-position 2) (point-max))))
+    (widget-apply-action tree)
+    (widget-setup)
+    (goto-char begin)))
+
+(defun traceforge-workbench--expand-button (icon &optional _event)
+  "點擊 ICON 與鍵盤使用相同的目錄驗證。"
+  (goto-char (widget-get icon :from))
+  (traceforge-workbench--toggle (widget-get icon :node)))
+
+(defun traceforge-workbench-visit ()
+  "切換選取目錄的展開狀態或開啟選取的檔案。"
+  (interactive)
+  (when-let* ((node (traceforge-workbench--node)))
+    (if (widget-get node :folder)
+        (traceforge-workbench--toggle node)
+      (traceforge-workbench-open (widget-get node :path)))))
+
+(defun traceforge-workbench--tree-click (event)
+  "在雙擊 EVENT 所在的行開啟項目。"
+  (interactive "e")
+  (mouse-set-point event)
+  (traceforge-workbench-visit))
+
+(defun traceforge-workbench--direction (open)
+  "OPEN 為真時展開目前目錄，否則收合或移至上一層。"
+  (when-let* ((node (traceforge-workbench--node))
+              (tree (widget-get node :parent)))
+    (cond
+     ((and (widget-get node :folder) (not (eq open (widget-get tree :open))))
+      (traceforge-workbench--toggle node))
+     (open (forward-line 1))
+     (t (let ((parent (if (widget-get node :folder) (widget-get tree :parent) tree)))
+          (when parent (goto-char (widget-get parent :from))))))))
+
+(defun traceforge-workbench-focus ()
+  "將焦點交回中央編輯區。"
+  (interactive)
+  (select-window traceforge-workbench--editor))
+
+(define-derived-mode traceforge-workbench-project-mode special-mode "Project"
+  "用方向鍵瀏覽專案，以 Enter 或雙擊開啟項目。"
+  (traceforge-workbench--protect-tool)
+  (setq-local default-directory traceforge-workbench--root
+              cursor-type nil mode-line-format nil truncate-lines t
+              tree-widget-image-enable nil line-spacing (traceforge-workbench--px 5)
+              header-line-format (list (traceforge-workbench--space 12 42) "Project  ▾"))
+  (face-remap-add-relative 'default 'traceforge-workbench-panel)
+  (face-remap-add-relative 'header-line '(:family "Segoe UI" :height 98))
+  (setq-local hl-line-face 'highlight)
+  (hl-line-mode 1))
+
+(let ((map traceforge-workbench-project-mode-map))
+  (define-key map [return] #'traceforge-workbench-visit)
+  (define-key map (kbd "RET") #'traceforge-workbench-visit)
+  (define-key map [double-mouse-1] #'traceforge-workbench--tree-click)
+  (define-key map [right] (lambda () (interactive) (traceforge-workbench--direction t)))
+  (define-key map [left] (lambda () (interactive) (traceforge-workbench--direction nil)))
+  (define-key map [escape] #'traceforge-workbench-focus)
+  (define-key map [down] (lambda () (interactive) (forward-line 1)))
+  (define-key map [up] (lambda () (interactive) (forward-line -1))))
+
+(defun traceforge-workbench--make-tree ()
+  "載入根目錄的直接子項，保持其他目錄收合。"
+  (setq traceforge-workbench--tree (traceforge-workbench--tool "*Project*"))
+  (with-current-buffer traceforge-workbench--tree
+    (traceforge-workbench-project-mode)
+    (let ((inhibit-read-only t)
+          (spec (traceforge-workbench--entry traceforge-workbench--root)))
+      (apply #'widget-create (car spec) (cdr spec))
+      (widget-setup)
+      (goto-char (point-min))
+      (condition-case failure
+          (traceforge-workbench-visit)
+        (user-error
+         (save-excursion
+           (goto-char (point-max))
+           (insert (error-message-string failure))))))))
+
+(defun traceforge-workbench-tabs ()
+  "列出仍開啟的檔案，維持開啟順序。"
+  (seq-filter #'buffer-live-p traceforge-workbench--tabs))
+
+(defun traceforge-workbench--status ()
+  "顯示路徑、行列、換行方式、檔案編碼與縮排。"
+  (let* ((path (string-replace "%" "%%" (file-relative-name buffer-file-name traceforge-workbench--root)))
+         (coding buffer-file-coding-system)
+         (eol (pcase (coding-system-eol-type coding) (0 "LF") (2 "CR") (_ "CRLF")))
+         (name (if (eq (coding-system-base coding) 'undecided) "ASCII"
+                 (upcase (symbol-name (coding-system-base coding))))))
+    (concat (traceforge-workbench--space 12 31)
+            (propertize (replace-regexp-in-string "/" "   ›   " path)
+                        'face 'traceforge-workbench-chrome)
+            (propertize " " 'display '(space :align-to (- right 39)))
+            (propertize (format "%d:%d     %s     %s     %s   " (line-number-at-pos)
+                                (1+ (current-column)) eol name
+                                (if indent-tabs-mode "Tab" "Spaces"))
+                        'face 'traceforge-workbench-chrome))))
+
+(defun traceforge-workbench--tab-name (buffer _tabs)
+  "以 BUFFER 的唯一緩衝區名稱標示檔案分頁。"
+  (concat (traceforge-workbench--space 11 28)
+          (propertize " " 'display (traceforge-workbench--icon (buffer-name buffer)))
+          "  " (buffer-name buffer) "   "))
+
+(defconst traceforge-workbench--locals
+  '(mode-line-format tab-line-tabs-function tab-line-tab-name-function
+    tab-line-close-tab-function tab-line-close-button-show tab-line-new-button-show
+    tab-line-separator tab-line-mode display-line-numbers line-spacing
+    hl-line-mode cursor-type truncate-lines)
+  "工作台會調整的緩衝區顯示設定。")
+
+(defun traceforge-workbench--decorate ()
+  "讓目前檔案顯示分頁、行號與狀態列。"
+  (unless traceforge-workbench--saved
+    (setq traceforge-workbench--saved
+          (mapcar (lambda (name) (list name (local-variable-p name) (symbol-value name)))
+                  traceforge-workbench--locals))
+    (setq-local mode-line-format '((:eval (traceforge-workbench--status)))
+                tab-line-tabs-function #'traceforge-workbench-tabs
+                tab-line-tab-name-function #'traceforge-workbench--tab-name
+                tab-line-close-tab-function #'traceforge-workbench-close
+                tab-line-close-button-show t tab-line-new-button-show nil
+                tab-line-separator (traceforge-workbench--space 4 42) display-line-numbers t cursor-type '(bar . 3)
+                line-spacing (traceforge-workbench--px 6) truncate-lines t)
+    (tab-line-mode 1)
+    (hl-line-mode 1)))
+
+(defun traceforge-workbench--restore-file (buffer)
+  "還原 BUFFER 的原生顯示設定，不更動內容。"
+  (with-current-buffer buffer
+    (when traceforge-workbench--saved
+      (tab-line-mode (if (caddr (assq 'tab-line-mode traceforge-workbench--saved)) 1 -1))
+      (hl-line-mode (if (caddr (assq 'hl-line-mode traceforge-workbench--saved)) 1 -1))
+      (pcase-dolist (`(,name ,local ,value) traceforge-workbench--saved)
+        (if local (set (make-local-variable name) value) (kill-local-variable name)))
+      (setq traceforge-workbench--saved nil))))
+
+(defun traceforge-workbench--select (buffer)
+  "在中央開啟 BUFFER，已存在的分頁維持位置。"
+  (traceforge-workbench-focus)
+  (switch-to-buffer buffer)
+  (unless (memq buffer traceforge-workbench--tabs)
+    (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
+  (traceforge-workbench--decorate)
+  (force-mode-line-update t))
+
+(defun traceforge-workbench-open (file)
+  "開啟現有的本機 FILE，檔案不存在時保留目前畫面。"
+  (interactive "fOpen File ")
+  (when (or (file-remote-p file) (not (file-regular-p file)) (not (file-readable-p file)))
+    (user-error "無法開啟檔案 %s" file))
+  (traceforge-workbench--select (find-file-noselect file)))
+
+(define-derived-mode traceforge-workbench-welcome-mode special-mode "TraceForge"
+  "當沒有檔案分頁時顯示操作提示。"
+  (traceforge-workbench--protect-tool)
+  (setq-local default-directory traceforge-workbench--root
+              cursor-type nil mode-line-format nil))
+
+(defun traceforge-workbench--welcome ()
+  "在編輯區顯示實際可用的操作。"
+  (traceforge-workbench-focus)
+  (let ((welcome (or (seq-find (lambda (buf)
+                                 (and (buffer-live-p buf)
+                                      (eq (buffer-local-value 'major-mode buf)
+                                          'traceforge-workbench-welcome-mode)))
+                               traceforge-workbench--buffers)
+                     (traceforge-workbench--tool "*TraceForge Home*"))))
+    (switch-to-buffer welcome)
+    (traceforge-workbench-welcome-mode)
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert (make-string (max 1 (- (/ (window-body-height) 2) 2)) ?\n))
+      (insert (propertize " " 'display '(space :align-to (- center 10)))
+              (propertize "Project     Alt+1" 'face 'shadow))
+      (goto-char (point-min)))))
+
+(defun traceforge-workbench--decision (buffer)
+  "以原生對話框詢問是否儲存 BUFFER，關閉對話框視為取消。"
+  (condition-case nil
+      (or (x-popup-dialog (selected-frame)
+                          (list (format "儲存 %s 的變更？" (buffer-name buffer))
+                                '("儲存" . save) '("捨棄" . discard) '("取消" . cancel)))
+          'cancel)
+    (quit 'cancel)))
+
+(defun traceforge-workbench--kill-file (buffer)
+  "完整處理儲存決定，確定可關閉才移除 BUFFER。"
+  (with-current-buffer buffer
+    (let ((decision (if (buffer-modified-p) (traceforge-workbench--decision buffer) 'clean)))
+      (when (eq decision 'save)
+        (save-buffer)
+        (when (buffer-modified-p) (user-error "檔案尚未儲存")))
+      (when (memq decision '(clean save discard))
+        (let ((modified (buffer-modified-p)))
+          (unwind-protect
+              (progn
+                (when (eq decision 'discard) (set-buffer-modified-p nil))
+                (kill-buffer buffer))
+            (when (and modified (buffer-live-p buffer))
+              (with-current-buffer buffer (set-buffer-modified-p t)))))))))
+
+(defun traceforge-workbench-close (&optional buffer)
+  "關閉 BUFFER 分頁，省略時關閉中央顯示的檔案。"
+  (interactive)
+  (let* ((current (window-buffer traceforge-workbench--editor))
+         (target (or buffer current))
+         (tabs (traceforge-workbench-tabs))
+         (next (or (cadr (memq target tabs)) (car (last (remq target tabs))))))
+    (when (and (memq target tabs) (traceforge-workbench--kill-file target))
+      (setq traceforge-workbench--tabs (delq target tabs))
+      (when (eq target current)
+        (if next (traceforge-workbench--select next) (traceforge-workbench--welcome)))
+      (force-mode-line-update t))))
+
+(defun traceforge-workbench--move (offset)
+  "依 OFFSET 切換檔案分頁，到端點時循環。"
+  (let* ((tabs (traceforge-workbench-tabs))
+         (pos (cl-position (window-buffer traceforge-workbench--editor) tabs)))
+    (when pos
+      (traceforge-workbench--select (nth (mod (+ pos offset) (length tabs)) tabs)))))
+
+(defun traceforge-workbench-next ()
+  "切換至下一個檔案分頁。"
+  (interactive)
+  (traceforge-workbench--move 1))
+
+(defun traceforge-workbench-previous ()
+  "切換至前一個檔案分頁。"
+  (interactive)
+  (traceforge-workbench--move -1))
+
+(defun traceforge-workbench--hide-project ()
+  "收合 Project 並將焦點交回編輯區。"
+  (traceforge-workbench-focus)
+  (when (window-live-p traceforge-workbench--project)
+    (delete-window traceforge-workbench--project))
+  (setq traceforge-workbench--project nil))
+
+(defun traceforge-workbench--resize (frame)
+  "主視窗 FRAME 寬度改變時重新配置側欄，保留使用者在同一尺寸下的拖曳。"
+  (let ((project traceforge-workbench--project)
+        (editor traceforge-workbench--editor))
+    (when (and (window-live-p project) (window-live-p editor)
+               (eq frame (window-frame editor))
+               (not (equal (frame-pixel-width frame) traceforge-workbench--width)))
+      (setq traceforge-workbench--width (frame-pixel-width frame))
+      (let* ((current (window-pixel-width project))
+             (area (+ current (window-pixel-width editor)))
+             (width (min (traceforge-workbench--px 315) (floor (* 0.43 area)))))
+        (adjust-window-trailing-edge project (- width current) t t)))))
+
+(defun traceforge-workbench--show-project ()
+  "在主區左側顯示 Project，狹窄視窗仍留出編輯空間。"
+  (unless (window-live-p traceforge-workbench--project)
+    (let* ((width (min (traceforge-workbench--px 315)
+                       (floor (* 0.43 (window-pixel-width traceforge-workbench--editor)))))
+           (window (split-window traceforge-workbench--editor (- width) 'left t)))
+      (setq traceforge-workbench--project window)
+      (set-window-buffer window traceforge-workbench--tree)
+      (set-window-dedicated-p window t)
+      (set-window-fringes window 0 0)
+      (set-window-parameter window 'no-other-window t)))
+  (select-window traceforge-workbench--project))
+
+(defun traceforge-workbench-project ()
+  "從其他區域聚焦 Project，再按一次則收合。"
+  (interactive)
+  (if (eq (selected-window) traceforge-workbench--project)
+      (traceforge-workbench--hide-project)
+    (traceforge-workbench--show-project)))
+
+(defun traceforge-workbench-hide ()
+  "收合目前的工具視窗。"
+  (interactive)
+  (when (eq (selected-window) traceforge-workbench--project)
+    (traceforge-workbench--hide-project)))
+
+(defun traceforge-workbench--project-button ()
+  "點擊左側入口切換專案樹可見性。"
+  (interactive)
+  (if (window-live-p traceforge-workbench--project)
+      (traceforge-workbench--hide-project)
+    (traceforge-workbench--show-project)))
+
+(defun traceforge-workbench--recent ()
+  "從工作台開啟的檔案中選取分頁。"
+  (interactive)
+  (traceforge-workbench-focus)
+  (let ((choices (mapcar #'buffer-name (traceforge-workbench-tabs))))
+    (unless choices (user-error "沒有開啟的檔案"))
+    (traceforge-workbench--select (get-buffer (completing-read "Open Files   " choices nil t)))))
+
+(defun traceforge-workbench--save ()
+  "透過動作表執行儲存全部。"
+  (interactive)
+  (traceforge-actions-execute "SaveAll"))
+
+(defun traceforge-workbench-menu ()
+  "在頂欄顯示可執行的工作台選單。"
+  (interactive)
+  (let ((choice
+         (x-popup-menu t
+                       '("TraceForge"
+                         ("File" ("Open..." . traceforge-workbench-open)
+                          ("Save All" . traceforge-workbench--save)
+                          ("Close Tab" . traceforge-workbench-close))
+                         ("View" ("Project" . traceforge-workbench-project)
+                          ("Open Files" . traceforge-workbench--recent)
+                          ("Keymap..." . traceforge-actions-select)
+                          ("Emacs Menu" . menu-bar-mode))))))
+    (when (commandp choice) (call-interactively choice))))
+
+(defun traceforge-workbench--top ()
+  "建立主選單、專案選擇和檔案入口。"
+  (let* ((title (traceforge-workbench-display-name traceforge-workbench--root))
+         (icon (propertize "  \ue700  " 'face 'traceforge-workbench-symbol))
+         (badge (propertize " TF " 'face '(:background "#3d6595" :foreground "#ffffff"
+                                                        :family "Segoe UI" :weight bold))))
+    `((main-menu menu-item ,(concat (traceforge-workbench--space 6 42) icon)
+                 traceforge-workbench-menu :help "Main Menu")
+      (project menu-item ,(concat badge (propertize (concat "  " title "   ▾     ")
+                                                    'face 'traceforge-workbench-chrome))
+               traceforge-workbench-project :help "Project"))))
+
+(defun traceforge-workbench--top-end ()
+  "在右上方列出開啟檔案和方案選擇動作。"
+  `((open menu-item ,(propertize "  \ue8e5   " 'face 'traceforge-workbench-symbol)
+          traceforge-workbench-open :help "Open File")
+    (choose-keys menu-item ,(propertize "  \ue765    " 'face 'traceforge-workbench-symbol)
+            traceforge-actions-select :help "Keymap")))
+
+(defun traceforge-workbench--rail (side)
+  "建立 SIDE 側的工具入口，固定邏輯寬度。"
+  (let* ((left (eq side 'left))
+         (buffer (traceforge-workbench--tool (if left "*Tools*" "*Files*")))
+         (window-min-width 2)
+         (width (traceforge-workbench--px 40))
+         (window (display-buffer-in-side-window
+                  buffer `((side . ,side) (window-width . 6)
+                           (window-parameters . ((no-other-window . t)
+                                                 (no-delete-other-windows . t)))))))
+    (set-window-fringes window 0 0)
+    (set-window-scroll-bars window nil nil nil nil t)
+    (window-resize window (- width (window-pixel-width window)) t 'safe t)
+    (with-current-buffer buffer
+      (special-mode)
+      (use-local-map (copy-keymap (current-local-map)))
+      (traceforge-workbench--protect-tool)
+      (set-window-parameter window 'delete-window #'ignore)
+      (setq-local cursor-type nil mode-line-format nil truncate-lines t window-size-fixed 'width)
+      (face-remap-add-relative 'default 'traceforge-workbench-chrome)
+      (let ((inhibit-read-only t) (map (make-sparse-keymap)))
+        (define-key map [mouse-1] (if left #'traceforge-workbench--project-button
+                                    #'traceforge-workbench--recent))
+        (insert (traceforge-workbench--space 10 40))
+        (insert (propertize (if left "\ue8b7" "\ue8a5")
+                            'face 'traceforge-workbench-symbol 'mouse-face 'highlight
+                            'keymap map 'rear-nonsticky '(keymap mouse-face help-echo)
+                            'help-echo (if left "Project" "Open Files"))))
+      (local-set-key [mouse-1] #'ignore)
+      (local-set-key [down-mouse-1] #'ignore))
+    window))
+
+(defconst traceforge-workbench--commands
+  '(("ActivateProjectToolWindow" traceforge-workbench-project "M-1")
+    ("HideActiveWindow" traceforge-workbench-hide "S-<escape>")
+    ("CloseContent" traceforge-workbench-close "C-<f4>")
+    ("NextTab" traceforge-workbench-next "M-<right>")
+    ("PreviousTab" traceforge-workbench-previous "M-<left>")
+    ("MainMenuButton.ShowMenu" traceforge-workbench-menu "M-\\"))
+  "IDEA 工作台的全域動作及預設鍵。")
+
+(defun traceforge-workbench--initial-size ()
+  "等 Windows 完成最大化後套用初始尺寸。"
+  (traceforge-workbench--resize (selected-frame)))
+
+(defun traceforge-workbench--setup ()
+  "隱藏原工具列，建立工作台入口並掛接動作。"
+  (setq traceforge-workbench--scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)
+        tab-bar-format '(traceforge-workbench--top tab-bar-format-align-right
+                         traceforge-workbench--top-end))
+  (set-window-parameter traceforge-workbench--editor 'delete-window #'ignore)
+  (set-window-parameter traceforge-workbench--editor 'no-delete-other-windows t)
+  (menu-bar-mode -1)
+  (tool-bar-mode -1)
+  (scroll-bar-mode -1)
+  (tab-bar-mode 1)
+  (setq traceforge-workbench--left (traceforge-workbench--rail 'left)
+        traceforge-workbench--right (traceforge-workbench--rail 'right))
+  (traceforge-workbench--make-tree)
+  (traceforge-workbench--show-project)
+  (add-hook 'window-size-change-functions #'traceforge-workbench--resize)
+  (add-hook 'window-setup-hook #'traceforge-workbench--initial-size 80)
+  (dolist (entry traceforge-workbench--commands)
+    (traceforge-actions-register (car entry) (cadr entry) (list :keys (cddr entry)))
+    (push (car entry) traceforge-workbench--installed)))
+
+(defun traceforge-workbench-start (directory file-buffer)
+  "在 DIRECTORY 建立工作台，有 FILE-BUFFER 時開啟檔案，否則聚焦專案樹。"
+  (when traceforge-workbench--previous (user-error "工作台已啟用"))
+  (unless (and (file-directory-p directory)
+               (or (not file-buffer) (and (buffer-live-p file-buffer)
+                                         (buffer-local-value 'buffer-file-name file-buffer))))
+    (user-error "工作台需要有效專案和檔案"))
+  (setq traceforge-workbench--root (file-name-as-directory (expand-file-name directory))
+        traceforge-workbench--editor (selected-window)
+        traceforge-workbench--previous
+        (list (current-window-configuration) menu-bar-mode tool-bar-mode
+              scroll-bar-mode tab-bar-mode tab-bar-format
+              (window-parameter nil 'delete-window)
+              (window-parameter nil 'no-delete-other-windows)))
+  (let (complete)
+    (unwind-protect
+        (progn
+          (traceforge-workbench--setup)
+          (if file-buffer
+              (traceforge-workbench--select file-buffer)
+            (traceforge-workbench--welcome)
+            (traceforge-workbench--show-project))
+          (setq complete t))
+      (unless complete (traceforge-workbench-stop)))))
+
+(defun traceforge-workbench-stop ()
+  "卸下工作台，還原原視窗和操作方式，保留所有檔案。"
+  (interactive)
+  (when traceforge-workbench--previous
+    (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
+    (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
+    (setq traceforge-workbench--width nil)
+    (dolist (id traceforge-workbench--installed) (traceforge-actions-unregister id))
+    (mapc #'traceforge-workbench--restore-file (traceforge-workbench-tabs))
+    (pcase-let ((`(,windows ,menu ,tools ,scroll ,top ,format ,delete ,keep)
+                 traceforge-workbench--previous))
+      (set-window-parameter traceforge-workbench--editor 'delete-window delete)
+      (set-window-parameter traceforge-workbench--editor 'no-delete-other-windows keep)
+      (setq tab-bar-format format)
+      (tab-bar-mode (if top 1 -1))
+      (scroll-bar-mode (if scroll 1 -1))
+      (tool-bar-mode (if tools 1 -1))
+      (menu-bar-mode (if menu 1 -1))
+      (set-window-configuration windows))
+    (dolist (buffer traceforge-workbench--buffers)
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (remove-hook 'kill-buffer-query-functions #'traceforge-workbench--keep-tool t)
+          (kill-buffer buffer))))
+    (setq traceforge-workbench--installed nil traceforge-workbench--previous nil
+          traceforge-workbench--buffers nil traceforge-workbench--tabs nil
+          traceforge-workbench--project nil traceforge-workbench--root nil)))
+(provide 'traceforge-workbench)
+;;; traceforge-workbench.el ends here

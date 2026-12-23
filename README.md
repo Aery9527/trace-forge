@@ -501,7 +501,16 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 .\scripts\start.ps1 -Project . -File README.md
 ```
 
-每次執行會開啟獨立視窗。目前以 Emacs 的 Dired 或檔案編輯器開啟，預設為 Islands Dark 介面配色和 Darcula-Aery 編輯器配色。已載入基本文字編輯快捷鍵。IDE 工作台、Settings 視窗及完整的 IDE 鍵位尚未完成。
+每次執行會開啟獨立的工作台視窗，預設為 Islands Dark 介面配色和 Darcula-Aery 編輯器配色。未指定檔案時聚焦 Project，指定檔案時聚焦編輯區。
+
+### 瀏覽專案與分頁
+
+- 按 `Alt+1` 聚焦 Project，再按一次收合。也可以點左側資料夾圖示切換顯示。
+- 用方向鍵瀏覽、展開或收合。按 Enter 或雙擊開啟檔案。按 Escape 回到編輯區，按 `Shift+Escape` 收合有焦點的 Project。
+- 用 `Alt+←` 和 `Alt+→` 切換分頁，按 `Ctrl+F4` 關閉。若有修改，請選擇儲存、捨棄或取消。
+- 左上角主選單可開啟檔案和儲存全部。右上角鍵盤圖示可切換鍵位方案。右側文件圖示列出已開啟的分頁。
+
+專案樹僅在展開目錄時讀取下一層。明確指定的根目錄可以是連結。展開其下的子目錄時，工作台會呼叫啟動器使用的 PowerShell 檢查目錄，遇到目錄連結、junction 或無法確認屬性的目錄就停止展開。根目錄無法列舉時，專案樹顯示原因，仍可開啟指定的檔案。這項檢查不限制使用者直接開啟專案外檔案。
 
 ### 使用與調整快捷鍵
 
@@ -554,12 +563,14 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀與工作台測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-$env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
-& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l tests/appearance.el
-Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
+foreach ($suite in 'appearance', 'workbench') {
+    $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
+    & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
+    Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
+}
 ```
 
 [Back to top](#quick-navigation)
@@ -570,6 +581,7 @@ Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
 
 - [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
+- [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
@@ -666,9 +678,9 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 23 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 10 個 GUI 外觀、14 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位、設定保存與視覺比對尚未完成 |
-| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 待實作 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 25 個啟動案例。UNC、行程建立失敗、Emacs 30 與效能未驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、14 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位、設定保存與視覺比對尚未完成 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 22 個工作台測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。Settings 與擴充待實作 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
@@ -679,6 +691,8 @@ C:\Users\User\Documents\程式專案\
 ---
 
 ## 驗收標準
+
+在本機 200% 縮放、最大化的 Emacs 31.1 視窗中，頂欄及分頁各高 42、Project 寬 315、左右入口各寬 37.5、編輯區狀態列高 31，單位為邏輯像素。仍有 Windows 標題列、原生選單與對話框、Emacs 輸入區。圖示、分頁樣式及狀態列範圍與 IDE 仍有差異。其他縮放倍率和螢幕待驗證。
 
 各階段需以相同輸入在對照產品和 TraceForge 操作。逐項檢查視窗位置與尺寸、圖示和文字、焦點、滑鼠與鍵盤效果、取消和重開後的結果。尚有差異或缺少證據時，保留未驗收狀態。
 

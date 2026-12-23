@@ -26,7 +26,7 @@ stateDiagram-v2
 
 [外觀控制](traceforge-appearance.el) 提供目前外觀、可用方案、套用、預覽、確認與取消。
 目前外觀包含預覽中可見的值。初始採用 IntelliJ IDEA 及 GoLand 的 Islands Dark 介面和 Darcula-Aery 配色。
-介面可切換 Islands Dark 與 Islands Light。編輯器另提供 Islands Dark 與 Light。
+頂端工具列和狀態列採用同一視窗底色。介面可切換 Islands Dark 與 Islands Light。編輯器另提供 Islands Dark 與 Light。
 初始字型依序選用已安裝的 JetBrains Mono、Consolas，缺少兩者時沿用 Emacs 預設字型。
 使用者可獨立指定本機已安裝的編輯字型和正整數點數。省略的項目維持原值。
 

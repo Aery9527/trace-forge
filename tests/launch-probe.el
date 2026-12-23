@@ -24,6 +24,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
+                       :windows (length (window-list nil 'no-minibuffer))
                        :appearance style
                        :duplicate (eq (key-binding (kbd "C-d")) 'traceforge-editing-duplicate)
                        :save (eq (key-binding (kbd "C-s")) 'traceforge-editing-save-all)

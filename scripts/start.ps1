@@ -78,6 +78,7 @@ $info.UseShellExecute = $false
 $info.CreateNoWindow = $true
 $info.Environment['TRACEFORGE_ROOT'] = ConvertTo-EmacsPath $root
 $info.Environment['TRACEFORGE_FILE'] = ConvertTo-EmacsPath $initial
+$info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
 foreach ($argument in @('-Q', '--init-directory', $runtime, '--load', $bootstrap)) {
     $info.ArgumentList.Add($argument)
 }

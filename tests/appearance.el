@@ -62,6 +62,17 @@
   (should (equal (downcase (face-background 'mode-line)) "#e9eaee"))
   (should (equal (downcase (face-background 'default)) tf-test-editor-black)))
 
+(ert-deftest tf-appearance-toolbar ()
+  "頂欄與狀態列隨預覽切換，取消後還原。"
+  (traceforge-appearance-apply tf-test-dark)
+  (should (equal (downcase (face-background 'tab-bar)) tf-test-chrome))
+  (unwind-protect
+      (progn
+        (traceforge-appearance-preview '(:theme "Islands Light"))
+        (should (equal (downcase (face-background 'tab-bar)) "#e9eaee")))
+    (traceforge-appearance-cancel))
+  (should (equal (downcase (face-background 'tab-bar)) tf-test-chrome)))
+
 (ert-deftest tf-appearance-font ()
   "編輯字型點數與色彩可獨立改變。"
   (traceforge-appearance-apply tf-test-light)

@@ -24,15 +24,17 @@
 
 (defun traceforge-open-workspace ()
   "開啟初始檔案或專案目錄，避免將已消失的檔案視為新檔。"
-  (let ((title (file-name-nondirectory (directory-file-name traceforge-project-root))))
-    (setq frame-title-format (list "TraceForge — " title " — %b")))
+  (let ((title (traceforge-workbench-display-name traceforge-project-root)))
+    (setq frame-title-format (list "TraceForge — " (string-replace "%" "%%" title) " — %b")))
   (let ((file (traceforge-launch-path "TRACEFORGE_FILE")))
-    (cond
-     ((equal file "") (dired traceforge-project-root))
-     ((file-regular-p file) (find-file file))
-     (t (error "找不到檔案 %s" file)))))
+    (unless (or (equal file "") (file-regular-p file))
+      (error "找不到檔案 %s" file))
+    (set-frame-parameter nil 'fullscreen 'maximized)
+    (traceforge-workbench-start traceforge-project-root
+                               (unless (equal file "") (find-file-noselect file)))))
 
 (setq inhibit-startup-screen t
+      inhibit-startup-echo-area-message (user-login-name)
       enable-local-variables nil
       enable-local-eval nil
       enable-dir-local-variables nil)
@@ -44,13 +46,15 @@
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
       (let ((modules (expand-file-name "../lisp/" (file-name-directory load-file-name))))
-        (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"))
+        (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
+                          "traceforge-workbench.el"))
           (load (expand-file-name module modules) nil t t)))
       (traceforge-appearance-apply (traceforge-appearance-defaults))
       (traceforge-actions-mode 1)
       (traceforge-editing-mode 1)
       (traceforge-open-workspace))
   (error
+   (delete-other-windows)
    (switch-to-buffer (get-buffer-create "*TraceForge*"))
    (insert "TraceForge 初始化失敗\n\n" (error-message-string failure))
    (goto-char (point-min))

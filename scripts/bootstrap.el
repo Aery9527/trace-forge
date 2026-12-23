@@ -122,7 +122,7 @@
 
 (defun traceforge-launch--cache (source)
   "選擇與 SOURCE 完全對應的快取目錄，無法使用時回傳 nil。"
-  (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))) target)
+  (let (target)
     (condition-case failure
         (let* ((files (traceforge-launch--snapshot source ""))
                (key (traceforge-launch--digest (list 1 emacs-version system-configuration) files))
@@ -142,7 +142,8 @@
 
 (defun traceforge-launch--load-core (source)
   "依固定順序載入 SOURCE 對應的整組模組並啟用各項功能。"
-  (let* ((cache (traceforge-launch--cache source))
+  (let* ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024)))
+         (cache (traceforge-launch--cache source))
          (directory (or cache source)))
     (dolist (name traceforge-launch--modules)
       (let ((native-comp-jit-compilation nil))

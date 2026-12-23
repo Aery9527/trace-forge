@@ -3,6 +3,7 @@
 param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../scripts/read-launch-report.ps1')
 $engine = Join-Path $PSHOME 'pwsh.exe'
 $bin = Join-Path $EmacsHome 'bin'
 $exe = Join-Path $bin 'emacs.exe'
@@ -87,7 +88,7 @@ function Read-LaunchWindow([string[]]$Options) {
         if ([datetime]::UtcNow -gt $limit) { throw 'GUI 未產生驗收結果' }
         Start-Sleep -Milliseconds 100
     }
-    $view = [IO.File]::ReadAllText($result.Report) | ConvertFrom-Json
+    $view = Read-LaunchReport $result.Report | ConvertFrom-Json
     # 報告寫完時行程仍可能占用測試目錄，須等它自行退出再清理。
     $session = Get-Process -Id $view.pid -ErrorAction SilentlyContinue
     if ($session -and !$session.WaitForExit(5000)) { throw "測試用 Emacs 未自行離開 $($view.pid)" }

@@ -18,6 +18,11 @@
                           :file buffer-file-name
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)
                           :issue (bound-and-true-p traceforge-settings--problem)
+                          :problems (not (null (traceforge-plugins-diagnostics)))
+                          :plugin (and (eq (key-binding (kbd "C-k C-h")) 'tf-benchmark-output)
+                                       (assoc "Show Output" (traceforge-plugins-menu))
+                                       (assoc "Output" (traceforge-plugins-tools))
+                                       (equal (traceforge-plugins-value "probe" "title") "測試"))
                           :profile (traceforge-actions-current)
                           :copies (length (aref (traceforge-actions-snapshot) 1))
                           :style (traceforge-appearance-current)

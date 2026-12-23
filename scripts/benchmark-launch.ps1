@@ -2,7 +2,7 @@
 # code-mereology-leaf: scripts/sd-leaf-launch.md
 <#
 .SYNOPSIS
-量測兩種設定各 20 次 Windows GUI 暖啟動，逐次檢查工作台並輸出統計。
+量測三種設定各 20 次 Windows GUI 暖啟動，逐次檢查工作台並輸出統計。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的安裝目錄。
 #>
@@ -37,6 +37,32 @@ function New-LaunchPreferences {
     } | ConvertTo-Json -Compress -Depth 15
 }
 
+# 以相同個人設定加上一個有動作、欄位和入口的本機外掛。
+function Initialize-LaunchPlugin {
+    $dir = [IO.Directory]::CreateDirectory("$temp/plugin/TraceForge/plugins").FullName
+    $path = Join-Path $dir 'probe.el'
+    [IO.File]::WriteAllText($path, @'
+;;; probe.el --- 暖啟動範例
+;; Version: 1.0
+;;; Code:
+(defun tf-benchmark-output ()
+  "顯示量測用的工具窗。"
+  (interactive)
+  (traceforge-workbench-toggle-tool "Output" (get-buffer-create "*Output*")))
+(traceforge-plugins-register
+ '(:actions (("Probe.Output" tf-benchmark-output (:keys ("C-k C-h"))))
+   :menu (("Show Output" "Probe.Output"))
+   :tools (("Output" right "Probe.Output"))
+   :fields (("title" string "Default"))))
+;;; probe.el ends here
+'@)
+    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $data = New-LaunchPreferences | ConvertFrom-Json -AsHashtable
+    $data.version = 2
+    $data.plugins = @(,@('probe', $hash, @(,@('title', '測試'))))
+    [IO.File]::WriteAllText("$temp/plugin/TraceForge/settings.json", ($data | ConvertTo-Json -Depth 15 -Compress))
+}
+
 # 只在獨立副本附加探針，不更動真實的啟動器及個人設定。
 function Initialize-LaunchBenchmark {
     foreach ($dir in @('project', 'scripts', 'lisp', 'default/TraceForge', 'custom/TraceForge')) {
@@ -44,6 +70,7 @@ function Initialize-LaunchBenchmark {
     }
     [IO.File]::WriteAllText($sample, "TraceForge`n")
     [IO.File]::WriteAllText("$temp/custom/TraceForge/settings.json", (New-LaunchPreferences))
+    Initialize-LaunchPlugin
     Copy-Item -LiteralPath "$PSScriptRoot/start.ps1" -Destination "$temp/scripts"
     Get-ChildItem -LiteralPath "$repo/lisp" -File -Filter '*.el' | Copy-Item -Destination "$temp/lisp"
     $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/bootstrap.el")
@@ -51,7 +78,7 @@ function Initialize-LaunchBenchmark {
     [IO.File]::WriteAllText("$temp/scripts/bootstrap.el", $bootstrap + "`n" + $probe)
 }
 
-# 每次使用新行程，兩組各有獨立的快取及使用者目錄。
+# 每次使用新行程，各組有獨立的快取及使用者目錄。
 function New-LaunchProcessInfo([string]$Group, [string]$Report) {
     $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME/pwsh.exe")
     $info.WorkingDirectory = "$temp/project"
@@ -69,6 +96,9 @@ function New-LaunchProcessInfo([string]$Group, [string]$Report) {
 
 # 初始檔案、介面、快捷鍵或設定不符時整輪失敗。
 function Assert-LaunchView($View, [string]$Group) {
+    if ($View.problems -or [bool]$View.plugin -ne ($Group -eq 'plugin')) {
+        throw "外掛狀態不符 $Group $View"
+    }
     if ($View.gui -ne 'w32' -or $View.windows -ne 4 -or !$View.settings -or $View.issue -or
         !$View.file -or [IO.Path]::GetFullPath($View.file) -ne $sample) {
         throw "工作區初始化錯誤 $View"
@@ -85,6 +115,8 @@ function Assert-LaunchView($View, [string]$Group) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'read-launch-report.ps1')
+
 # 以報告原子改名為就緒訊號，取樣記憶體後才讓 Emacs 自行離開。
 function Measure-LaunchSample([string]$Group) {
     $report = Join-Path $temp ([guid]::NewGuid().ToString() + '.json')
@@ -99,7 +131,7 @@ function Measure-LaunchSample([string]$Group) {
             [Threading.Thread]::Sleep(2)
         }
         $ready = $timer.Elapsed.TotalMilliseconds
-        $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+        $view = Read-LaunchReport $report | ConvertFrom-Json
         $session = [Diagnostics.Process]::GetProcessById($view.pid)
         $peak = $session.PeakWorkingSet64
         [IO.File]::WriteAllText("$report.ack", '')
@@ -135,7 +167,7 @@ $commit = Get-LaunchRevision
 $temp = [IO.Directory]::CreateTempSubdirectory('TraceForge-benchmark-').FullName
 $sample = Join-Path $temp 'project/sample.txt'
 Initialize-LaunchBenchmark
-$groups = @('default', 'custom')
+$groups = @('default', 'custom', 'plugin')
 foreach ($group in $groups) { $null = Measure-LaunchSample $group }
 $all = foreach ($index in 1..20) {
     foreach ($group in $groups) { Measure-LaunchSample $group }

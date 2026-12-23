@@ -808,6 +808,8 @@ C:\Users\User\Documents\程式專案\
 
 在 Windows Emacs 31.1 用 `start.ps1 -NoPlugins` 開啟隔離專案，分別測試深色的 IDEA · Windows copy 與淺色的 IntelliJ (Windows)。兩者都能用 `Alt+3` 開啟 Find，在 Settings → Keymap 搜尋 `Find` 時可見 `Alt+3`。按 `Ctrl+Shift+F` 搜尋 `echo`，按 `Ctrl+Enter` 開啟 120 筆結果。按 `Ctrl+F5` 重查，再按向下鍵和 Enter，編輯區都定位在第 2 行第 1 欄。
 
+版本 `c19c01a` 的[Find 工具窗量測](lisp/sd-leaf-find-window-perf.md)中，`Alt+3` 開啟空白頁的 P95 為 39 毫秒。從 `Ctrl+Enter` 到首筆預覽的 P95，單檔一萬筆為 856 毫秒，一萬個檔案各一筆為 1,391 毫秒。連續移動的每步重繪 P95 分別為 4.44 和 5.18 毫秒，最慢一步分別為 49 和 63 毫秒。四組最高尖峰工作集為 234.16 MiB。
+
 ### Find 工具窗比對
 
 Find 工具窗已通過 83 項 GUI 測試。實測 Settings 保持在前景時，切換至 IntelliJ (Windows) 會讓後方 Find 顯示 Ctrl+Shift+F，按 Cancel 會還原原本的自訂連續鍵。在隔離工作台另行載入模組後，用桌面工具驗證 Alt+3、從 Ctrl+E 切回 Find、點擊兩個搜尋連結、左下入口和標題減號。以 1000×700 邏輯像素實測深淺主題，連續鍵 Ctrl+F9, Ctrl+Shift+F9 與說明分欄對齊。Search Everywhere 說明只列已支援的項目。

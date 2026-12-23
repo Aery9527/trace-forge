@@ -75,7 +75,8 @@
     traceforge-plugins--name traceforge-workbench--px traceforge-settings-enable
     traceforge-find--document traceforge-symbols--version traceforge-text-search--target
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
-    traceforge-find-window--px traceforge-find-in-path--buffer)
+    traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
+    traceforge-find-in-path--buffer)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -203,8 +204,69 @@
       (with-current-buffer (window-buffer (traceforge-workbench-editor-window))
         (list :initial initial :second traceforge-test-vc-state)))))
 
+(defconst traceforge-test-trust-id "ShowTrustProjectDialog" "工作台的信任動作。")
+(defvar traceforge-test-prompt-count 0 "啟動時要求判定首次詢問的次數。")
+(defvar traceforge-test-prompt-ready nil "呼叫首次詢問時是否已完成偏好、外掛與最大化。")
+(defvar traceforge-test-initial-layout nil "是否已到工作台配置之後的階段。")
+(defvar traceforge-test-trust nil "首次詢問時及回應後的實際狀態。")
+
+(add-hook 'window-setup-hook (lambda () (setq traceforge-test-initial-layout t)) 85)
+
+(defun traceforge-test-prompt ()
+  "記錄首次詢問前的狀態，在指定案例模擬顯示失敗或中止。"
+  (cl-incf traceforge-test-prompt-count)
+  (setq traceforge-test-prompt-ready
+        (and traceforge-test-initial-layout (bound-and-true-p traceforge-plugins--started)
+             (eq 'maximized (frame-parameter nil 'fullscreen))
+             (assoc "ShowSettings" (traceforge-actions-catalog)) t))
+  (pcase (getenv "TF_TRUST")
+    ("error" (error "首次窗測試失敗"))
+    ("quit" (signal 'quit nil))))
+
+(with-eval-after-load 'traceforge-trust-ui
+  (advice-add 'traceforge-trust-ui-prompt :before #'traceforge-test-prompt))
+
+(defun traceforge-test-banner ()
+  "從實際編輯窗格讀取安全模式提示。"
+  (when-let* ((window (traceforge-workbench-editor-window))
+              (header (window-parameter window 'header-line-format)))
+    (and (consp header) (stringp (car header)) (substring-no-properties (car header)))))
+
+(defun traceforge-test-untrusted ()
+  "查看專案根節點的實際標記。"
+  (with-current-buffer traceforge-workbench--tree
+    (save-excursion
+      (goto-char (point-min))
+      (seq-some (lambda (o) (equal " [untrusted]" (overlay-get o 'after-string)))
+                (overlays-in (point-min) (line-end-position))))))
+
+(defun traceforge-test-trust-state ()
+  "首次詢問中保留決定前的畫面，選擇預覽後核對焦點及權限。"
+  (let* ((active (bound-and-true-p traceforge-trust-ui-mode))
+         (dialog (and active (frame-parent) (eq (selected-frame) traceforge-trust-ui--frame)))
+         (body (when dialog (buffer-string)))
+         (header (and active (traceforge-test-banner)))
+         (original (and dialog (traceforge-popup-origin (selected-frame))))
+         (blocked (and dialog overriding-terminal-local-map))
+         (notes (with-current-buffer "*Messages*" (buffer-string))))
+    (when (and dialog (equal (getenv "TF_TRUST") "answer"))
+      (execute-kbd-macro [right return]))
+    (list :active active :count traceforge-test-prompt-count :ready traceforge-test-prompt-ready
+          :body body :banner header :tag (and active (traceforge-test-untrusted))
+          :returned (and original (eq original (selected-window)))
+          :intercepted (not (null blocked))
+          :free (not (or (frame-parent) (bound-and-true-p traceforge-popup--response)))
+          :diagnostics (and (string-search "測試錯誤" notes) (string-search "broken" notes) t)
+          :failure (and (string-search "首次窗測試失敗" notes) t)
+          :stopped (and (string-search "首次詢問已中止" notes) t)
+          :action (and (fboundp 'traceforge-actions-catalog)
+                       (assoc traceforge-test-trust-id (traceforge-actions-catalog)) t)
+          :custom (and active (traceforge-test-action-key traceforge-test-trust-id "C-k C-t"))
+          :choice (and active (car (traceforge-trust-choice traceforge-project-root))))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
+  (setq traceforge-test-trust (traceforge-test-trust-state))
   (when (equal (getenv "TF_APPLY") "yes")
     (traceforge-settings-open)
     (traceforge-settings-ok))
@@ -217,6 +279,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
+                       :trust traceforge-test-trust
                        :core (traceforge-test-core) :tools (traceforge-test-tool-state)
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)

@@ -76,6 +76,9 @@ function New-SearchProcessInfo([string]$Root, [string]$File) {
     $info.WorkingDirectory = $repo
     $info.CreateNoWindow = $true
     $info.UseShellExecute = $false
+    $previewRoot = [IO.Path]::GetFullPath($Root).Replace('\','/').TrimEnd('/') + '/'
+    $record = @(1, @(,@($previewRoot, 'preview')))
+    [IO.File]::WriteAllText("$runtime/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
     $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Root))
     $info.Environment['TRACEFORGE_FILE'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($File))
     $info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'

@@ -73,6 +73,11 @@ function Initialize-LaunchBenchmark {
     [IO.File]::WriteAllText($sample, "TraceForge`n")
     [IO.File]::WriteAllText("$temp/custom/TraceForge/settings.json", (New-LaunchPreferences))
     Initialize-LaunchPlugin
+    foreach ($group in 'default','custom','plugin') {
+        $previewRoot = [IO.Path]::GetFullPath("$temp/project").Replace('\','/').TrimEnd('/') + '/'
+        $record = @(1, @(,@($previewRoot, 'preview')))
+        [IO.File]::WriteAllText("$temp/$group/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
+    }
     Copy-Item -LiteralPath "$PSScriptRoot/start.ps1" -Destination "$temp/scripts"
     Get-ChildItem -LiteralPath "$repo/lisp" -File -Filter '*.el' | Copy-Item -Destination "$temp/lisp"
     $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/bootstrap.el")
@@ -98,6 +103,7 @@ function New-LaunchProcessInfo([string]$Group, [string]$Report) {
 
 # 初始檔案、介面、快捷鍵或設定不符時整輪失敗。
 function Assert-LaunchView($View, [string]$Group) {
+    if (!$View.preview -or $View.core.Count -ne 16) { throw "未載入全部核心或安全預覽 $Group" }
     if ($View.problems -or [bool]$View.plugin -ne ($Group -eq 'plugin')) {
         throw "外掛狀態不符 $Group $View"
     }

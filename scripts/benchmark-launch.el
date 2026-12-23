@@ -16,6 +16,13 @@
                 (mapcar (lambda (name) (concat name "c")) traceforge-launch--modules))
          (vconcat files))))
 
+(defun traceforge-benchmark-preview-p ()
+  "核對安全預覽記錄、提示及主視窗焦點。"
+  (let ((header (window-parameter (selected-window) 'header-line-format)))
+    (and traceforge-trust-ui-mode (not traceforge-trust-ui--frame) (not (frame-parent))
+         (eq (car (traceforge-trust-choice traceforge-project-root)) 'preview)
+         (consp header) (stringp (car header)) (string-search "Safe mode" (car header)) t)))
+
 (defun traceforge-benchmark-observe ()
   "回報選取視窗的工作區狀態，等外部量測取得行程資料後自行離開。"
   (sit-for 0)
@@ -26,6 +33,7 @@
            (part (concat report ".part"))
            (end (concat report ".ack"))
            (summary (list :pid (emacs-pid) :gui window-system
+                          :preview (traceforge-benchmark-preview-p)
                           :windows (length (window-list nil 'no-minibuffer))
                           :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)

@@ -46,10 +46,11 @@
 
 (defconst traceforge-launch--modules
   '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
-    "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-settings.el"
+    "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-trust.el"
+    "traceforge-settings.el"
     "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
     "traceforge-popup.el" "traceforge-search.el" "traceforge-text-preview.el"
-    "traceforge-find-window.el" "traceforge-find-in-path.el")
+    "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
@@ -155,6 +156,7 @@
         ("traceforge-find.el" (traceforge-find-mode 1))
         ("traceforge-search.el" (traceforge-search-mode 1))
         ("traceforge-find-window.el" (traceforge-find-window-mode 1))
+        ("traceforge-trust-ui.el" (traceforge-trust-ui-mode 1))
         ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))))))
 
 (defun traceforge-launch--tool-directory-p (directory)
@@ -165,6 +167,15 @@
               (string-match-p (rx bos (or (seq (in "A-Za-z") ":/")
                                           (seq "//" (+ (not (any "/?:"))) "/" (+ (not (any "/:"))))))
                               path)))))
+
+(defun traceforge-launch--prompt ()
+  "工作台完成初始配置後詢問一次，失敗時仍讓其他啟動診斷執行。"
+  (remove-hook 'window-setup-hook #'traceforge-launch--prompt)
+  (when (bound-and-true-p traceforge-trust-ui-mode)
+    (condition-case failure
+        (traceforge-trust-ui-prompt)
+      (error (message "首次詢問失敗。%s" (error-message-string failure)))
+      (quit (message "首次詢問已中止")))))
 
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
@@ -183,7 +194,8 @@
       (traceforge-configure-storage)
       (traceforge-launch--load-core (expand-file-name "../lisp/" (file-name-directory load-file-name)))
       (traceforge-settings-enable)
-      (traceforge-launch-plugins))
+      (traceforge-launch-plugins)
+      (add-hook 'window-setup-hook #'traceforge-launch--prompt 90))
   (error
    (when (fboundp 'traceforge-workbench-stop) (traceforge-workbench-stop))
    (delete-other-windows)

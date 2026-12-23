@@ -38,6 +38,8 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-search.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-text-preview.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-window.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-trust.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-trust-ui.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-in-path.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
@@ -63,6 +65,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['LOCALAPPDATA'] = $local
     $info.Environment['HOME'] = $temp
     $info.Environment['TF_PROBE'] = $report
+    $info.Environment['TF_TRUST'] = $script:trustCase
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['TF_VC_SECOND'] = $script:vcSecond
@@ -130,7 +133,51 @@ function Test-LaunchCase([string]$Name, [scriptblock]$Body) {
     }
 }
 
+# 只在測試工作階段的資料目錄建立選擇，目錄一律採用正斜線。
+function Set-LaunchChoice([string]$Directory, [string]$Choice) {
+    $homeDir = [IO.Directory]::CreateDirectory("$local/TraceForge").FullName
+    $path = [IO.Path]::GetFullPath($Directory).Replace('\','/').TrimEnd('/') + '/'
+    $record = @(1, @(,@($path, $Choice)))
+    [IO.File]::WriteAllText("$homeDir/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
+}
+
+# 在首次詢問之前與回應後，專案檔案應完全不變。
+function Get-LaunchProjectSnapshot([string]$Directory) {
+    $files = Get-ChildItem -LiteralPath $Directory -Recurse -File -Force | Sort-Object FullName
+    return ($files | ForEach-Object { $_.FullName + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join "`n"
+}
+
+# 每個正常啟動都只應在核心、外掛及最大化完成後要求判斷一次。
+function Assert-TrustReady($View, [string]$Choice, [switch]$Tree) {
+    $state = $View.trust
+    if (!$state.active -or !$state.action -or !$state.ready -or $state.count -ne 1 -or !$state.free -or
+        [string]$state.choice -cne $Choice -or $View.windows -ne 4 -or !$View.settings) {
+        throw "信任啟動順序或結果不符 $state $($View.text)"
+    }
+    if ($Choice -eq 'trusted') {
+        if ($state.tag -or $state.banner) { throw "信任仍顯示安全提示 $state" }
+    } elseif ($Tree) {
+        if ($View.file -or $state.banner -or !$state.tag) { throw "歡迎頁安全提示錯誤 $state" }
+    } elseif (!$state.tag -or $state.banner -notlike '*Safe mode*') { throw "缺少安全提示 $state" }
+}
+
+# 回應前核對實際畫面，選擇預覽後核對記錄、原窗格及解除攔截。
+function Assert-TrustAnswer($View, [string]$Directory, [switch]$Tree) {
+    Assert-TrustReady $View 'preview' -Tree:$Tree
+    $state = $View.trust
+    if (!$state.intercepted -or !$state.returned -or $state.body -notlike '*Trust and Open Project*' -or
+        $state.body -notlike '*Preview in Safe Mode*' -or $state.body -notlike "*Don't Open*") {
+        throw "首次詢問或回應不符 $state"
+    }
+    $stored = [IO.File]::ReadAllText("$local/TraceForge/trust.json") | ConvertFrom-Json
+    if ($stored[0] -ne 1 -or $stored[1].Count -ne 1 -or $stored[1][0][1] -cne 'preview') {
+        throw '預覽記錄不符'
+    }
+    Assert-SamePath $stored[1][0][0] $Directory
+}
+
 Initialize-LaunchFixture
+Set-LaunchChoice $workspace 'preview'
 $fromFile = @('-File', $inputName)
 $missingVersion = '版本'
 Test-LaunchCase '錯誤的指定目錄不可回退到 PATH' { Assert-LaunchRejected @('-EmacsHome', $temp) 'emacs.exe' }
@@ -160,6 +207,8 @@ Test-LaunchCase '目前目錄與獨立行程' {
     if ($first.pid -eq $second.pid -or $first.mode -ne 'traceforge-workbench-project-mode') {
         throw '工作階段或專案樹錯誤'
     }
+    Assert-TrustReady $first 'preview' -Tree
+    if ($first.trust.body) { throw '不應再次詢問' }
     Assert-SamePath $first.dir $workspace
     if (!$first.text.Contains('src')) { throw '未顯示專案的 src 目錄' }
     Assert-SamePath $second.root $workspace
@@ -224,7 +273,7 @@ Test-LaunchCase '初始檔及後續開檔均停用內建版本控制後端' {
 }
 
 # 只檢查空白檔案的搜尋結果，不啟動這些檔案。
-$pathProject = [IO.Directory]::CreateDirectory("$temp/查找工具").FullName
+$pathProject = [IO.Directory]::CreateDirectory("$workspace/查找工具").FullName
 $toolsFirst = [IO.Directory]::CreateDirectory("$temp/工具 A").FullName
 $toolsNext = [IO.Directory]::CreateDirectory("$temp/工具 B").FullName
 foreach ($dir in @($pathProject, "$pathProject/sub", $toolsFirst, $toolsNext)) {
@@ -638,6 +687,126 @@ Test-LaunchCase '略過外掛並保存設定，啟用項目和欄位不變' {
     }
 }
 [IO.File]::Delete($settings)
+# 測試未知、繼承與例外狀態，每次驗證後恢復原本的安全預覽。
+$trustFile = Join-Path $local 'TraceForge/trust.json'
+$child = [IO.Directory]::CreateDirectory("$workspace/子專案").FullName
+[IO.File]::WriteAllText("$child/$inputName", '只供驗證')
+
+foreach ($tree in @($false, $true)) {
+    Test-LaunchCase "尚無選擇時只詢問一次，回到原窗格，專案樹 $tree" {
+        $before = Get-LaunchProjectSnapshot $workspace
+        $script:trustCase = 'answer'
+        try {
+            [IO.File]::Delete($trustFile)
+            $options = @('-Project', $child, '-NoPlugins')
+            if (!$tree) { $options += $fromFile }
+            $view = Read-LaunchWindow $options
+            Assert-TrustAnswer $view $child -Tree:$tree
+            if (!$view.skip -or $view.trust.body -notlike '*Trust all projects*' -or $view.local) {
+                throw '詢問前的信任範圍或外掛狀態錯誤'
+            }
+            if ($tree) {
+                if ($view.mode -ne 'traceforge-workbench-project-mode') { throw '焦點未返回 Project' }
+            } else { Assert-SamePath $view.file (Join-Path $child $inputName) }
+            if ((Get-LaunchProjectSnapshot $workspace) -cne $before) { throw '專案被修改' }
+        } finally {
+            $script:trustCase = $null
+            Set-LaunchChoice $workspace 'preview'
+        }
+    }
+}
+
+foreach ($dir in @($workspace,$child)) {
+    foreach ($choice in @('trusted','preview')) {
+        Test-LaunchCase "沿用 $choice 不開窗，來源 $([IO.Path]::GetFileName($dir))" {
+            try {
+                Set-LaunchChoice $dir $choice
+                $hash = (Get-FileHash -LiteralPath $trustFile).Hash
+                $view = Read-LaunchWindow (@('-Project',$child) + $fromFile)
+                Assert-TrustReady $view $choice
+                if ($view.trust.body -or (Get-FileHash -LiteralPath $trustFile).Hash -ne $hash) {
+                    throw '再次詢問或改寫選擇'
+                }
+                Assert-SamePath $view.file (Join-Path $child $inputName)
+            } finally { Set-LaunchChoice $workspace 'preview' }
+        }
+    }
+}
+Test-LaunchCase '損壞的信任記錄保留原檔，顯示錯誤且不詢問' {
+    try {
+        [IO.File]::WriteAllText($trustFile,'[bad')
+        $view = Read-LaunchWindow $fromFile
+        Assert-TrustReady $view 'preview'
+        if ($view.trust.body -or $view.trust.banner -notlike '*could not be read*' -or
+            [IO.File]::ReadAllText($trustFile) -cne '[bad') { throw '未保留記錄或缺少原因' }
+    } finally { Set-LaunchChoice $workspace 'preview' }
+}
+Test-LaunchCase '家目錄只顯示安全預覽，不詢問也不提供信任入口' {
+    $hash = (Get-FileHash -LiteralPath $trustFile).Hash
+    $view = Read-LaunchWindow @('-Project',$temp,'-File',$inputFile)
+    Assert-SamePath $view.root $temp
+    Assert-SamePath $view.file $inputFile
+    Assert-TrustReady $view ''
+    if ((Get-FileHash -LiteralPath $trustFile).Hash -ne $hash) { throw '不應改寫信任記錄' }
+    if ($view.trust.body -or $view.trust.banner -like '*Trust project…*') { throw '家目錄不應可信任' }
+}
+
+foreach ($kind in 'custom','invalid','error','quit') {
+    Test-LaunchCase "首次詢問、設定與外掛診斷 $kind" {
+        $script:trustCase = $kind -in 'error','quit' ? $kind : 'answer'
+        try {
+            [IO.File]::Delete($trustFile)
+            $prefs = $data.Clone()
+            $prefs.appearance = @{theme='Islands Light'; scheme='Light'; font='Consolas'; size=10}
+            $keys = @(,@('ShowTrustProjectDialog', 'C-k C-t'))
+            $prefs.keymap = @('首次', @(,@('首次', @(), $keys)))
+            $json = $kind -eq 'invalid' ? '[bad' : ($prefs | ConvertTo-Json -Depth 10 -Compress)
+            [IO.File]::WriteAllText($settings,$json)
+            $view = Read-LaunchWindow $fromFile
+            Assert-SamePath $view.file $inputFile
+            if ($script:trustCase -eq 'answer') {
+                Assert-TrustAnswer $view $workspace
+                if ($view.trust.body -like '*Trust all projects*') { throw '上層為家目錄' }
+            } else {
+                Assert-TrustReady $view ''
+                $reported = $kind -eq 'error' ? $view.trust.failure : $view.trust.stopped
+                if (!$reported -or [IO.File]::Exists($trustFile)) {
+                    throw "顯示失敗時未保留原因或寫入選擇 $($view.trust)"
+                }
+            }
+            if ($kind -eq 'invalid') {
+                if (!$view.diagnostic -or !$view.skip) { throw '損壞設定缺少診斷' }
+            } elseif (!$view.trust.custom -or $view.appearance.theme -ne 'Islands Light' -or
+                !$view.ran -or !$view.trust.diagnostics -or $view.diagnostic) {
+                throw "未載入鍵位、外觀、外掛或缺少外掛診斷 $($view.trust)"
+            }
+        } finally {
+            $script:trustCase = $null
+            [IO.File]::Delete($settings)
+            Set-LaunchChoice $workspace 'preview'
+        }
+    }
+}
+
+foreach ($step in 'trust','trust-ui','enable') {
+    Test-LaunchCase "信任模組失敗時停止初始化並保留原因 $step" {
+        $name = $step -eq 'trust' ? 'trust' : 'trust-ui'
+        $module = Join-Path $temp "lisp/traceforge-$name.el"
+        $source = [IO.File]::ReadAllText($module)
+        try {
+            $fault = '(error "信任測試失敗")'
+            if ($step -eq 'enable') { $fault = '(defun traceforge-trust-ui-mode (_) ' + $fault + ')' }
+            [IO.File]::AppendAllText($module, [Environment]::NewLine + $fault)
+            $view = Read-LaunchWindow $fromFile
+            if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '信任測試失敗' -or
+                $view.windows -ne 1 -or $view.trust.count -ne 0 -or $view.trust.action -or
+                $view.trust.active -or !$view.trust.free) { throw "未顯示錯誤或未清理 $($view.text)" }
+        } finally {
+            [IO.File]::WriteAllText($module,$source)
+        }
+    }
+}
+
 Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {
     $module = Join-Path $temp 'lisp/traceforge-workbench.el'
     $source = [IO.File]::ReadAllText($module)
@@ -689,8 +858,8 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 }
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
-$coreNames = @('appearance','actions','editing','plugins','workbench','settings','find','symbols',
-               'text-search','popup','search','text-preview','find-window','find-in-path')
+$coreNames = @('appearance','actions','editing','plugins','workbench','trust','settings','find','symbols',
+               'text-search','popup','search','text-preview','find-window','trust-ui','find-in-path')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
 $lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'
@@ -698,6 +867,7 @@ $lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'
 # 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
 function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
     $local = Join-Path $temp ('快取 [A] ' + [IO.Path]::GetRandomFileName())
+    Set-LaunchChoice $workspace 'preview'
     $cache = Join-Path $local 'TraceForge/cache/byte-code'
     Test-LaunchCase $Name $Body
 }

@@ -51,6 +51,9 @@ function Start-FindMeasurement([string]$HomePath, [string]$Project, [string]$Gro
     $info.UseShellExecute = $false
     $info.Environment['HOME'] = $HomePath
     $info.Environment['LOCALAPPDATA'] = $HomePath
+    $previewRoot = [IO.Path]::GetFullPath($Project).Replace('\','/').TrimEnd('/') + '/'
+    $record = @(1, @(,@($previewRoot, 'preview')))
+    [IO.File]::WriteAllText("$HomePath/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
     $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Project))
     $info.Environment['TRACEFORGE_FILE'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$Project/index.txt"))
     $info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'

@@ -13,8 +13,19 @@
     (list :height height :family family :preset preset
           :reference (face-attribute 'default :height))))
 
+(defun traceforge-test-plugin-entry ()
+  "從右側工具列確認啟用後的實際入口。"
+  (when (and (boundp 'traceforge-workbench--right) (window-live-p traceforge-workbench--right))
+    (with-current-buffer (window-buffer traceforge-workbench--right)
+      (save-excursion
+        (goto-char (point-min))
+        (and (text-property-search-forward 'help-echo "Sample Tool" t) t)))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
+  (when (equal (getenv "TF_APPLY") "yes")
+    (traceforge-settings-open)
+    (traceforge-settings-ok))
   (unwind-protect
       (with-current-buffer (window-buffer (selected-window))
         (let* ((coding-system-for-write 'utf-8-unix)
@@ -26,6 +37,12 @@
                  (list :pid (emacs-pid) :gui window-system
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style
+                       :message (current-message)
+                       :ran (bound-and-true-p tf-ran)
+                       :attempted (bound-and-true-p tf-attempted)
+                       :skip (eq (bound-and-true-p traceforge-plugins--started) 'skipped)
+                       :tool (traceforge-test-plugin-entry)
+                       :sample (eq (key-binding (kbd "C-k C-h")) 'tf-sample)
                        :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)
                        :diagnostic (bound-and-true-p traceforge-settings--problem)
                        :remap (eq (key-binding (kbd "C-k C-d")) 'traceforge-editing-duplicate)

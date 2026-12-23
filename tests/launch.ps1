@@ -30,6 +30,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-workbench.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
@@ -52,6 +53,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['LOCALAPPDATA'] = $local
     $info.Environment['HOME'] = $temp
     $info.Environment['TF_PROBE'] = $report
+    $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['PATH'] = $SearchPath
     foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
         $info.ArgumentList.Add($arg)
@@ -243,6 +245,70 @@ Test-LaunchCase '損壞設定仍保留工作台及原始檔案' {
         [IO.File]::Delete($settings)
     }
 }
+# 將信任記錄綁定測試套件的原始內容，驗證載入流程及復原入口。
+function New-LaunchPlugin([string]$Name, [string]$Body) {
+    $dir = [IO.Directory]::CreateDirectory("$local/TraceForge/plugins").FullName
+    $path = Join-Path $dir "$Name.el"
+    [IO.File]::WriteAllText($path, ";;; $Name.el --- Test`n;; Version: 1.0`n;;; Code:`n$Body`n;;; $Name.el ends here`n")
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$badDigest = New-LaunchPlugin 'broken' '(setq tf-attempted t) (select-window (split-window-below)) (error "測試錯誤")'
+$goodDigest = New-LaunchPlugin 'sample' @'
+(setq tf-ran t)
+(select-window (split-window-below))
+(defun tf-sample () (interactive))
+(traceforge-plugins-register
+ '(:actions (("Sample" tf-sample (:keys ("C-k C-h"))))
+   :tools (("Sample Tool" right "Sample"))
+   :fields (("title" string "Default"))))
+'@
+$enabled = @(
+    @('broken', $badDigest, @()),
+    @('sample', $goodDigest, @(,@('title','測試偏好')))
+)
+$data = @{
+    version=2
+    appearance=@{theme='Islands Dark'; scheme='Darcula-Aery'; font='Consolas'; size=10}
+    keymap=@('IntelliJ (Windows)', @())
+    plugins=$enabled
+}
+$expected = ConvertTo-Json -InputObject $enabled -Depth 10 -Compress
+[IO.File]::WriteAllText($settings, ($data | ConvertTo-Json -Depth 10 -Compress))
+Test-LaunchCase '載入外掛時保留檔案、工具窗與原始焦點' {
+    $view = Read-LaunchWindow $fromFile
+    Assert-SamePath $view.file $inputFile
+    if (!$view.ran -or !$view.attempted -or !$view.tool -or !$view.sample -or $view.windows -ne 4) {
+        throw "載入失敗或工作區變動 $($view.text) $($view.diagnostic)"
+    }
+    if ($view.message -notmatch 'broken' -or $view.message -notmatch '測試錯誤') {
+        throw "未提示外掛失敗原因 $($view.message)"
+    }
+}
+Test-LaunchCase '外掛載入後仍聚焦專案樹' {
+    $view = Read-LaunchWindow @()
+    if (!$view.ran -or !$view.attempted -or !$view.tool -or $view.mode -ne 'traceforge-workbench-project-mode' -or
+        $view.windows -ne 4) { throw '未執行外掛或改變初始布局' }
+}
+Test-LaunchCase '略過外掛並保存設定，啟用項目和欄位不變' {
+    $script:applyInProbe = 'yes'
+    try {
+        $earlier = [datetime]::UtcNow.AddDays(-1)
+        [IO.File]::SetLastWriteTimeUtc($settings, $earlier)
+        $view = Read-LaunchWindow ($fromFile + '-NoPlugins')
+        if ([IO.File]::GetLastWriteTimeUtc($settings) -le $earlier) { throw '未寫入設定' }
+        Assert-SamePath $view.file $inputFile
+        if (!$view.skip -or $view.attempted -or $view.ran -or $view.tool -or $view.sample -or
+            !$view.settings -or $view.windows -ne 4) { throw '未略過外掛或無法操作設定' }
+        $saved = [IO.File]::ReadAllText($settings) | ConvertFrom-Json
+        if ((ConvertTo-Json -InputObject $saved.plugins -Depth 10 -Compress) -cne $expected) {
+            throw '啟用記錄或偏好已變更'
+        }
+    } finally {
+        $script:applyInProbe = 'no'
+    }
+}
+[IO.File]::Delete($settings)
 Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {
     $module = Join-Path $temp 'lisp/traceforge-workbench.el'
     $source = [IO.File]::ReadAllText($module)

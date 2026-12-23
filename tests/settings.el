@@ -1,5 +1,7 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-settings.md -*- lexical-binding: t; -*-
 (require 'ert)
+(require 'traceforge-plugins)
+(defvar tf-settings-count 0 "測試外掛執行次數。")
 (require 'traceforge-settings)
 (require 'button)
 (require 'json)
@@ -20,6 +22,10 @@
           (home (selected-frame))
           (origin (selected-window))
           (defaults (traceforge-appearance-defaults))
+          (traceforge-plugins--preferences nil) (traceforge-plugins--saved nil)
+          (traceforge-plugins--installed nil) (traceforge-plugins--started nil)
+          (traceforge-plugins--attempted nil) (traceforge-plugins--active nil) (traceforge-plugins--issues nil)
+          (tf-settings-count 0)
           (traceforge-settings--last nil)
           (traceforge-settings--page 'appearance)
           (traceforge-settings--problem nil))
@@ -51,7 +57,7 @@
   "在 WINDOW 啟動文字為 TEXT 的真實按鈕。"
   (select-window window)
   (goto-char (point-min))
-  (should (search-forward text nil t))
+  (let ((case-fold-search nil)) (should (search-forward text nil t)))
   (let ((button (button-at (1- (point)))))
     (should button)
     (button-activate button)))
@@ -329,7 +335,7 @@
       (let ((copies (directory-files root t "\\.bak\\'")))
         (should (= 1 (length copies)))
         (should (equal before (tf-settings-raw (car copies)))))
-      (should (equal 1 (gethash "version" (json-parse-string (tf-settings-raw file))))))))
+      (should (equal 2 (gethash "version" (json-parse-string (tf-settings-raw file))))))))
 
 (ert-deftest tf-settings-external ()
   "其他工作階段寫入後再次保存，必須先備份其內容。"
@@ -478,6 +484,219 @@
       (traceforge-settings-apply)
       (should (file-exists-p file))
       (should (file-directory-p directory)))))
+
+(defun tf-settings-package (version)
+  "製作版本 VERSION 的單檔外掛。"
+  (let ((path (expand-file-name "sample.el" user-emacs-directory)))
+    (with-temp-file path
+      (insert ";;; sample.el --- Example plugin\n;; Version: " version "\n;;; Code:\n"
+              "(cl-incf tf-settings-count)\n(traceforge-plugins-register "
+              "'(:fields ((\"caption\" string \"My Title\") (\"bars\" boolean t)"
+              " (\"style\" choice \"Red\" \"Red\" \"Blue\"))))\n;;; sample.el ends here\n"))
+    path))
+
+(defun tf-settings-disk (version)
+  "從設定頁的齒輪選單安裝 VERSION。"
+  (let ((source (tf-settings-package version)))
+    (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) source))
+              ((symbol-function 'yes-or-no-p) #'always)
+              ((symbol-function 'x-popup-menu)
+               (lambda (_ items)
+                 (cdr (or (assoc "Install Plugin from Disk" (cdadr items)) (ert-fail "缺少安裝入口"))))))
+      (tf-settings-press traceforge-settings--pane "\ue713"))))
+
+(defun tf-settings-view (window)
+  "讀取 WINDOW 目前的文字。"
+  (with-current-buffer (window-buffer window) (buffer-string)))
+
+(defun tf-settings-plugins ()
+  "在設定視窗進入 Plugins。"
+  (traceforge-settings-open)
+  (tf-settings-press traceforge-settings--nav "Plugins"))
+
+(ert-deftest tf-settings-plugins-migration ()
+  "版本一設定可開啟，套用後版本二保留鍵位與外觀。"
+  (tf-settings
+    (tf-settings-change)
+    (let ((style (traceforge-appearance-current)) (keys (traceforge-actions-snapshot)))
+      (with-temp-file file (insert (tf-settings-json style keys)))
+      (traceforge-appearance-cancel)
+      (traceforge-actions-restore original)
+      (traceforge-settings-load)
+      (traceforge-settings-open)
+      (traceforge-settings-apply)
+      (let ((data (json-parse-string (tf-settings-raw file))))
+        (should (equal (gethash "version" data) 2))
+        (should (equal (gethash "plugins" data) []))
+        (should (equal (gethash "keymap" data) keys))
+        (should (equal (traceforge-appearance-current) style))))))
+
+(ert-deftest tf-settings-plugins-cancel ()
+  "取消保留安裝檔，但不會啟用。可從清單搜尋。"
+  (tf-settings
+    (tf-settings-plugins)
+    (tf-settings-disk "1.0")
+    (let ((pane traceforge-settings--pane) (detail traceforge-settings--details))
+      (should (< (window-pixel-left pane) (window-pixel-left detail)))
+      (should (string-search "Installed" (tf-settings-view pane)))
+      (should (string-search "Example plugin" (tf-settings-view detail)))
+      (should (string-search "1.0" (tf-settings-view detail)))
+      (should (string-search "Restart" (tf-settings-view detail)))
+      (select-window pane)
+      (traceforge-settings--input "other")
+      (should-not (string-search "sample" (tf-settings-view pane)))
+      (traceforge-settings--filter 'plugins "AMP")
+      (should (string-search "sample" (tf-settings-view pane)))
+      (tf-settings-press traceforge-settings--nav "Keymap")
+      (should-not (window-live-p detail)))
+    (traceforge-settings-cancel)
+    (should (file-exists-p (expand-file-name "plugins/sample.el" root)))
+    (should-not (plist-get (car (traceforge-plugins-list)) :enabled))
+    (should-not (file-exists-p file))))
+
+(ert-deftest tf-settings-plugins-toggle ()
+  "手動置入的外掛需要確認。套用後再停用並取消會保留啟用。"
+  (tf-settings
+    (make-directory (expand-file-name "plugins" root))
+    (copy-file (tf-settings-package "1.0") (expand-file-name "plugins/sample.el" root))
+    (tf-settings-plugins)
+    (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+      (tf-settings-press traceforge-settings--details "Enable"))
+    (should-not (plist-get (car (traceforge-plugins-list)) :enabled))
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (tf-settings-press traceforge-settings--details "Enable"))
+    (traceforge-settings-apply)
+    (tf-settings-press traceforge-settings--details "Disable")
+    (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+      (tf-settings-press traceforge-settings--details "Enable"))
+    (should (plist-get (car (traceforge-plugins-list)) :enabled))
+    (tf-settings-press traceforge-settings--details "Disable")
+    (should-not (plist-get (car (traceforge-plugins-list)) :enabled))
+    (traceforge-settings-cancel)
+    (should (plist-get (car (traceforge-plugins-list)) :enabled))
+    (traceforge-plugins-restore [])
+    (traceforge-settings-load)
+    (traceforge-plugins-start)
+    (should (= 1 tf-settings-count))))
+
+(ert-deftest tf-settings-plugins-replace ()
+  "取消取代後舊設定不會授權同名的新程式。"
+  (tf-settings
+    (tf-settings-plugins)
+    (tf-settings-disk "1.0")
+    (traceforge-settings-apply)
+    (tf-settings-disk "2.0")
+    (traceforge-settings-cancel)
+    (traceforge-settings-load)
+    (traceforge-plugins-start)
+    (should (zerop tf-settings-count))
+    (should (equal "2.0" (plist-get (car (traceforge-plugins-list)) :version)))
+    (tf-settings-plugins)
+    (should (string-search "變更" (tf-settings-view traceforge-settings--details)))))
+
+(ert-deftest tf-settings-plugins-remove ()
+  "移除後取消，重啟仍會列出已缺檔的原啟用項目。"
+  (tf-settings
+    (tf-settings-plugins)
+    (tf-settings-disk "1.0")
+    (traceforge-settings-apply)
+    (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+      (tf-settings-press traceforge-settings--details "Uninstall"))
+    (traceforge-settings-cancel)
+    (traceforge-settings-load)
+    (traceforge-plugins-start)
+    (let ((item (car (traceforge-plugins-list))))
+      (should-not (plist-get item :installed))
+      (should (plist-get item :problem))
+      (should (zerop tf-settings-count)))))
+
+(ert-deftest tf-settings-plugins-fields ()
+  "文字、開關及單選欄位會保存，重開仍可修改。"
+  (tf-settings
+    (traceforge-plugins-install (tf-settings-package "1.0") #'always)
+    (traceforge-plugins-start)
+    (tf-settings-plugins)
+    (should-not (string-search "Restart required" (tf-settings-view traceforge-settings--details)))
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "我的偏好"))
+              ((symbol-function 'x-popup-menu) (lambda (&rest _) "Blue")))
+      (tf-settings-press traceforge-settings--details "My Title")
+      (tf-settings-press traceforge-settings--details "On")
+      (tf-settings-press traceforge-settings--details "Red"))
+    (should (string-search "Restart required" (tf-settings-view traceforge-settings--details)))
+    (traceforge-settings-ok)
+    (traceforge-plugins-restore [])
+    (traceforge-settings-load)
+    (should (equal (traceforge-plugins-value "sample" "caption" t) "我的偏好"))
+    (should (eq (traceforge-plugins-value "sample" "bars" t) :false))
+    (should (equal (traceforge-plugins-value "sample" "style" t) "Blue"))))
+
+(ert-deftest tf-settings-plugins-atomic ()
+  "偏好結構錯誤不改變鍵位或外觀，寫入失敗保留擴充草稿。"
+  (tf-settings
+    (tf-settings-plugins)
+    (tf-settings-disk "1.0")
+    (let ((draft (traceforge-plugins-snapshot)))
+      (cl-letf (((symbol-function 'rename-file) (lambda (&rest _) (error "唯讀"))))
+        (should-error (traceforge-settings-apply)))
+      (should (equal (traceforge-plugins-snapshot) draft)))
+    (traceforge-settings-cancel)
+    (with-temp-file file
+      (insert (decode-coding-string
+               (json-serialize (list :version 2 :plugins [["bad" "oops" []]]
+                                     :keymap ["IntelliJ (Windows)" []]
+                                     :appearance (plist-put (copy-sequence defaults) :size 13))) 'utf-8)))
+    (should-error (traceforge-settings-load) :type 'user-error)
+    (should (equal (traceforge-actions-snapshot) original))
+    (should (equal (traceforge-appearance-current) defaults))
+    (should (equal (traceforge-plugins-snapshot) []))))
+
+(defun tf-settings-clear-request (changed)
+  "清除缺檔的啟用要求。CHANGED 為真時改測被取代的內容。"
+  (tf-settings
+    (traceforge-plugins-install (tf-settings-package "1.0") #'always)
+    (let ((state (traceforge-plugins-snapshot)))
+      (aset (aref state 0) 2 [["caption" "偏好"]])
+      (traceforge-plugins-restore state))
+    (traceforge-settings-open)
+    (traceforge-settings-ok)
+    (let ((target (expand-file-name "plugins/sample.el" root)))
+      (if changed (copy-file (tf-settings-package "2.0") target t) (delete-file target)))
+    (traceforge-plugins-start)
+    (tf-settings-plugins)
+    (let ((text (tf-settings-view traceforge-settings--details)))
+      (if changed
+          (should (and (string-search "Enable" text) (string-search "Uninstall" text)
+                       (string-search "內容已變更" text)))
+        (should (and (string-search "Missing" text) (string-search "找不到外掛檔案" text)))
+        (should-not (string-search "Uninstall" text))))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "停用不需信任"))))
+      (tf-settings-press traceforge-settings--details "Disable"))
+    (traceforge-settings-ok)
+    (let ((traceforge-plugins--issues nil) (traceforge-plugins--started nil)
+          (traceforge-plugins--attempted nil))
+      (traceforge-settings-load)
+      (traceforge-plugins-start)
+      (should-not (traceforge-plugins-diagnostics))
+      (should (equal (traceforge-plugins-snapshot) [["sample" "" [["caption" "偏好"]]]]))
+      (should (= (length (traceforge-plugins-list)) (if changed 1 0))))))
+
+(ert-deftest tf-settings-clear-changed ()
+  "不信任新內容也可停用。"
+  (tf-settings-clear-request t))
+
+(ert-deftest tf-settings-clear-missing ()
+  "缺檔時可停用，保存後消除錯誤。"
+  (tf-settings-clear-request nil))
+
+(ert-deftest tf-settings-confirm-long-path ()
+  "信任提示保留完整訊息並分行，中文以雙寬計算。"
+  (let ((prompt (concat "信任 C:/安裝/外掛/" (make-string 70 ?a)
+                        "/測試套件.el？\n版本 1.0，將以目前使用者權限執行程式。"))
+        actual)
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (message) (setq actual message) t)))
+      (should (traceforge-settings--confirm-plugin prompt)))
+    (should (equal (string-replace "\n" "" actual) (string-replace "\n" "" prompt)))
+    (dolist (line (split-string actual "\n")) (should (<= (string-width line) 30)))))
 
 (defun tf-settings-run ()
   "在原生 GUI 執行設定測試。"

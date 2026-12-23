@@ -1,13 +1,16 @@
 ;;; traceforge-settings.el --- 設定視窗 -*- lexical-binding: t; -*-
 (require 'traceforge-actions)
+(require 'traceforge-plugins)
 (require 'traceforge-appearance)
 (require 'json)
 (require 'button)
+(require 'svg)
 (require 'warnings)
 
 (defvar traceforge-settings--frame nil "目前的設定視窗。")
 (defvar traceforge-settings--nav nil "左側類別與搜尋。")
 (defvar traceforge-settings--pane nil "設定頁面。")
+(defvar traceforge-settings--details nil "擴充清單右側的詳細資訊。")
 (defvar traceforge-settings--footer nil "確認、取消與套用按鈕。")
 (defvar traceforge-settings--last nil "最後成功載入或保存的原始內容。")
 (defvar traceforge-settings--page 'appearance "上次開啟的設定頁。")
@@ -16,6 +19,7 @@
 (require 'face-remap)
 
 (defvar traceforge-settings--origin nil "開啟設定前的焦點。")
+(defvar traceforge-settings--plugin-baseline [] "上次套用或開啟設定時的擴充偏好。")
 (defvar traceforge-settings--baseline nil "開啟或上次套用時的鍵位方案。")
 (defvar traceforge-settings--buffers nil "關閉設定時應清除的緩衝區。")
 (defvar traceforge-settings--scale 1.0 "顯示器的實體與邏輯像素比例。")
@@ -101,11 +105,14 @@
 (defvar traceforge-settings--query "" "左側分類搜尋文字。")
 (defvar traceforge-settings--action-query "" "右側動作搜尋文字。")
 (defvar traceforge-settings--shortcut nil "目前反查的鍵位。")
+(defvar traceforge-settings--plugin-query "" "本機外掛搜尋文字。")
+(defvar traceforge-settings--plugin nil "右欄選定的外掛。")
 (defconst traceforge-settings--pages
   '((appearance "Appearance" "Appearance & Behavior" "Theme Editor color scheme")
     (keymap "Keymap" nil "Keyboard Shortcut Mouse")
     (font "Font" "Editor" "Size")
-    (scheme "Color Scheme" "Editor" "Colors"))
+    (scheme "Color Scheme" "Editor" "Colors")
+    (plugins "Plugins" nil "Installed Install Plugin from Disk"))
   "目前提供的設定頁面、群組與搜尋關鍵字。")
 
 (defun traceforge-settings--space (width &optional height)
@@ -196,18 +203,170 @@
       (traceforge-settings--field "Size" (number-to-string (plist-get style :size))
                                   (lambda () (traceforge-settings--choose-style :size))))))
 
+(defun traceforge-settings--plugin-layout ()
+  "只在外掛頁將右半部切成清單及詳細資料。"
+  (let ((plugins (eq traceforge-settings--page 'plugins))
+        (window-resize-pixelwise t))
+    (cond
+     ((and plugins (not (window-live-p traceforge-settings--details)))
+      (setq traceforge-settings--details
+            (traceforge-settings--section
+             (split-window traceforge-settings--pane nil 'right) " *Settings details*")))
+     ((and (not plugins) (window-live-p traceforge-settings--details))
+      (let ((buffer (window-buffer traceforge-settings--details)))
+        (delete-window traceforge-settings--details)
+        (setq traceforge-settings--details nil
+              traceforge-settings--buffers (delq buffer traceforge-settings--buffers))
+        (kill-buffer buffer))))))
+
+(defun traceforge-settings--confirm-plugin (prompt)
+  "分行顯示外掛的完整 PROMPT。"
+  (let ((width 0) (start 0) parts
+        (use-dialog-box t) (last-nonmenu-event nil))
+    (dotimes (i (length prompt))
+      (let ((size (char-width (aref prompt i))))
+        (when (> (+ width size) 26)
+          (push (substring prompt start i) parts)
+          (setq width 0 start i))
+        (setq width (if (= (aref prompt i) ?\n) 0 (+ width size)))))
+    (push (substring prompt start) parts)
+    (yes-or-no-p (string-join (nreverse parts) "\n"))))
+
+(defun traceforge-settings--plugins-menu ()
+  "從本機檔案安裝擴充。"
+  (when (eq 'disk (traceforge-settings--menu "Plugins" '(("Install Plugin from Disk" . disk))))
+    (when-let* ((name (traceforge-plugins-install
+                       (read-file-name "Install Plugin from Disk  " nil nil t) #'traceforge-settings--confirm-plugin)))
+      (setq traceforge-settings--plugin name traceforge-settings--plugin-query "")
+      (traceforge-settings--render))))
+
+(defun traceforge-settings--toggle (row)
+  "切換 ROW 下次啟動時的狀態，必要時先詢問。"
+  (when (traceforge-plugins-enable (plist-get row :name) (not (plist-get row :enabled)) #'traceforge-settings--confirm-plugin)
+    (traceforge-settings--render)))
+
+(defun traceforge-settings--plugin-field (name field)
+  "顯示 NAME 的 FIELD，支援開關、文字及單選。"
+  (let* ((key (car field))
+         (current (traceforge-plugins-value name key t))
+         (label (pcase current ('t "On") (:false "Off") (_ current))))
+    (traceforge-settings--field
+     key label
+     (lambda ()
+       (when-let* ((value (pcase (cadr field)
+                            ('boolean (if (eq current t) :false t))
+                            ('choice (traceforge-settings--choose key (nthcdr 3 field)))
+                            ('string (read-string (concat key "  ") current)))))
+         (traceforge-plugins-set name key value)
+         (traceforge-settings--render))))))
+
+(defun traceforge-settings--plugin-buttons (row)
+  "依 ROW 的檔案及啟用記錄提供可用操作。"
+  (let ((name (plist-get row :name)) (installed (plist-get row :installed)))
+    (insert (traceforge-settings--space 16 32))
+    (when (and installed (not (plist-get row :enabled)))
+      (traceforge-settings--button "   Enable   " (lambda () (traceforge-settings--toggle row)) 'control)
+      (insert "  "))
+    (when (plist-get row :requested)
+      (traceforge-settings--button
+       "   Disable   "
+       (lambda ()
+         (traceforge-plugins-enable name nil #'traceforge-settings--confirm-plugin)
+         (traceforge-settings--render))
+       'control)
+      (insert "  "))
+    (when installed
+      (traceforge-settings--button
+       "   Uninstall   "
+       (lambda ()
+         (when (traceforge-plugins-remove name #'traceforge-settings--confirm-plugin)
+           (traceforge-settings--render)))
+       'control))
+    (insert "\n")))
+
+(defun traceforge-settings--plugin-details (row)
+  "在清單右側顯示 ROW 的說明和狀態。"
+  (traceforge-settings--draw traceforge-settings--details
+    (when row
+      (let ((name (plist-get row :name)))
+        (insert (traceforge-settings--space 16 44) (propertize name 'face 'bold)
+                "     " (or (plist-get row :version) (if (plist-get row :installed) "" "Missing")) "\n"
+                (traceforge-settings--space 16 30) (or (plist-get row :summary) "") "\n")
+        (traceforge-settings--plugin-buttons row)
+        (when (plist-get row :restart)
+          (insert (traceforge-settings--space 16 27) "Restart required\n"))
+        (when-let* ((issue (plist-get row :problem)))
+          (setq-local truncate-lines nil truncate-partial-width-windows nil)
+          (insert (traceforge-settings--space 16 27) (propertize issue 'face 'warning) "\n"))
+        (dolist (field (plist-get row :fields)) (traceforge-settings--plugin-field name field))))))
+
+(defun traceforge-settings--switch (enabled)
+  "依 ENABLED 畫出開關，沒有 SVG 時保留可讀的文字。"
+  (let ((label (if enabled "On" "Off")))
+    (if (image-type-available-p 'svg)
+        (let* ((width (traceforge-settings--px 26))
+               (height (traceforge-settings--px 16))
+               (radius (/ height 2))
+               (svg (svg-create width height)))
+          (svg-rectangle svg 0 0 width height :rx radius :ry radius
+                         :fill (if enabled "#3576ec" "#666c78"))
+          (svg-circle svg (if enabled (- width radius) radius) radius (traceforge-settings--px 5)
+                      :fill "#ffffff")
+          (propertize label 'display (svg-image svg :ascent 'center :scale 1)))
+      label)))
+
+(defun traceforge-settings--plugin-row (row)
+  "在已安裝清單加入 ROW。"
+  (let ((name (plist-get row :name)))
+    (insert (traceforge-settings--space 12 34))
+    (traceforge-settings--button
+     (concat "    " name "     " (or (plist-get row :version) (if (plist-get row :installed) "" "Missing")))
+     (lambda () (setq traceforge-settings--plugin name) (traceforge-settings--render))
+     (if (equal name traceforge-settings--plugin) 'highlight 'default))
+    (when (plist-get row :installed)
+      (insert (propertize " " 'display '(space :align-to (- right 7))))
+      (traceforge-settings--button (traceforge-settings--switch (plist-get row :enabled))
+                                   (lambda () (traceforge-settings--toggle row))))
+    (insert "\n")))
+
+(defun traceforge-settings--plugins-page ()
+  "繪製外掛搜尋、安裝、清單及目前的選取。"
+  (let* ((rows (cl-loop for row in (traceforge-plugins-list)
+                        when (traceforge-settings--matches traceforge-settings--plugin-query
+                                                          (plist-get row :name))
+                        collect row))
+         (current (or (seq-find (lambda (row) (equal (plist-get row :name)
+                                                     traceforge-settings--plugin)) rows)
+                      (car rows))))
+    (setq traceforge-settings--plugin (plist-get current :name))
+    (insert (traceforge-settings--space 16 33))
+    (traceforge-settings--button
+     (concat "  " (traceforge-settings--icon "\ue721") "   "
+             (if (string-empty-p traceforge-settings--plugin-query)
+                 "Search plugins" traceforge-settings--plugin-query)
+             (propertize " " 'display '(space :align-to (- right 6))))
+     #'traceforge-settings--focus-search 'control)
+    (insert "   ")
+    (traceforge-settings--button "\ue713" #'traceforge-settings--plugins-menu
+                                 '(:family "Segoe Fluent Icons" :height 110))
+    (insert "\n" (traceforge-settings--space 16 32) (format "Installed   %d\n" (length rows)))
+    (mapc #'traceforge-settings--plugin-row rows)
+    (traceforge-settings--plugin-details current)))
+
 (defun traceforge-settings--render ()
   "更新分類和工作頁，不改動目前套用狀態。"
   (traceforge-settings--navigation)
   (traceforge-settings--footer)
+  (traceforge-settings--plugin-layout)
   (traceforge-settings--draw traceforge-settings--pane
     (let ((entry (assq traceforge-settings--page traceforge-settings--pages)))
       (insert (traceforge-settings--space 18 36))
       (when (nth 2 entry) (insert (nth 2 entry) "   ›   "))
       (insert (propertize (cadr entry) 'face 'bold) "\n"))
-    (if (eq traceforge-settings--page 'keymap)
-        (traceforge-settings--keymap-page)
-      (traceforge-settings--style-page))))
+    (pcase traceforge-settings--page
+      ('keymap (traceforge-settings--keymap-page))
+      ('plugins (traceforge-settings--plugins-page))
+      (_ (traceforge-settings--style-page)))))
 
 (defconst traceforge-settings--names
   '(("EditorDuplicate" . "Duplicate Line or Selection")
@@ -378,6 +537,7 @@
     (setq traceforge-settings--origin (selected-window)
           traceforge-settings--scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)
           traceforge-settings--baseline (traceforge-actions-snapshot)
+          traceforge-settings--plugin-baseline (traceforge-plugins-snapshot)
           traceforge-settings--frame (traceforge-settings--new-frame))
     (add-hook 'delete-frame-functions #'traceforge-settings--closing)
     (let (complete)
@@ -385,7 +545,8 @@
           (progn
             (select-frame traceforge-settings--frame)
             (traceforge-settings--layout)
-            (setq traceforge-settings--query "" traceforge-settings--action-query ""
+            (setq traceforge-settings--plugin-query ""
+                  traceforge-settings--query "" traceforge-settings--action-query ""
                   traceforge-settings--shortcut nil)
             (traceforge-settings--render)
             (make-frame-visible traceforge-settings--frame)
@@ -417,21 +578,25 @@
     (list :theme theme :scheme scheme :font font :size size)))
 
 (defun traceforge-settings--restore (raw)
-  "一起還原 RAW 的鍵位與外觀。兩個模組都確認成功才接受。"
-  (let ((data (json-parse-string raw))
-        (before (traceforge-actions-snapshot)))
-    (unless (and (hash-table-p data) (= (hash-table-count data) 3)
-                 (equal 1 (gethash "version" data)))
+  "從 RAW 還原外觀、鍵位與擴充偏好，整份成功才生效。"
+  (let* ((data (json-parse-string raw))
+         (version (and (hash-table-p data) (gethash "version" data)))
+         (keys (traceforge-actions-snapshot))
+         (plugins (traceforge-plugins-snapshot)))
+    (unless (and (memq version '(1 2)) (= (hash-table-count data) (+ version 2)))
       (user-error "不支援的設定版本或欄位"))
     (let ((style (traceforge-settings--appearance (gethash "appearance" data)))
+          (frame-inhibit-implied-resize t)
           complete)
-      (traceforge-actions-restore (gethash "keymap" data))
       (unwind-protect
           (progn
-            (let ((frame-inhibit-implied-resize t))
-              (traceforge-appearance-apply style))
+            (traceforge-plugins-restore (if (= version 1) [] (gethash "plugins" data)))
+            (traceforge-actions-restore (gethash "keymap" data))
+            (traceforge-appearance-apply style)
             (setq complete t))
-        (unless complete (traceforge-actions-restore before))))))
+        (unless complete
+          (traceforge-plugins-restore plugins)
+          (traceforge-actions-restore keys))))))
 
 (defun traceforge-settings-load ()
   "核心動作註冊後還原設定，失敗保留原狀並提示原因。"
@@ -448,8 +613,9 @@
     (let ((frame-inhibit-implied-resize t))
       (traceforge-appearance-cancel))
     (traceforge-actions-restore traceforge-settings--baseline)
+    (traceforge-plugins-restore traceforge-settings--plugin-baseline)
     (remove-hook 'delete-frame-functions #'traceforge-settings--closing)
-    (setq traceforge-settings--frame nil)
+    (setq traceforge-settings--frame nil traceforge-settings--details nil)
     (when (window-live-p traceforge-settings--origin)
       (select-frame-set-input-focus (window-frame traceforge-settings--origin))
       (select-window traceforge-settings--origin))
@@ -518,17 +684,21 @@
   (interactive)
   (unless (frame-live-p traceforge-settings--frame) (user-error "請先開啟 Settings"))
   (let* ((keys (traceforge-actions-snapshot))
-         (raw (json-serialize (list :version 1 :appearance (traceforge-appearance-current)
-                                    :keymap keys))))
+         (plugins (traceforge-plugins-snapshot))
+         (raw (json-serialize (list :version 2 :appearance (traceforge-appearance-current)
+                                    :keymap keys :plugins plugins))))
     (traceforge-settings--save (traceforge-settings--file) raw)
     (traceforge-appearance-confirm)
-    (setq traceforge-settings--baseline keys traceforge-settings--last raw
+    (traceforge-plugins-restore plugins)
+    (setq traceforge-settings--plugin-baseline plugins
+          traceforge-settings--baseline keys traceforge-settings--last raw
           traceforge-settings--problem nil)))
 
 (defun traceforge-settings--filter (scope query)
   "在 SCOPE 中篩選 QUERY，名稱和按鍵的反查互斥。"
   (pcase scope
     ('pages (setq traceforge-settings--query query))
+    ('plugins (setq traceforge-settings--plugin-query query))
     ('actions (setq traceforge-settings--action-query query traceforge-settings--shortcut nil))
     ('shortcut (setq traceforge-settings--shortcut query traceforge-settings--action-query "")))
   (traceforge-settings--render))
@@ -536,17 +706,18 @@
 (defun traceforge-settings--focus-search ()
   "將鍵盤焦點移至分類搜尋，Keymap 頁則聚焦動作搜尋。"
   (interactive)
-  (select-window (if (eq traceforge-settings--page 'keymap)
+  (select-window (if (memq traceforge-settings--page '(keymap plugins))
                      traceforge-settings--pane traceforge-settings--nav)))
 
 (defun traceforge-settings--input (text)
   "將 TEXT 附加到目前的搜尋欄。nil 表示退格。"
-  (let* ((actions (and (eq (selected-window) traceforge-settings--pane)
-                       (eq traceforge-settings--page 'keymap)))
-         (value (if actions traceforge-settings--action-query traceforge-settings--query))
+  (let* ((scope (if (eq (selected-window) traceforge-settings--nav) 'pages
+                  (pcase traceforge-settings--page ('keymap 'actions) ('plugins 'plugins) (_ 'pages))))
+         (value (pcase scope ('actions traceforge-settings--action-query)
+                       ('plugins traceforge-settings--plugin-query) (_ traceforge-settings--query)))
          (new (if text (concat value text) (substring value 0 (max 0 (1- (length value)))))))
-    (unless actions (select-window traceforge-settings--nav))
-    (traceforge-settings--filter (if actions 'actions 'pages) new)))
+    (when (eq scope 'pages) (select-window traceforge-settings--nav))
+    (traceforge-settings--filter scope new)))
 
 (defun traceforge-settings--type ()
   "輸入一個搜尋字元。"

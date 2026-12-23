@@ -1,6 +1,7 @@
 ;;; traceforge-workbench.el --- 工作台 -*- lexical-binding: t; -*-
 (require 'traceforge-appearance)
 (require 'traceforge-actions)
+(require 'traceforge-plugins)
 
 (require 'tree-widget)
 (require 'face-remap)
@@ -13,6 +14,7 @@
 (defvar traceforge-workbench--editor nil "顯示檔案或操作提示的主視窗。")
 (defvar traceforge-workbench--left nil "左側工具入口。")
 (defvar traceforge-workbench--right nil "右側工具入口。")
+(defvar traceforge-workbench--extension nil "目前顯示擴充工具的視窗。")
 (defvar traceforge-workbench--project nil "Project 的視窗，收合時為 nil。")
 (defvar traceforge-workbench--tree nil "專案樹緩衝區，收合時保留展開狀態。")
 (defvar traceforge-workbench--tabs nil "依開啟順序排列的檔案緩衝區。")
@@ -385,6 +387,97 @@
   (interactive)
   (traceforge-workbench--move -1))
 
+(defun traceforge-workbench--entry-command (entry)
+  "建立 ENTRY 的滑鼠操作，按已顯示的入口只會收合。"
+  (lambda ()
+    (interactive)
+    (if (traceforge-workbench--displayed-p (car entry))
+        (traceforge-workbench--hide-extension)
+      (traceforge-actions-execute (nth 2 entry)))))
+
+(defun traceforge-workbench--rail-item (icon label command)
+  "在側欄加入 ICON，提示為 LABEL，按一下執行 COMMAND。"
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] command)
+    (insert (traceforge-workbench--space 10 40))
+    (insert (propertize icon 'face 'traceforge-workbench-symbol 'mouse-face 'highlight
+                        'keymap map 'rear-nonsticky t 'help-echo label))))
+
+(defun traceforge-workbench--fill-rail (window side tools)
+  "重新繪製 WINDOW 內 SIDE 側的入口及 TOOLS。"
+  (with-current-buffer (window-buffer window)
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (if (eq side 'left)
+          (traceforge-workbench--rail-item "\ue8b7" "Project" #'traceforge-workbench--project-button)
+        (traceforge-workbench--rail-item "\ue8a5" "Open Files" #'traceforge-workbench--recent))
+      (dolist (entry tools)
+        (when (eq (nth 1 entry) side)
+          (insert "\n")
+          (traceforge-workbench--rail-item "\ue943" (car entry)
+                                           (traceforge-workbench--entry-command entry))))
+      (goto-char (point-min)))))
+
+(defun traceforge-workbench-refresh-tools ()
+  "更新擴充入口。"
+  (let ((tools (traceforge-plugins-tools)))
+    (traceforge-workbench--fill-rail traceforge-workbench--left 'left tools)
+    (traceforge-workbench--fill-rail traceforge-workbench--right 'right tools)))
+
+(defun traceforge-workbench--displayed-p (name)
+  "判斷 NAME 是否仍在顯示它的工具緩衝區。"
+  (let ((window traceforge-workbench--extension))
+    (and (window-live-p window)
+         (equal name (window-parameter window 'traceforge-name))
+         (eq (window-buffer window) (window-parameter window 'traceforge-buffer)))))
+
+(defun traceforge-workbench--hide-extension ()
+  "隱藏工具，但保留擴充擁有的內容。"
+  (traceforge-workbench-focus)
+  (when (window-live-p traceforge-workbench--extension)
+    (delete-window traceforge-workbench--extension))
+  (setq traceforge-workbench--extension nil))
+
+(defun traceforge-workbench--tool-window (side)
+  "於編輯區 SIDE 建立擴充工具窗，左側與 Project 共用位置。"
+  (traceforge-workbench--hide-extension)
+  (when (eq side 'left) (traceforge-workbench--hide-project))
+  (let ((width (min (traceforge-workbench--px 315)
+                    (floor (* 0.43 (window-pixel-width traceforge-workbench--editor))))))
+    (split-window traceforge-workbench--editor (- width) side t)))
+
+(defun traceforge-workbench-toggle-tool (name buffer)
+  "透過快捷鍵切換工具 NAME 的 BUFFER。"
+  (if (and (traceforge-workbench--displayed-p name)
+           (eq (selected-window) traceforge-workbench--extension)
+           (eq (current-buffer) buffer)
+           (assoc name (traceforge-plugins-tools)))
+      (traceforge-workbench--hide-extension)
+    (traceforge-workbench-show-tool name buffer)))
+
+(defun traceforge-workbench-show-tool (name buffer)
+  "以工具 NAME 顯示 BUFFER。"
+  (unless (and (window-live-p traceforge-workbench--editor)
+               (assoc name (traceforge-plugins-tools)) (buffer-live-p buffer))
+    (user-error "找不到工具或緩衝區 %s" name))
+  (let* ((side (cadr (assoc name (traceforge-plugins-tools))))
+         (window (if (traceforge-workbench--displayed-p name)
+                     traceforge-workbench--extension
+                   (traceforge-workbench--tool-window side))))
+    (setq traceforge-workbench--extension window)
+    (set-window-dedicated-p window nil)
+    (set-window-buffer window buffer)
+    (set-window-dedicated-p window t)
+    (set-window-parameter window 'mode-line-format 'none)
+    (set-window-parameter window 'tab-line-format
+                          (list (traceforge-workbench--space 12 42)
+                                (propertize (string-replace "%" "%%" name)
+                                            'face 'traceforge-workbench-chrome)))
+    (set-window-parameter window 'traceforge-name name)
+    (set-window-parameter window 'traceforge-buffer buffer)
+    (set-window-parameter window 'traceforge-side side)
+    (select-window window)))
+
 (defun traceforge-workbench--hide-project ()
   "收合 Project 並將焦點交回編輯區。"
   (traceforge-workbench-focus)
@@ -407,6 +500,9 @@
 
 (defun traceforge-workbench--show-project ()
   "在主區左側顯示 Project，狹窄視窗仍留出編輯空間。"
+  (when (and (window-live-p traceforge-workbench--extension)
+             (eq 'left (window-parameter traceforge-workbench--extension 'traceforge-side)))
+    (traceforge-workbench--hide-extension))
   (unless (window-live-p traceforge-workbench--project)
     (let* ((width (min (traceforge-workbench--px 315)
                        (floor (* 0.43 (window-pixel-width traceforge-workbench--editor)))))
@@ -428,8 +524,10 @@
 (defun traceforge-workbench-hide ()
   "收合目前的工具視窗。"
   (interactive)
-  (when (eq (selected-window) traceforge-workbench--project)
-    (traceforge-workbench--hide-project)))
+  (cond ((eq (selected-window) traceforge-workbench--extension)
+         (traceforge-workbench--hide-extension))
+        ((eq (selected-window) traceforge-workbench--project)
+         (traceforge-workbench--hide-project))))
 
 (defun traceforge-workbench--project-button ()
   "點擊左側入口切換專案樹可見性。"
@@ -462,6 +560,15 @@
   "設定動作已註冊時才顯示入口。"
   (assoc traceforge-workbench--settings-id (traceforge-actions-catalog)))
 
+(defun traceforge-workbench--tools-menu ()
+  "只有存在擴充選單時才加入 Tools，沿用動作表的情境檢查。"
+  (when-let* ((items (traceforge-plugins-menu)))
+    (list (cons "Tools"
+                (mapcar (lambda (entry)
+                          (cons (car entry) (lambda () (interactive)
+                                              (traceforge-actions-execute (cadr entry)))))
+                        items)))))
+
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
   (interactive)
@@ -476,7 +583,8 @@
                          ("View" ("Project" . traceforge-workbench-project)
                           ("Open Files" . traceforge-workbench--recent)
                           ("Keymap..." . traceforge-actions-select)
-                          ("Emacs Menu" . menu-bar-mode))))))
+                          ("Emacs Menu" . menu-bar-mode))
+                         ,@(traceforge-workbench--tools-menu)))))
     (when (commandp choice) (call-interactively choice))))
 
 (defun traceforge-workbench--top ()
@@ -521,14 +629,7 @@
       (set-window-parameter window 'delete-window #'ignore)
       (setq-local cursor-type nil mode-line-format nil truncate-lines t window-size-fixed 'width)
       (face-remap-add-relative 'default 'traceforge-workbench-chrome)
-      (let ((inhibit-read-only t) (map (make-sparse-keymap)))
-        (define-key map [mouse-1] (if left #'traceforge-workbench--project-button
-                                    #'traceforge-workbench--recent))
-        (insert (traceforge-workbench--space 10 40))
-        (insert (propertize (if left "\ue8b7" "\ue8a5")
-                            'face 'traceforge-workbench-symbol 'mouse-face 'highlight
-                            'keymap map 'rear-nonsticky '(keymap mouse-face help-echo)
-                            'help-echo (if left "Project" "Open Files"))))
+      (traceforge-workbench--fill-rail window side (traceforge-plugins-tools))
       (local-set-key [mouse-1] #'ignore)
       (local-set-key [down-mouse-1] #'ignore))
     window))
@@ -598,7 +699,7 @@
   (when traceforge-workbench--previous
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
-    (setq traceforge-workbench--width nil)
+    (setq traceforge-workbench--width nil traceforge-workbench--extension nil)
     (dolist (id traceforge-workbench--installed) (traceforge-actions-unregister id))
     (mapc #'traceforge-workbench--restore-file (traceforge-workbench-tabs))
     (pcase-let ((`(,windows ,menu ,tools ,scroll ,top ,format ,delete ,keep)

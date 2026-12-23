@@ -526,6 +526,42 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 
 設定保存在 `%LOCALAPPDATA%\TraceForge\settings.json`。載入失敗會顯示原因，保留原檔並使用原有鍵位和外觀。若載入失敗或其他工作階段改過設定，下一次保存前會先在同目錄建立 `settings.json.*.bak`。備份失敗時不寫入。多個工作階段的設定不會自動合併。保存時使用 Emacs 檔案鎖。若其他行程仍占用鎖，會提示位置並保留編輯。持鎖行程結束後可重試。
 
+### 管理本機外掛
+
+1. 按 `Ctrl+Alt+S`，開啟 Plugins。按搜尋欄旁的齒輪，選 Install Plugin from Disk，指定本機 UTF-8 單檔 `.el` 套件。只接受目前的 Emacs 與內建套件能滿足的相依項目。
+2. 檢查來源與版本，確認信任後立即安裝到 `%LOCALAPPDATA%\TraceForge\plugins`。安裝不會執行該程式。外掛啟用後與 Emacs 共用使用者權限，可以讀寫檔案及執行程式，請只安裝信任的內容。
+3. 在 Installed 依名稱搜尋。用開關或 Enable、Disable 改變選擇，按 Apply 或 OK，關閉工作台再重新啟動。已啟用的檔案若變動，啟動時會略過，請重新確認信任。載入錯誤可在右側查看。檔案缺失或內容變更時，也能按 Disable 並套用來清除原本的啟用記錄。欄位值變更也須保存後重開。
+4. 按 Uninstall 並確認會立即移除檔案。取消設定會還原上次套用時的偏好，安裝、取代與移除過的檔案不會復原。已載入的程式會保留至本次工作階段結束。
+5. 如果外掛導致無法正常啟動，執行 `.\scripts\start.ps1 -NoPlugins`，進入 Plugins 停用有問題的套件。此參數只略過本次載入，單獨使用不更動啟用清單。
+
+外掛在載入時呼叫一次 `traceforge-plugins-register`。以下範例存成 `inspector.el`。啟用後，可從主選單 Tools → Inspector、右側工具入口或 `Ctrl+K` 接 `Ctrl+J` 開啟。按 `Shift+Escape` 收合。到 Plugins 選 inspector 可修改 Title。
+
+```elisp
+;;; inspector.el --- 顯示自訂標題 -*- lexical-binding: t; -*-
+;; Version: 1.0
+;; Package-Requires: ((emacs "30"))
+;;; Code:
+(defun inspector-open ()
+  "切換右側的範例工具窗。"
+  (interactive)
+  (let ((buffer (get-buffer-create "*Inspector*")))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (traceforge-plugins-value "inspector" "Title"))
+        (special-mode)))
+    (traceforge-workbench-toggle-tool "Inspector" buffer)))
+
+(traceforge-plugins-register
+ '(:actions (("Inspector.Open" inspector-open (:keys ("C-k C-j"))))
+   :menu (("Inspector" "Inspector.Open"))
+   :tools (("Inspector" right "Inspector.Open"))
+   :fields (("Title" string "Inspector"))))
+;;; inspector.el ends here
+```
+
+動作識別碼與快捷鍵必須避開同情境的衝突。選單與工具窗只能引用同一外掛登記的動作。工具窗可選 `left` 或 `right`，一次顯示一個，左側與 Project 共用位置。要更新內容並保持顯示時用 `traceforge-workbench-show-tool`。欄位可用 `string`、`boolean`（`t` 或 `:false`）及 `choice`（預設字串後面列出可選字串）。
+
 ### 使用與調整快捷鍵
 
 編輯檔案時，`Ctrl+C/X/V` 複製、剪下、貼上，`Ctrl+A` 全選，`Ctrl+Z` 復原，`Ctrl+Shift+Z` 重做，`Ctrl+D` 複製行或選取，`Ctrl+Y` 刪除行。
@@ -571,10 +607,10 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 pwsh -NoProfile -File .\tests\launch.ps1
 ```
 
-驗證鍵位和文字編輯。這兩組測試在批次模式執行。
+驗證鍵位、文字編輯和本機擴充。這三組測試在批次模式執行。
 
 ```powershell
-& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -f ert-run-tests-batch-and-exit
+& "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -f ert-run-tests-batch-and-exit
 ```
 
 若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台和設定測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
@@ -596,6 +632,7 @@ foreach ($suite in 'appearance', 'workbench', 'settings') {
 - [工作台設計](docs/bd-tree-ide.md) 列出功能模組與對照版本。
 - [工作區啟動](scripts/sd-leaf-launch.md) 說明啟動器與初始化的責任。
 - [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
+- [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
@@ -693,9 +730,9 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 29 個啟動案例。[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)兩組 P95 均低於 1.34 秒。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 32 個啟動案例。[加入外掛前的小型專案暖啟動](scripts/sd-leaf-launch-perf.md)兩組 P95 均低於 1.34 秒。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、24 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
-| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 23 個工作台測試和 24 個設定測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。本機擴充待實作 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 28 個工作台、34 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。尚未逐項比對全部控制項和鍵盤焦點 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |

@@ -1,5 +1,6 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-workbench.md -*- lexical-binding: t; -*-
 (require 'ert)
+(require 'traceforge-plugins)
 (require 'traceforge-workbench)
 
 (defmacro tf-workspace (initial &rest body)
@@ -479,6 +480,136 @@
         (traceforge-actions-unregister "ShowSettings"))
       (should-not (tf-workbench-settings-item))
       (should-not (funcall gear)))))
+
+(defconst tf-wb-tools '(("Inspect" left "Sample.Inspect") ("Output" right "Sample.Output"))
+  "測試用擴充工具入口。")
+
+(defmacro tf-wb-extension (&rest body)
+  "建立兩個外掛擁有的緩衝區並執行 BODY。"
+  (declare (indent 0))
+  `(tf-workspace t
+     (let ((inspect (generate-new-buffer "*Inspect*"))
+           (output (generate-new-buffer "*Output*")))
+       (unwind-protect
+           (cl-letf (((symbol-function 'traceforge-plugins-tools) (lambda () tf-wb-tools))
+                     ((symbol-function 'traceforge-plugins-menu)
+                      (lambda () '(("Inspect Here" "Sample.Inspect")))))
+             (with-current-buffer inspect (special-mode))
+             (with-current-buffer output (special-mode))
+             (traceforge-actions-register
+              "Sample.Inspect" (lambda () (interactive) (traceforge-workbench-toggle-tool "Inspect" inspect))
+              '(:keys ("C-k C-j")))
+             (traceforge-actions-register
+              "Sample.Output" (lambda () (interactive) (traceforge-workbench-show-tool "Output" output)) nil)
+             ,@body)
+         (dolist (id '("Sample.Inspect" "Sample.Output"))
+           (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id)))
+         (when (buffer-live-p inspect) (kill-buffer inspect))
+         (when (buffer-live-p output) (kill-buffer output))))))
+
+(defun tf-wb-rail-command (window label)
+  "在 WINDOW 中依提示 LABEL 取得實際的滑鼠命令。"
+  (with-current-buffer (window-buffer window)
+    (save-excursion
+      (goto-char (point-min))
+      (when-let* ((match (text-property-search-forward 'help-echo label t)))
+        (key-binding [mouse-1] nil nil (prop-match-beginning match))))))
+
+(ert-deftest tf-workbench-plugin-left ()
+  "左側入口取代 Project，Alt+1 切回專案樹，重按入口收合。"
+  (tf-wb-extension
+    (let ((left traceforge-workbench--left))
+      (traceforge-workbench-refresh-tools)
+      (traceforge-workbench-refresh-tools)
+      (should (eq (selected-window) traceforge-workbench--editor))
+      (should (tf-wb-rail-command left "Project"))
+      (with-current-buffer (window-buffer left)
+        (goto-char (point-min))
+        (should (text-property-search-forward 'help-echo "Inspect" t))
+        (should-not (text-property-search-forward 'help-echo "Inspect" t)))
+      (should-not (tf-wb-rail-command traceforge-workbench--right "Inspect"))
+      (call-interactively (tf-wb-rail-command left "Inspect"))
+      (should (eq (current-buffer) inspect))
+      (should-not (get-buffer-window traceforge-workbench--tree))
+      (should (< (window-pixel-left) (window-pixel-left traceforge-workbench--editor)))
+      (tf-wb-key "M-1")
+      (should (eq (current-buffer) traceforge-workbench--tree))
+      (should-not (get-buffer-window inspect))
+      (call-interactively (tf-wb-rail-command left "Inspect"))
+      (call-interactively (tf-wb-rail-command left "Inspect"))
+      (should (eq (selected-window) traceforge-workbench--editor))
+      (should-not (get-buffer-window inspect))
+      (should (buffer-live-p inspect)))))
+
+(ert-deftest tf-workbench-plugin-right ()
+  "右側擴充不影響 Project，收合後焦點回到檔案。"
+  (tf-wb-extension
+    (traceforge-workbench-refresh-tools)
+    (with-current-buffer output (setq-local header-line-format '("Fields")))
+    (let ((formats (with-current-buffer output (list mode-line-format header-line-format tab-line-format))))
+      (call-interactively (tf-wb-rail-command traceforge-workbench--right "Output"))
+      (redisplay t)
+      (should (= 0 (window-mode-line-height)))
+      (should (> (window-tab-line-height) 0))
+      (should (> (window-header-line-height) 0))
+      (should (string-search "Output" (format-mode-line (window-parameter nil 'tab-line-format))))
+      (tf-wb-key "S-<escape>")
+      (should (equal formats (with-current-buffer output
+                               (list mode-line-format header-line-format tab-line-format)))))
+    (call-interactively (tf-wb-rail-command traceforge-workbench--right "Output"))
+    (should (eq (current-buffer) output))
+    (should (> (window-pixel-left) (window-pixel-left traceforge-workbench--editor)))
+    (should (window-live-p traceforge-workbench--project))
+    (traceforge-workbench-show-tool "Output" output)
+    (should (eq (current-buffer) output))
+    (tf-wb-key "S-<escape>")
+    (should (eq (selected-window) traceforge-workbench--editor))
+    (should-not (get-buffer-window output))
+    (should (buffer-live-p output))
+    (traceforge-workbench-toggle-tool "Output" output)
+    (traceforge-workbench-focus)
+    (traceforge-workbench-toggle-tool "Output" output)
+    (should (eq (current-buffer) output))
+    (traceforge-workbench-toggle-tool "Output" output)
+    (should-not (get-buffer-window output))
+    (should (eq traceforge-workbench--editor (selected-window)))
+    (should (window-live-p traceforge-workbench--project))))
+
+(ert-deftest tf-workbench-plugin-menu ()
+  "選單與鍵盤執行同一動作，切換擴充工具時只顯示一個。"
+  (tf-wb-extension
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu) (cdr (assoc "Inspect Here" (cdr (assoc "Tools" (cdr menu))))))))
+      (traceforge-workbench-menu))
+    (should (eq (current-buffer) inspect))
+    (traceforge-workbench-show-tool "Output" output)
+    (should-not (get-buffer-window inspect))
+    (should (eq (current-buffer) output))
+    (tf-wb-key "C-k C-j")
+    (should (eq (current-buffer) inspect))
+    (should-not (get-buffer-window output))
+    (traceforge-workbench-focus)
+    (should (equal buffer-file-name first))))
+
+(ert-deftest tf-workbench-plugin-invalid ()
+  "未知工具和無效的內容不會改變畫面。"
+  (tf-wb-extension
+    (let ((windows (window-list)) (buffers (mapcar #'window-buffer (window-list))))
+      (kill-buffer output)
+      (should-error (traceforge-workbench-toggle-tool "Unknown" inspect) :type 'user-error)
+      (should-error (traceforge-workbench-show-tool "Unknown" inspect) :type 'user-error)
+      (should-error (traceforge-workbench-show-tool "Output" output) :type 'user-error)
+      (should (equal windows (window-list)))
+      (should (equal buffers (mapcar #'window-buffer (window-list)))))))
+
+(ert-deftest tf-workbench-plugin-stop ()
+  "工作台停用後保留外掛擁有的緩衝區。"
+  (tf-wb-extension
+    (traceforge-workbench-show-tool "Output" output)
+    (traceforge-workbench-stop)
+    (should-not (get-buffer-window output))
+    (should (buffer-live-p output))
+    (should-not (window-live-p traceforge-workbench--extension))))
 
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"

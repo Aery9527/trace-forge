@@ -8,11 +8,14 @@
 選用的初始檔案，相對路徑以專案為基準。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的安裝目錄。省略時依序尋找專用版本與 PATH。
+.PARAMETER NoPlugins
+只在本次啟動略過所有本機外掛，保留已保存的啟用選擇與偏好。
 #>
 param(
     [ValidateNotNullOrWhiteSpace()][string]$Project = '.',
     [ValidateNotNullOrWhiteSpace()][string]$File,
-    [ValidateNotNullOrWhiteSpace()][string]$EmacsHome
+    [ValidateNotNullOrWhiteSpace()][string]$EmacsHome,
+    [switch]$NoPlugins
 )
 $ErrorActionPreference = 'Stop'
 
@@ -79,6 +82,7 @@ $info.CreateNoWindow = $true
 $info.Environment['TRACEFORGE_ROOT'] = ConvertTo-EmacsPath $root
 $info.Environment['TRACEFORGE_FILE'] = ConvertTo-EmacsPath $initial
 $info.Environment['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
+$info.Environment['TRACEFORGE_NO_PLUGINS'] = if ($NoPlugins) { '1' } else { '0' }
 foreach ($argument in @('-Q', '--init-directory', $runtime, '--load', $bootstrap)) {
     $info.ArgumentList.Add($argument)
 }

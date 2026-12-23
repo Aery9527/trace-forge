@@ -33,6 +33,17 @@
     (traceforge-workbench-start traceforge-project-root
                                (unless (equal file "") (find-file-noselect file)))))
 
+(defun traceforge-launch-plugins ()
+  "在還原設定後載入本機外掛，完成工作台配置後顯示診斷。"
+  (traceforge-plugins-start (or traceforge-settings--problem
+                                (equal (getenv "TRACEFORGE_NO_PLUGINS") "1")))
+  (traceforge-workbench-refresh-tools)
+  (when-let* ((issues (traceforge-plugins-diagnostics)))
+    (add-hook 'window-setup-hook
+              (lambda ()
+                (message "外掛  %s" (mapconcat (lambda (pair) (concat (car pair) "  " (cdr pair)))
+                                              issues "、"))) 95)))
+
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
       enable-local-variables nil
@@ -47,13 +58,14 @@
       (traceforge-configure-storage)
       (let ((modules (expand-file-name "../lisp/" (file-name-directory load-file-name))))
         (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
-                          "traceforge-workbench.el" "traceforge-settings.el"))
+                          "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-settings.el"))
           (load (expand-file-name module modules) nil t t)))
       (traceforge-appearance-apply (traceforge-appearance-defaults))
       (traceforge-actions-mode 1)
       (traceforge-editing-mode 1)
       (traceforge-open-workspace)
-      (traceforge-settings-enable))
+      (traceforge-settings-enable)
+      (traceforge-launch-plugins))
   (error
    (delete-other-windows)
    (switch-to-buffer (get-buffer-create "*TraceForge*"))

@@ -7,7 +7,7 @@
     - [文字編輯](../lisp/sd-leaf-editing.md): 提供剪貼、選取、復原、行操作與儲存。
     - [外觀](../lisp/sd-leaf-appearance.md): 分開管理介面主題、編輯器配色與字型。
     - [設定](../lisp/sd-leaf-settings.md): 讓使用者搜尋、調整、套用和復原個人設定。
-    - [擴充套件](../lisp/sd-leaf-plugins.md) (planned): 管理本機 Emacs 模組及套件的啟用與停用。
+    - [擴充套件](../lisp/sd-leaf-plugins.md): 管理本機 Emacs 模組及套件的啟用與停用。
     - [專案搜尋](../lisp/sd-leaf-search.md) (planned): 支援全域搜尋、檔案定位、文字搜尋與取代。
     - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。

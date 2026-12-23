@@ -88,6 +88,56 @@
     (should (equal buffer-file-name other))
     (should (equal (buffer-string) "乙"))))
 
+(ert-deftest tf-workbench-selected-directory ()
+  "根、子目錄與兩個同名檔案依自己的節點決定目錄，查詢不開檔或展開。"
+  (tf-workspace nil
+    (let ((path (traceforge-workbench-selected-directory))
+          (sub (file-name-as-directory folder)))
+      (should (equal root path))
+      (aset path 0 ?!)
+      (should (equal root (traceforge-workbench-selected-directory)))
+      (tf-wb-key "<down>")
+      (let ((position (point)) (tree (buffer-string)) (tabs (traceforge-workbench-tabs))
+            (window (selected-window)))
+        (should (equal sub (traceforge-workbench-selected-directory)))
+        (should (eq window (selected-window)))
+        (should (= position (point)))
+        (should (equal tree (buffer-string)))
+        (should (equal tabs (traceforge-workbench-tabs))))
+      (should (= (how-many "檔案.txt" (point-min) (point-max)) 1))
+      (tf-wb-key "<right>")
+      (tf-wb-key "<down>")
+      (should (equal sub (traceforge-workbench-selected-directory)))
+      (tf-wb-key "<down>")
+      (should (equal root (traceforge-workbench-selected-directory)))
+      (should-not (traceforge-workbench-tabs)))))
+
+(ert-deftest tf-workbench-selected-directory-focus ()
+  "依有焦點的窗格取得目錄，空白行、編輯區與工作台停用後無選取目錄。"
+  (tf-workspace nil
+    (tf-wb-key "<down>")
+    (with-temp-buffer
+      (should (equal (file-name-as-directory folder) (traceforge-workbench-selected-directory))))
+    (tf-wb-key "<escape>")
+    (with-current-buffer traceforge-workbench--tree
+      (should-not (traceforge-workbench-selected-directory)))
+    (tf-wb-key "M-1")
+    (should (equal (file-name-as-directory folder) (traceforge-workbench-selected-directory)))
+    (goto-char (point-max))
+    (should-not (traceforge-workbench-selected-directory))
+    (tf-wb-key "M-1")
+    (should-not (window-live-p traceforge-workbench--project))
+    (should-not (traceforge-workbench-selected-directory)))
+  (should-not (traceforge-workbench-selected-directory)))
+
+(ert-deftest tf-workbench-selected-directory-stale ()
+  "已顯示的節點即使從磁碟消失也保留目錄路徑。"
+  (tf-workspace nil
+    (tf-wb-key "<down>")
+    (delete-file other)
+    (delete-directory folder)
+    (should (equal (file-name-as-directory folder) (traceforge-workbench-selected-directory)))))
+
 (ert-deftest tf-workbench-tabs ()
   "同名檔案分開管理，重開原檔不重複，左右巡覽後可關閉至空白頁。"
   (tf-workspace t

@@ -245,6 +245,16 @@
   "取得本次專案根目錄，未啟動時為 nil。"
   (copy-sequence traceforge-workbench--root))
 
+(defun traceforge-workbench-selected-directory ()
+  "取得聚焦的 Project 節點所對應的目錄，沒有選取時回傳 nil。"
+  (when-let* (((eq (selected-window) traceforge-workbench--project))
+              ((eq (window-buffer) traceforge-workbench--tree))
+              (node (with-current-buffer traceforge-workbench--tree (traceforge-workbench--node)))
+              (path (widget-get node :path)))
+    (copy-sequence (if (widget-get node :folder)
+                       (file-name-as-directory path)
+                     (file-name-directory path)))))
+
 (defun traceforge-workbench-history (&optional edited)
   "取得最近使用的完整路徑清單，EDITED 非空時限已編輯檔案。"
   (cl-loop for (path . changed) in traceforge-workbench--history

@@ -133,6 +133,130 @@
 (defconst tf-search-scope "Open Files" "文件符號範圍。")
 (defconst tf-search-unsupported "1 個已開啟檔案不支援符號" "無法建立索引時的提示。")
 
+(defconst tf-search-window-close "M-<f4>" "Windows 系統關窗鍵。")
+(defconst tf-search-close-command #xf060 "系統關閉要求。")
+
+(defun tf-search-expect-close (parent origin)
+  "驗證關閉導覽後只向 PARENT 送一次關閉要求，送出時焦點已回到 ORIGIN。"
+  (let ((frame traceforge-search--frame) sent)
+    (should (frame-live-p frame))
+    (cl-letf (((symbol-function 'w32-send-sys-command)
+               (lambda (&rest args)
+                 (should-not traceforge-search--frame)
+                 (should-not (frame-live-p frame))
+                 (should-not traceforge-search--timer)
+                 (should-not traceforge-search--process)
+                 (should (eq (selected-window) origin))
+                 (push args sent))))
+      (tf-search-key tf-search-window-close))
+    (should (equal sent (list (list tf-search-close-command parent))))))
+
+(ert-deftest tf-search-window-close-tabs ()
+  "空白查詢的各個搜尋分頁都先收合，再要求關閉主視窗。"
+  (tf-search
+    (let ((origin (selected-window)))
+      (dolist (tab '(files all actions symbols classes))
+        (traceforge-search-open tab)
+        (should (zerop (buffer-size)))
+        (tf-search-expect-close home origin)))))
+
+(ert-deftest tf-search-window-close-files ()
+  "Files 有結果時同樣要求關閉主視窗，取消後原分頁修改仍在。"
+  (tf-search
+    (let ((origin (selected-window)))
+      (goto-char (point-min))
+      (insert tf-search-query)
+      (tf-search-key tf-search-files)
+      (tf-search-write tf-search-query)
+      (should (tf-search-paths))
+      (tf-search-expect-close home origin)
+      (should (buffer-modified-p file))
+      (should (string-prefix-p tf-search-query (buffer-string))))))
+
+(ert-deftest tf-search-window-close-recent ()
+  "在 Recent Files 左右清單都保留發起操作的窗格。"
+  (tf-search
+    (tf-search-key "M-1")
+    (let ((origin (selected-window)))
+      (dolist (tools '(nil t))
+        (tf-search-key tf-search-recent)
+        (when tools (tf-search-key tf-search-left))
+        (tf-search-expect-close home origin)))))
+
+(ert-deftest tf-search-window-close-switched ()
+  "收合時若已選取別的頂層視窗，不對任何視窗送出關閉命令。"
+  (tf-search
+    (let ((other-frame (make-frame '((visibility . nil))))
+          (close (symbol-function 'traceforge-search-close)) sent)
+      (unwind-protect
+          (progn
+            (select-frame home)
+            (tf-search-key tf-search-files)
+            (cl-letf (((symbol-function 'traceforge-search-close)
+                       (lambda () (funcall close) (select-frame other-frame)))
+                      ((symbol-function 'w32-send-sys-command) (lambda (&rest args) (push args sent))))
+              (tf-search-key tf-search-window-close))
+            (should-not traceforge-search--frame)
+            (should (eq (selected-frame) other-frame))
+            (should-not sent))
+        (select-frame home)
+        (delete-frame other-frame t)))))
+
+(defconst tf-search-auxiliary '(results header recent) "檔名結果、檔名頁標頭與最近檔案標頭。")
+
+(defun tf-search-select-panel (panel)
+  "開啟並選取 PANEL，回傳原本接收輸入的窗格。"
+  (if (eq panel 'recent)
+      (tf-search-key tf-search-recent)
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query))
+  (prog1 (selected-window)
+    (select-window (get-buffer-window (if (eq panel 'results)
+                                         traceforge-search--results
+                                       traceforge-search--header)))))
+
+(ert-deftest tf-search-window-close-drag ()
+  "拖曳結果或標頭後回到操作窗格，關窗鍵仍有效。"
+  (tf-search
+    (let ((origin (selected-window)))
+      (dolist (panel tf-search-auxiliary)
+        (let* ((target (tf-search-select-panel panel))
+               (window (selected-window))
+               (pos (point-min))
+               (event (list 'drag-mouse-1 (list window pos '(1 . 1) 0)
+                            (list window (point-max) '(50 . 5) 1)))
+               (last-input-event event)
+               (drag (key-binding [drag-mouse-1] nil nil pos)))
+          (should-not (eq drag #'mouse-set-region))
+          (call-interactively drag nil (vector event))
+          (should (eq (selected-window) target))
+          (tf-search-expect-close home origin))))))
+
+(ert-deftest tf-search-window-close-panel ()
+  "焦點停留在輔助面板時，預設與個人方案都只關閉原主視窗一次。"
+  (tf-search
+    (let ((origin (selected-window)))
+      (dolist (panel tf-search-auxiliary)
+        (tf-search-select-panel panel)
+        (tf-search-expect-close home origin))
+      (traceforge-actions-copy tf-search-profile)
+      (dolist (key (list tf-search-window-close (concat tf-search-window-close " C-k")))
+        (traceforge-actions-bind tf-search-recent-id (list tf-search-recent key))
+        (dolist (panel tf-search-auxiliary)
+          (tf-search-select-panel panel)
+          (tf-search-expect-close home origin))))))
+
+(ert-deftest tf-search-window-close-profile ()
+  "導覽視窗內的關窗鍵優先於相同的動作鍵及連續鍵前綴。"
+  (tf-search
+    (traceforge-actions-copy tf-search-profile)
+    (let ((origin (selected-window)))
+      (dolist (key (list tf-search-window-close (concat tf-search-window-close " C-k")))
+        (traceforge-actions-bind tf-search-recent-id (list tf-search-recent key))
+        (dolist (entry (list tf-search-files tf-search-recent))
+          (tf-search-key entry)
+          (tf-search-expect-close home origin))))))
+
 (ert-deftest tf-search-bindings ()
   "Windows 預設鍵只註冊一次，停用時撤回本模組的動作。"
   (tf-search
@@ -849,6 +973,30 @@
   (with-current-buffer traceforge-search--results
     (let ((window (get-buffer-window (current-buffer))))
       (string-trim (format-mode-line mode-line-format nil window)))))
+
+(ert-deftest tf-search-window-close-footer ()
+  "點擊路徑列後可繼續輸入，關窗仍只送出一次要求。"
+  (tf-search
+    (let ((origin (selected-window)))
+      (tf-search-key tf-search-files)
+      (tf-search-write tf-search-query)
+      (should (tf-search-paths))
+      (should-not (string-empty-p (tf-search-footer)))
+      (let* ((query (current-buffer))
+             (window (get-buffer-window traceforge-search--results))
+             (event (list 'mouse-1 (list window 'mode-line '(12 . 2) 0)))
+             (last-input-event event))
+        (with-current-buffer traceforge-search--results
+          (let ((down (key-binding [mode-line down-mouse-1])))
+            (should (eq down #'ignore))
+            (call-interactively down)))
+        (select-window window)
+        (call-interactively (key-binding [mode-line mouse-1]) nil (vector event))
+        (should (eq (window-buffer) query))
+        (let ((last-command-event ?a))
+          (call-interactively (key-binding "a")))
+        (should (equal (buffer-string) (concat tf-search-query "a")))
+        (tf-search-expect-close home origin)))))
 
 (ert-deftest tf-search-footer-resize ()
   "縮小後從前端省略路徑，保留中文檔名與百分號，放大後還原。"

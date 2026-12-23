@@ -6,7 +6,7 @@
     - [文字搜尋](sd-leaf-text-search.md): 提供 ripgrep 執行檔位置與可用工作目錄。
     - [文件符號](sd-leaf-symbols.md): 提供已開啟文件的名稱、種類、位置及有效性檢查。
     - [工作台](sd-leaf-workbench.md): 提供專案根目錄、分頁、最近使用紀錄與開檔操作。
-    - [動作與快捷鍵](sd-leaf-actions.md): 提供動作目錄、顯示名稱、目前鍵位、按鍵標籤與情境檢查。
+    - [動作與快捷鍵](sd-leaf-actions.md): 提供動作目錄、顯示名稱、目前鍵位、按鍵標籤、情境檢查與系統關窗命令。
     - [擴充套件](sd-leaf-plugins.md): 提供作用中的工具視窗入口。
     - [文字編輯](sd-leaf-editing.md): 共用單行欄位的貼上和編輯限制。
     - [外觀](sd-leaf-appearance.md): 使用目前的介面配色。
@@ -21,6 +21,7 @@
 ```mermaid
 flowchart LR
     Keys[動作與快捷鍵] -->|入口與目前鍵位| Popup[導覽彈窗]
+    Popup -->|Alt+F4 核對原視窗後要求關閉| Keys
     Frame[共用彈窗] -->|子視窗、尺寸、背景按鍵與通知| Popup
     Tools[擴充工具視窗] --> Popup
     Edit[單行文字編輯] --> Popup
@@ -39,11 +40,13 @@ flowchart LR
 
 ## 介面與資料
 
-[全域導覽](traceforge-search.el) 提供啟停、依類別開啟搜尋與取消操作。[導覽量測](sd-leaf-search-perf.md)記錄開窗、首次查詢與再次查詢的效能。註冊 SearchEverywhere、GotoClass、GotoFile、GotoSymbol、GotoAction、RecentFiles，使用目前方案的按鍵。GotoClass 預設 Ctrl+N，GotoFile 預設 Ctrl+Shift+N，GotoSymbol 預設 Ctrl+Alt+Shift+N，GotoAction 預設 Ctrl+Shift+A，RecentFiles 預設 Ctrl+E。SearchEverywhere 先由頂欄及選單進入，預設鍵位待連按 Shift 實作。搜尋欄與結果共用焦點，點擊結果空白處也能繼續輸入與取消，輸入持續更新清單，按上下鍵循環選取，滑鼠點擊或 Enter 確認。沒有選取結果時按 Enter 提示錯誤並保留彈窗。Escape 取消並回到原窗格，還原原來的選取。點擊主視窗其他位置也會收合。開檔切回中央分頁。執行動作前先收合彈窗並回到發起操作的情境。
+[全域導覽](traceforge-search.el) 提供啟停、依類別開啟搜尋與取消操作。[導覽量測](sd-leaf-search-perf.md)記錄開窗、首次查詢與再次查詢的效能。註冊 SearchEverywhere、GotoClass、GotoFile、GotoSymbol、GotoAction、RecentFiles，使用目前方案的按鍵。GotoClass 預設 Ctrl+N，GotoFile 預設 Ctrl+Shift+N，GotoSymbol 預設 Ctrl+Alt+Shift+N，GotoAction 預設 Ctrl+Shift+A，RecentFiles 預設 Ctrl+E。SearchEverywhere 先由頂欄及選單進入，預設鍵位待連按 Shift 實作。搜尋欄與結果共用焦點，點擊結果空白處或底部路徑列也能繼續輸入與取消，輸入持續更新清單，按上下鍵循環選取，滑鼠點擊或 Enter 確認。沒有選取結果時按 Enter 提示錯誤並保留彈窗。Escape 取消並回到原窗格，還原原來的選取。在標頭或結果區以左鍵拖曳後，焦點回到查詢欄或最近檔案清單。點擊主視窗其他位置也會收合。開檔切回中央分頁。執行動作前先收合彈窗並回到發起操作的情境。
 
-彈窗控制鍵優先。查詢欄的複製、剪下、貼上、全選、復原及重做沿用目前鍵位與單行限制，其次是導覽入口。最近檔案只保留控制鍵與導覽入口。彈窗開啟時攔截其他已登記的動作鍵，不讓快捷鍵關閉或儲存背景檔案。解除綁定的預設鍵仍依動作層規則處理。未登記的原生 Emacs 按鍵不在此限制內。
+彈窗控制鍵優先。查詢欄的複製、剪下、貼上、全選、復原及重做沿用目前鍵位與單行限制，其次是導覽入口。最近檔案只保留控制鍵與導覽入口。彈窗開啟時攔截其他已登記的動作鍵，避免誤觸背景的分頁關閉或儲存命令。解除綁定的預設鍵仍依動作層規則處理。未登記的原生 Emacs 按鍵不在此限制內。
 
 底部路徑在空間不足時從前端省略，優先保留檔名。主視窗縮放後重新繪製底部和清單。
+
+焦點在 Search Everywhere 各分頁及 Recent Files 的任一面板時，Alt+F4 優先於方案的完整鍵與連續鍵前綴。先收合導覽，再確認目前選取的頂層視窗是原本的父視窗，確認後才透過*動作與快捷鍵*送出一次 Windows 關閉要求。若焦點已切換到其他視窗，不送出要求。原生儲存流程中取消退出時保留主視窗與編輯內容，不重開導覽。
 
 ### Search Everywhere
 

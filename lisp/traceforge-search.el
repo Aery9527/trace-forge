@@ -33,6 +33,7 @@
 (defvar traceforge-search--tools nil "目前可用的工具視窗名稱與動作。")
 (defvar traceforge-search--tool-index nil "左欄選取位置，在右欄時為 nil。")
 (defvar-local traceforge-search--chooser nil "是否為最近檔案的操作區。")
+(defvar-local traceforge-search--panel nil "是否為導覽彈窗的面板。")
 
 (defconst traceforge-search--row-height 24 "每列結果的邏輯高度。")
 (defconst traceforge-search--tools-width 201 "最近檔案左側欄位的邏輯寬度。")
@@ -698,8 +699,18 @@
         (push (cons (car entry) (lambda () (interactive) (traceforge-search-open tab))) commands)))
     (setq traceforge-search--guards `((t . ,(traceforge-popup-guards commands traceforge-search--field))))))
 
+(defun traceforge-search--close-window ()
+  "先收合導覽，確認已回到原父視窗後才要求 Windows 關閉該視窗。"
+  (interactive)
+  (when (eq (selected-frame) traceforge-search--frame)
+    (let ((parent (frame-parent traceforge-search--frame)))
+      (traceforge-search-close)
+      (when (eq (selected-frame) parent)
+        (traceforge-actions-close-window)))))
+
 (defconst traceforge-search--maps
-  `((traceforge-search--chooser .
+  `((traceforge-search--panel . ,(define-keymap "M-<f4>" #'traceforge-search--close-window))
+    (traceforge-search--chooser .
      ,(define-keymap "<escape>" #'traceforge-search-close "<return>" #'traceforge-search--confirm
                      "<up>" #'traceforge-search--up "<down>" #'traceforge-search--down
                      "<left>" #'traceforge-search--tools-column
@@ -758,9 +769,13 @@
     (use-local-map (copy-keymap (current-local-map)))
     (local-set-key [down-mouse-1] #'ignore)
     (local-set-key [mouse-1] #'traceforge-search--focus)
+    (local-set-key [drag-mouse-1] #'traceforge-search--focus)
+    (local-set-key [mode-line down-mouse-1] #'ignore)
+    (local-set-key [mode-line mouse-1] #'traceforge-search--focus)
     (local-set-key [escape] #'traceforge-search-close)
     (traceforge-actions-suspend t))
-  (setq-local mode-line-format nil header-line-format nil truncate-lines t
+  (setq-local traceforge-search--panel t
+              mode-line-format nil header-line-format nil truncate-lines t
               cursor-type (when editable '(bar . 2))
               default-directory (traceforge-workbench-root))
   (face-remap-add-relative 'default '(:family "Segoe UI" :height 98 :box nil) 'mode-line))

@@ -133,6 +133,54 @@
     (with-current-buffer (window-buffer traceforge-settings--pane)
       (should (string-search "Duplicate Line or Selection" (buffer-string))))))
 
+(defconst tf-settings-short-label "Ctrl+D" "複製行的單一短鍵標籤。")
+
+(ert-deftest tf-settings-key-face ()
+  "兩個介面主題都使用有效的鍵位文字樣式，重繪不產生無效樣式警告。"
+  (tf-settings
+    (let ((start (with-current-buffer "*Messages*" (copy-marker (point-max)))))
+      (traceforge-settings-open)
+      (dolist (style (list defaults tf-settings-light))
+        (traceforge-appearance-preview style)
+        (tf-settings-press traceforge-settings--nav "Keymap")
+        (redisplay t)
+        (with-current-buffer (window-buffer traceforge-settings--pane)
+          (goto-char (point-min))
+          (should (search-forward tf-settings-short-label nil t))
+          (should (facep (get-text-property (1- (point)) 'face))))
+        (with-current-buffer "*Messages*"
+          (goto-char start)
+          (should-not (search-forward "Invalid face reference" nil t)))))))
+
+(defun tf-settings-right-edge (label)
+  "取得 LABEL 末端的實際像素位置。"
+  (goto-char (point-min))
+  (should (search-forward label nil t))
+  (should (eolp))
+  (let ((pos (posn-at-point (point) traceforge-settings--pane)))
+    (should pos)
+    (car (posn-x-y pos))))
+
+(ert-deftest tf-settings-key-alignment ()
+  "單鍵、多組按鍵及標點的右緣對齊，無按鍵列仍能顯示。"
+  (tf-settings
+    (let ((entries '(("FindPrevious" "S-<f3>" "C-S-l") ("SmartTypeCompletion") ("NoShortcut"))))
+      (unwind-protect
+          (progn
+            (mapc (lambda (e) (traceforge-actions-register (car e) #'ignore (list :keys (cdr e)))) entries)
+            (traceforge-settings-open)
+            (tf-settings-press traceforge-settings--nav "Keymap")
+            (redisplay t)
+            (with-current-buffer (window-buffer traceforge-settings--pane)
+              (let ((edges (mapcar #'tf-settings-right-edge
+                                   (list tf-settings-short-label "Ctrl+Shift+L" "Alt+<"))))
+                (should (<= (apply #'max edges) (window-body-width traceforge-settings--pane t)))
+                (should (<= (- (apply #'max edges) (apply #'min edges))
+                            (* 2 traceforge-settings--scale))))
+              (goto-char (point-min))
+              (should (search-forward "NoShortcut" nil t))))
+        (mapc (lambda (e) (traceforge-actions-unregister (car e))) entries)))))
+
 (ert-deftest tf-settings-capture ()
   "按鍵擷取保留單鍵、第二次按鍵和滑鼠修飾鍵。"
   (tf-settings

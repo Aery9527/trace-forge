@@ -375,14 +375,25 @@
     (traceforge-settings--matches traceforge-settings--action-query
                                   (concat id " " (traceforge-actions-name id)))))
 
+(defun traceforge-settings--shortcut-label (text)
+  "按工作頁的實際字型量測 TEXT，讓按鍵標籤靠齊右緣。"
+  (let ((start (point)))
+    (insert (propertize text 'face 'shadow))
+    (let* ((size (window-text-pixel-size traceforge-settings--pane start (point) t))
+           (offset (+ (car size) (traceforge-settings--px 24))))
+      (save-excursion
+        (goto-char start)
+        (insert (propertize " " 'display `(space :align-to (- right (,offset)))))))))
+
 (defun traceforge-settings--row (id)
   "列出動作 ID 和目前的按鍵。"
   (let* ((start (point))
          (keys (traceforge-actions-keys id))
          (key-text (mapconcat #'traceforge-actions-key-name keys "     ")))
-    (insert (traceforge-settings--space 50 16) (traceforge-actions-name id)
-            (propertize " " 'display `(space :align-to (- right ,(+ 5 (length key-text)))))
-            (propertize key-text 'face 'control) "\n")
+    (insert (traceforge-settings--space 50 16) (traceforge-actions-name id))
+    (unless (string-empty-p key-text)
+      (traceforge-settings--shortcut-label key-text))
+    (insert "\n")
     (add-text-properties start (1- (point))
                          (list 'traceforge-action id 'mouse-face 'highlight
                                'help-echo "Double-click to edit shortcuts"))))

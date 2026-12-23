@@ -44,6 +44,45 @@
     (should-not (traceforge-trust-locations))
     (should-not (file-exists-p path))))
 
+(ert-deftest tf-trust-allowed ()
+  "可記錄的範圍與實際更新一致，子目錄與名稱相似的同層目錄不受誤限。"
+  (tf-with-trust
+    (dolist (dir (list tf-trust-project tf-trust-alias "C:/Users/A/work" "D:\\Homes\\A\\src\\" "D:/Homes/AB"))
+      (should (eq t (traceforge-trust-allowed-p dir)))
+      (should (tf-trust-put dir 'trusted))
+      (should (tf-trust-put dir nil)))
+    (dolist (dir (list tf-trust-home tf-trust-profile tf-trust-unc "C:/" "D:\\"
+                       "c:\\USERS\\a" "C:/users/" "D:/homes" "d:\\homes\\A"))
+      (should-not (traceforge-trust-allowed-p dir))
+      (should-error (tf-trust-put dir 'trusted) :type 'user-error))))
+
+(ert-deftest tf-trust-allowed-invalid ()
+  "不完整或非法的目錄須回報輸入錯誤。"
+  (tf-with-trust
+    (dolist (dir '(nil 3 "" "C:relative" "project" "C:/a/../b" "//server" "//?/C:/x" "\\\\.\\C:\\x" "C:/bad."))
+      (should-error (traceforge-trust-allowed-p dir) :type 'user-error))
+    (should-not (file-exists-p path))))
+
+(ert-deftest tf-trust-allowed-passive ()
+  "判斷可否記錄只使用路徑與環境變數，不讀取記錄、探查目標或開啟行程。"
+  (tf-with-trust
+    (let ((reject (lambda (&rest args) (ert-fail args))))
+      (cl-letf (((symbol-function 'traceforge-trust-locations) reject)
+                ((symbol-function 'file-attributes) reject)
+                ((symbol-function 'file-truename) reject)
+                ((symbol-function 'file-exists-p) reject)
+                ((symbol-function 'file-directory-p) reject)
+                ((symbol-function 'insert-file-contents) reject)
+                ((symbol-function 'insert-file-contents-literally) reject)
+                ((symbol-function 'make-process) reject)
+                ((symbol-function 'call-process) reject)
+                ((symbol-function 'start-process) reject)
+                ((symbol-function 'process-file) reject))
+        (should (traceforge-trust-allowed-p tf-trust-project))
+        (should-not (traceforge-trust-allowed-p tf-trust-unc))
+        (should-not (traceforge-trust-allowed-p tf-trust-home))))
+    (should-not (file-exists-p path))))
+
 (ert-deftest tf-trust-parent ()
   "只提供可獨立信任的上層目錄。"
   (tf-with-trust

@@ -36,6 +36,10 @@
        (not (seq-some (lambda (home) (and home (string-prefix-p dir home t)))
                       (mapcar #'traceforge-trust--home '("HOME" "USERPROFILE"))))))
 
+(defun traceforge-trust-allowed-p (directory)
+  "回傳 DIRECTORY 能否記錄為信任。此結果不授權執行程式。"
+  (traceforge-trust--allowed-p (traceforge-trust--normalize directory)))
+
 (defun traceforge-trust-parent (directory)
   "回傳 DIRECTORY 可供選擇的上層目錄，無適用目錄時回傳 nil。"
   (let* ((dir (traceforge-trust--normalize directory))

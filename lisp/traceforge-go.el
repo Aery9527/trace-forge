@@ -5,7 +5,7 @@
 (defvar ffap-c++-path nil)
 
 (require 'package)
-(require 'use-package)
+(eval-when-compile (require 'use-package))
 
 (defvar go-mode-map)
 (defvar native-comp-jit-compilation-deny-list nil)

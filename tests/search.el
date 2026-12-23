@@ -1668,6 +1668,201 @@
             (should (equal tf-search-query (buffer-string))))
         (when (frame-live-p replacement) (traceforge-popup-close replacement))))))
 
+(defconst tf-search-tool-id "ActivateFindToolWindow" "測試下方工具的動作。")
+(defconst tf-search-tool-name "Find" "測試下方工具顯示名稱。")
+(defconst tf-search-tool-key "M-3" "下方工具預設鍵。")
+(defconst tf-search-tool-label "Alt+3" "下方工具預設按鍵標籤。")
+
+(defmacro tf-search-tool (name &rest body)
+  "在獨立工作台登記兩欄工具 NAME，執行 BODY。"
+  (declare (indent 1))
+  `(tf-search
+     (let ((panel (generate-new-buffer " tf-results"))
+           (preview (generate-new-buffer " tf-preview")))
+       (unwind-protect
+           (progn
+             (dolist (pane (list panel preview))
+               (with-current-buffer pane
+                 (insert "first\nsecond")
+                 (special-mode)))
+             (traceforge-actions-register
+              tf-search-tool-id
+              (lambda () (interactive) (traceforge-workbench-toggle-bottom tf-search-tool-id panel preview))
+              (list :keys (list tf-search-tool-key)))
+             (traceforge-workbench-register-bottom tf-search-tool-id ,name "Q")
+             ,@body)
+         (traceforge-search-close)
+         (traceforge-workbench-unregister-bottom tf-search-tool-id)
+         (traceforge-actions-unregister tf-search-tool-id)
+         (kill-buffer panel)
+         (kill-buffer preview)))))
+
+(defun tf-search-tool-select ()
+  "在最近清單中用鍵盤選取第二個工具。"
+  (tf-search-key tf-search-recent)
+  (tf-search-key tf-search-left)
+  (tf-search-key tf-search-down)
+  (should (equal (traceforge-search--selected) (cons 'tool tf-search-tool-id))))
+
+(ert-deftest tf-search-recent-bottom-list ()
+  "收合後下方工具位於 Project 與外掛之間，篩選不移除工具，註銷後不再列出。"
+  (tf-search-tool tf-search-tool-name
+    (traceforge-actions-register tf-search-plugin #'ignore nil)
+    (unwind-protect
+        (cl-letf (((symbol-function 'traceforge-plugins-tools)
+                   (lambda () (list (list "Extra Pane" 'right tf-search-plugin)))))
+          (tf-search-key tf-search-tool-key)
+          (tf-search-key tf-search-tool-key)
+          (should-not (get-buffer-window panel))
+          (tf-search-key tf-search-recent)
+          (dotimes (_ 2)
+            (let ((screen (tf-search-screen)))
+              (should (string-search tf-search-tool-name screen))
+              (should (< (string-search "Project" screen) (string-search tf-search-tool-name screen)
+                         (string-search "Extra Pane" screen))))
+            (tf-search-key tf-search-recent))
+          (tf-search-key tf-search-escape)
+          (traceforge-workbench-unregister-bottom tf-search-tool-id)
+          (tf-search-key tf-search-recent)
+          (should-not (string-search tf-search-tool-name (tf-search-screen)))
+          (should (string-search "Extra Pane" (tf-search-screen)))
+          (tf-search-key tf-search-escape))
+      (traceforge-actions-unregister tf-search-plugin))))
+
+(ert-deftest tf-search-recent-bottom-focus ()
+  "從主欄或預覽再選同一工具都會聚焦主欄，保留游標位置。"
+  (tf-search-tool tf-search-tool-name
+    (tf-search-key tf-search-tool-key)
+    (goto-char (point-min))
+    (forward-line 1)
+    (let ((position (point)))
+      (dolist (pane (list panel preview))
+        (select-window (get-buffer-window pane))
+        (tf-search-tool-select)
+        (tf-search-key tf-search-enter)
+        (should (eq home (selected-frame)))
+        (should (eq panel (current-buffer)))
+        (should (get-buffer-window preview))
+        (should (= position (point)))))))
+
+(ert-deftest tf-search-recent-bottom-keys ()
+  "左側列出目前第一組鍵位，改綁後重開立即反映，點鍵位會開啟工具。"
+  (tf-search-tool tf-search-tool-name
+    (tf-search-key tf-search-recent)
+    (should (string-search "Alt+1" (tf-search-screen)))
+    (should (string-search tf-search-tool-label (tf-search-screen)))
+    (tf-search-key tf-search-escape)
+    (traceforge-actions-copy tf-search-profile)
+    (traceforge-actions-bind tf-search-tool-id '("C-k C-j" "M-3"))
+    (tf-search-key tf-search-recent)
+    (should-not (string-search tf-search-tool-label (tf-search-screen)))
+    (tf-search-click traceforge-search--results "Ctrl+K, Ctrl+J")
+    (should (eq home (selected-frame)))
+    (should (eq panel (current-buffer)))))
+
+(ert-deftest tf-search-recent-bottom-unbound ()
+  "解除鍵位後仍可用滑鼠和 Enter 開啟。"
+  (tf-search-tool tf-search-tool-name
+    (traceforge-actions-copy tf-search-profile)
+    (traceforge-actions-bind tf-search-tool-id nil)
+    (tf-search-key tf-search-recent)
+    (should-not (string-search tf-search-tool-label (tf-search-screen)))
+    (tf-search-click traceforge-search--results tf-search-tool-name)
+    (should (eq panel (current-buffer)))
+    (traceforge-workbench-hide-bottom tf-search-tool-id)
+    (tf-search-tool-select)
+    (tf-search-key tf-search-enter)
+    (should (eq panel (current-buffer)))))
+
+(defun tf-search-tool-x (label end)
+  "取得 LABEL 的起始實體像素位置，END 非 nil 時取文字結束位置。"
+  (redisplay t)
+  (with-current-buffer traceforge-search--results
+    (save-excursion
+      (goto-char (point-min))
+      (should (search-forward label nil t))
+      (car (posn-x-y (posn-at-point (if end (point) (match-beginning 0))
+                                    (get-buffer-window (current-buffer))))))))
+
+(defun tf-search-tool-styles (label)
+  "讀取結果清單中 LABEL 第一個字的樣式。"
+  (with-current-buffer traceforge-search--results
+    (save-excursion
+      (goto-char (point-min))
+      (should (search-forward label nil t))
+      (ensure-list (get-text-property (match-beginning 0) 'face)))))
+
+(ert-deftest tf-search-recent-bottom-selection ()
+  "按鍵標籤靠右、選取時與名稱同色，底部提示跟著工具和檔案切換。"
+  (tf-search-tool tf-search-tool-name
+    (tf-search-key tf-search-recent)
+    (tf-search-dimension (tf-search-tool-x tf-search-tool-label t) 188)
+    (should (memq 'shadow (tf-search-tool-styles tf-search-tool-label)))
+    (tf-search-key tf-search-left)
+    (tf-search-key tf-search-down)
+    (should (equal "Activate tool window: Find" (tf-search-footer)))
+    (let ((keys (tf-search-tool-styles tf-search-tool-label)))
+      (should (memq 'highlight keys))
+      (should-not (memq 'shadow keys))
+      (should (equal keys (tf-search-tool-styles tf-search-tool-name))))
+    (tf-search-key "<right>")
+    (should (equal main (tf-search-footer)))))
+
+(ert-deftest tf-search-recent-bottom-wide-key ()
+  "過寬的快捷鍵不顯示，完整保留工具名稱和右欄位置。"
+  (tf-search-tool tf-search-tool-name
+    (traceforge-workbench-open other)
+    (traceforge-actions-copy tf-search-profile)
+    (traceforge-actions-bind tf-search-tool-id '("C-M-S-<f10> C-M-S-<f11>"))
+    (tf-search-key tf-search-recent)
+    (should (string-search tf-search-tool-name (tf-search-screen)))
+    (should-not (string-search "Ctrl+" (tf-search-screen)))
+    (tf-search-dimension (tf-search-tool-x tf-search-main nil) 211)))
+
+(ert-deftest tf-search-recent-bottom-wide-name ()
+  "名稱過寬時省略末端，右欄位置不變，點擊截短名稱仍可開啟。"
+  (let ((name (make-string 36 ?W)))
+    (tf-search-tool name
+      (traceforge-workbench-open other)
+      (tf-search-key tf-search-recent)
+      (should (string-search "WWW…" (tf-search-screen)))
+      (should-not (string-search name (tf-search-screen)))
+      (should-not (string-search tf-search-tool-label (tf-search-screen)))
+      (should (<= (tf-search-tool-x "WWW…" t) (traceforge-popup-px 195)))
+      (tf-search-dimension (tf-search-tool-x tf-search-main nil) 211)
+      (tf-search-click traceforge-search--results "WWW…")
+      (should (eq panel (current-buffer))))))
+
+(ert-deftest tf-search-recent-plugin-name ()
+  "外掛名稱去除樣式並排成單行，不改動作、鍵位、底部文字和檔案欄位置。"
+  (tf-search
+    (let* ((style '(:height 500 :foreground "red"))
+           (name (propertize "Foo\n\tBar" 'face style))
+           (entries (list (list name 'right tf-search-plugin)))
+           (calls 0))
+      (traceforge-workbench-open other)
+      (traceforge-actions-register tf-search-plugin (lambda () (interactive) (cl-incf calls))
+                                   '(:keys ("M-5")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'traceforge-plugins-tools) (lambda () entries)))
+            (tf-search-key tf-search-recent)
+            (should (string-search "Foo Bar" (tf-search-screen)))
+            (should (= (cl-count ?\n (tf-search-screen)) 2))
+            (should-not (tf-search-tool-styles "Foo Bar"))
+            (tf-search-dimension (tf-search-tool-x "Alt+5" t) 188)
+            (tf-search-dimension (tf-search-tool-x tf-search-main nil) 211)
+            (tf-search-key tf-search-left)
+            (tf-search-key tf-search-down)
+            (should (equal "Activate tool window: Foo Bar" (tf-search-footer)))
+            (tf-search-key tf-search-enter)
+            (should (= calls 1))
+            (tf-search-key tf-search-recent)
+            (tf-search-click traceforge-search--results "Foo Bar")
+            (should (= calls 2))
+            (should (equal "Foo\n\tBar" (caar entries)))
+            (should (equal style (get-text-property 0 'face (caar entries)))))
+        (traceforge-actions-unregister tf-search-plugin)))))
+
 (defun tf-search-run ()
   "在原生視窗執行全域導覽測試。"
   (prefer-coding-system 'utf-8)

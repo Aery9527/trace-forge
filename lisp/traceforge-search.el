@@ -2,7 +2,6 @@
 (require 'traceforge-actions)
 (require 'traceforge-appearance)
 (require 'traceforge-editing)
-(require 'traceforge-plugins)
 (require 'traceforge-workbench)
 (require 'traceforge-symbols)
 (require 'traceforge-text-search)
@@ -36,6 +35,7 @@
 (defvar-local traceforge-search--panel nil "是否為導覽彈窗的面板。")
 
 (defconst traceforge-search--row-height 24 "每列結果的邏輯高度。")
+(defconst traceforge-search--tool-start 17 "工具名稱的左側縮排。")
 (defconst traceforge-search--tools-width 201 "最近檔案左側欄位的邏輯寬度。")
 
 (defun traceforge-search--space (width height)
@@ -57,13 +57,14 @@
   "列出 INDEX 位置的 TEXT，TOOL 指定是否為左側工具。"
   (let* ((current (if tool traceforge-search--tool-index
                     (unless traceforge-search--tool-index traceforge-search--index)))
-         (edge (if tool (traceforge-search--align (- traceforge-search--tools-width 6))
+         (edge (if tool (traceforge-search--align traceforge-search--tools-width)
                  (propertize " " 'display `(space :align-to (- right (,(traceforge-popup-px 8)))))))
-         (cell (concat (traceforge-search--space 10 traceforge-search--row-height) text edge)))
+         (inset (if tool traceforge-search--tool-start 10))
+         (cell (concat (traceforge-search--space inset traceforge-search--row-height) text edge)))
     (when (equal current index)
       (add-face-text-property 0 (length cell) 'highlight t cell))
-    (concat (traceforge-search--align (if (or tool (not (eq traceforge-search--tab 'recent))) 7
-                                        traceforge-search--tools-width))
+    (concat (unless tool
+              (traceforge-search--align (if (eq traceforge-search--tab 'recent) traceforge-search--tools-width 7)))
             (traceforge-search--button
              cell (lambda ()
                     (interactive)
@@ -73,18 +74,25 @@
 
 (defvar traceforge-search--width 0 "調整中的彈窗內容寬度，原生視窗會在下一次重繪時更新。")
 
+(defun traceforge-search--ellipsize (text width tool)
+  "將過長的 TEXT 縮至 WIDTH 像素。TOOL 保留名稱開頭，底部提示保留結尾。"
+  (let ((start 0) (end (length text))
+        (measure (if tool #'traceforge-search--tool-pixels #'string-pixel-width))
+        (cut (lambda (size)
+               (if tool (concat (substring text 0 (- (length text) size)) "…")
+                 (concat "…" (substring text size))))))
+    (while (< start end)
+      (let ((mid (/ (+ start end) 2)))
+        (if (> (funcall measure (funcall cut mid)) width)
+            (setq start (1+ mid))
+          (setq end mid))))
+    (funcall cut end)))
+
 (defun traceforge-search--shorten (text)
   "依底部可用像素寬度省略 TEXT 的前端。"
   (let ((width (- traceforge-search--width (traceforge-popup-px 24))))
     (if (<= (string-pixel-width text) width) text
-      (let ((start 0) (end (length text)))
-        (while (< start end)
-          (let* ((mid (/ (+ start end) 2))
-                 (tail (concat "…" (substring text mid))))
-            (if (> (string-pixel-width tail) width)
-                (setq start (1+ mid))
-              (setq end mid))))
-        (concat "…" (substring text end))))))
+      (traceforge-search--ellipsize text width nil))))
 
 (defun traceforge-search--footer ()
   "在結果窗格底部顯示選取項目的路徑或名稱。"
@@ -92,7 +100,9 @@
          (label (pcase (car item)
                   ('file (cdr item))
                   ('symbol (traceforge-symbol-file (cdr item)))
-                  ((or 'tool 'action) (traceforge-actions-name (cdr item)))
+                  ('tool (concat "Activate tool window: "
+                                 (car (nth traceforge-search--tool-index traceforge-search--tools))))
+                  ('action (traceforge-actions-name (cdr item)))
                   (_ ""))))
     (setq-local mode-line-format
                 (list (traceforge-search--space 10 30)
@@ -110,11 +120,36 @@
                #'traceforge-search--toggle-edited))
       (goto-char (point-min)))))
 
+(defconst traceforge-search--font '(:family "Segoe UI" :height 98 :box nil) "彈窗清單文字字型。")
+(defconst traceforge-search--tool-end 188 "工具鍵位的右側對齊位置。")
+
+(defun traceforge-search--tool-pixels (text)
+  "以彈窗字型量測 TEXT 的實體像素寬度。"
+  (string-pixel-width (propertize text 'face traceforge-search--font)))
+
+(defun traceforge-search--tool-label (tool selected)
+  "排列 TOOL 名稱與第一組鍵位，SELECTED 表示選取中。"
+  (let* ((name (car tool))
+         (key (car (traceforge-actions-keys (cdr tool))))
+         (label (when key (traceforge-actions-key-name key)))
+         (end (traceforge-popup-px traceforge-search--tool-end))
+         (start (when label (- end (traceforge-search--tool-pixels label))))
+         (right (+ (traceforge-popup-px traceforge-search--tool-start) (traceforge-search--tool-pixels name))))
+    (cond
+     ((> right end)
+      (traceforge-search--ellipsize name (- end (traceforge-popup-px traceforge-search--tool-start)) t))
+     ((and start (<= (+ right (traceforge-popup-px 6)) start))
+      (concat name (propertize " " 'display `(space :align-to (,start)))
+              (if selected label (propertize label 'face 'shadow))))
+     (t name))))
+
 (defun traceforge-search--recent-row (index)
   "列出最近清單第 INDEX 列的左右欄。"
   (let ((tool (nth index traceforge-search--tools))
         (file (cdr (nth index traceforge-search--items))))
-    (when tool (insert (traceforge-search--cell (car tool) index t)))
+    (when tool
+      (let ((label (traceforge-search--tool-label tool (equal index traceforge-search--tool-index))))
+        (insert (traceforge-search--cell label index t))))
     (when file
       (insert (traceforge-search--cell (file-name-nondirectory file) index nil)))
     (insert "\n")))
@@ -178,8 +213,10 @@
          (editor (traceforge-workbench-editor-window))
          (current (buffer-local-value 'buffer-file-name (window-buffer editor))))
     (setq traceforge-search--tools
-          (cons '("Project" . "ActivateProjectToolWindow")
-                (mapcar (lambda (entry) (cons (car entry) (nth 2 entry))) (traceforge-plugins-tools)))
+          (mapcar (lambda (tool)
+                    (cons (replace-regexp-in-string "[[:cntrl:]]+" " " (substring-no-properties (car tool)))
+                          (cdr tool)))
+                  (traceforge-workbench-tools))
           traceforge-search--tool-index nil
           traceforge-search--items (mapcar (lambda (name) (cons 'file name)) history)
           traceforge-search--index (if (and (cdr history) (equal (car history) current)) 1 0)))
@@ -778,7 +815,7 @@
               mode-line-format nil header-line-format nil truncate-lines t
               cursor-type (when editable '(bar . 2))
               default-directory (traceforge-workbench-root))
-  (face-remap-add-relative 'default '(:family "Segoe UI" :height 98 :box nil) 'mode-line))
+  (face-remap-add-relative 'default traceforge-search--font 'mode-line))
 
 (defun traceforge-search--make-buffer (name &optional editable)
   "建立名為 NAME 的專用緩衝區，EDITABLE 省略時唯讀。"

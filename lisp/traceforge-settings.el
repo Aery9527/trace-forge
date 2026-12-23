@@ -368,52 +368,19 @@
       ('plugins (traceforge-settings--plugins-page))
       (_ (traceforge-settings--style-page)))))
 
-(defconst traceforge-settings--names
-  '(("EditorDuplicate" . "Duplicate Line or Selection")
-    ("EditorDeleteLine" . "Delete Line") ("EditorJoinLines" . "Join Lines")
-    ("EditorStartNewLine" . "Start New Line") ("EditorStartNewLineBefore" . "Start New Line Before Current")
-    ("CommentByLineComment" . "Comment with Line Comment")
-    ("SaveAll" . "Save All") ("ShowSettings" . "Settings...")
-    ("$Copy" . "Copy") ("$Paste" . "Paste") ("$Cut" . "Cut") ("$SelectAll" . "Select All")
-    ("$Undo" . "Undo") ("$Redo" . "Redo") ("CloseContent" . "Close Tab")
-    ("NextTab" . "Select Next Tab") ("PreviousTab" . "Select Previous Tab")
-    ("HideActiveWindow" . "Hide Active Tool Window")
-    ("MainMenuButton.ShowMenu" . "Show Main Menu") ("ActivateProjectToolWindow" . "Project"))
-  "已對照的動作名稱，沒有對應項目時顯示識別碼。")
-
-(defun traceforge-settings--name (id)
-  "取得 ID 的可搜尋名稱。"
-  (or (cdr (assoc id traceforge-settings--names)) id))
-
-(defun traceforge-settings--key-text (stroke)
-  "將單次 STROKE 換成 Windows 快捷鍵標籤。"
-  (let ((modifiers ""))
-    (dolist (pair '(("C-" . "Ctrl+") ("M-" . "Alt+") ("S-" . "Shift+")))
-      (when (string-prefix-p (car pair) stroke)
-        (setq modifiers (concat modifiers (cdr pair)) stroke (substring stroke 2))))
-    (concat modifiers
-            (pcase stroke
-              ("<mouse-1>" "Left Click") ("<mouse-2>" "Middle Click")
-              ("<mouse-3>" "Right Click") ("<return>" "Enter") ("SPC" "Space")
-              (_ (upcase (string-remove-suffix ">" (string-remove-prefix "<" stroke))))))))
-
-(defun traceforge-settings--key-name (key)
-  "將 KEY 的所有按鍵組合顯示為 Windows 名稱。"
-  (mapconcat #'traceforge-settings--key-text (split-string key " ") ", "))
-
 (defun traceforge-settings--matches-action (id)
   "依目前的按鍵或名稱篩選 ID。"
   (if traceforge-settings--shortcut
       (member id (traceforge-actions-find traceforge-settings--shortcut))
     (traceforge-settings--matches traceforge-settings--action-query
-                                  (concat id " " (traceforge-settings--name id)))))
+                                  (concat id " " (traceforge-actions-name id)))))
 
 (defun traceforge-settings--row (id)
   "列出動作 ID 和目前的按鍵。"
   (let* ((start (point))
          (keys (traceforge-actions-keys id))
-         (key-text (mapconcat #'traceforge-settings--key-name keys "     ")))
-    (insert (traceforge-settings--space 50 16) (traceforge-settings--name id)
+         (key-text (mapconcat #'traceforge-actions-key-name keys "     ")))
+    (insert (traceforge-settings--space 50 16) (traceforge-actions-name id)
             (propertize " " 'display `(space :align-to (- right ,(+ 5 (length key-text)))))
             (propertize key-text 'face 'control) "\n")
     (add-text-properties start (1- (point))
@@ -442,7 +409,7 @@
 (defun traceforge-settings--edit-menu (id)
   "顯示 ID 的鍵位編輯選單，保留其他按鍵。"
   (let* ((remove (cl-loop for key in (traceforge-actions-keys id)
-                          collect (cons (concat "Remove " (traceforge-settings--key-name key)) key)))
+                          collect (cons (concat "Remove " (traceforge-actions-key-name key)) key)))
          (options (append '(("Add Keyboard Shortcut" . keyboard)
                             ("Add Mouse Shortcut" . mouse))
                           remove '(("Reset Shortcuts" . reset))))
@@ -466,7 +433,7 @@
 (defun traceforge-settings--action-search ()
   "在動作清單上方顯示按名稱篩選和按鍵反查的入口。"
   (let ((value (if traceforge-settings--shortcut
-                   (traceforge-settings--key-name traceforge-settings--shortcut)
+                   (traceforge-actions-key-name traceforge-settings--shortcut)
                  traceforge-settings--action-query)))
     (insert (traceforge-settings--space 18 36)
             (propertize " " 'display '(space :align-to (- right 44))))

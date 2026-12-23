@@ -3,7 +3,7 @@
 - `parts`:
 - `depends`:
     - [擴充套件](sd-leaf-plugins.md): 提供已安裝套件、偏好快照、欄位與診斷。
-    - [動作與快捷鍵](sd-leaf-actions.md): 提供動作查詢、方案編輯及鍵位快照。
+    - [動作與快捷鍵](sd-leaf-actions.md): 提供動作查詢、顯示名稱、按鍵標籤、方案編輯及鍵位快照。
     - [外觀](sd-leaf-appearance.md): 提供主題、配色與字型選項，以及即時預覽和復原。
 - `tags`:
 

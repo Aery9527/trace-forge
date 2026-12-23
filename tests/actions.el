@@ -438,6 +438,65 @@
       (traceforge-actions-register tf-action-check #'ignore nil)
       (traceforge-actions-unregister tf-action-check))))
 
+(ert-deftest tf-actions-label-names ()
+  "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
+  (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")
+                  ("GotoAction" . "Find Action…") ("RecentFiles" . "Recent Files")
+                  ("Find" . "Find…") ("Replace" . "Replace…")
+                  ("FindNext" . "Find Next / Move to Next Occurrence")
+                  ("FindPrevious" . "Find Previous / Move to Previous Occurrence")
+                  ("FindWordAtCaret" . "Next Occurrence of the Word at Caret")
+                  ("ToggleFindInSelection" . "Search in Selection Only")))
+    (should (equal (traceforge-actions-name (car pair)) (cdr pair)))))
+
+(ert-deftest tf-actions-label-isolated ()
+  "顯示字串與原表和未登記的輸入各自獨立。"
+  (let ((id "EditorDuplicate") (custom "Example.Plugin"))
+    (aset (traceforge-actions-name id) 0 ?x)
+    (aset (traceforge-actions-name custom) 0 ?x)
+    (should (equal (traceforge-actions-name id) "Duplicate Line or Selection"))
+    (should (equal (traceforge-actions-name custom) "Example.Plugin"))))
+
+(ert-deftest tf-actions-label-invalid-id ()
+  "空白與非字串不是動作識別碼。"
+  (dolist (id '(nil 9 "" " \t"))
+    (should-error (traceforge-actions-name id) :type 'user-error)))
+
+(ert-deftest tf-actions-label-modifiers ()
+  "保留修飾鍵、兩段按鍵及滑鼠組合。"
+  (should (equal (traceforge-actions-key-name "C-d") "Ctrl+D"))
+  (should (equal (traceforge-actions-key-name "C-M-S-j") "Ctrl+Alt+Shift+J"))
+  (should (equal (traceforge-actions-key-name "C-k C-j") "Ctrl+K, Ctrl+J"))
+  (should (equal (traceforge-actions-key-name tf-action-mouse) "Ctrl+Left Click")))
+
+(ert-deftest tf-actions-label-shift ()
+  "英文大寫依實際事件補上 Shift 一次。Ctrl+A 兩種寫法為相同事件。"
+  (dolist (pair '(("M-a" . "Alt+A") ("M-A" . "Alt+Shift+A") ("M-S-A" . "Alt+Shift+A")
+                  ("C-A" . "Ctrl+A") ("C-S-a" . "Ctrl+Shift+A") ("Q" . "Shift+Q")))
+    (should (equal (traceforge-actions-key-name (car pair)) (cdr pair)))))
+
+(ert-deftest tf-actions-label-symbols ()
+  "保留單一標點，不猜測實體按鍵位置。"
+  (should (equal (traceforge-actions-key-name "M-<") "Alt+<"))
+  (should (equal (traceforge-actions-key-name "C->") "Ctrl+>"))
+  (should (equal (traceforge-actions-key-name "C--") "Ctrl+-")))
+
+(ert-deftest tf-actions-label-special ()
+  "常用鍵使用 Windows IDEA 標籤，顯示不受實體鍵保留限制。"
+  (dolist (pair '(("C-<kp-divide>" . "Ctrl+NumPad /") ("<insert>" . "Insert")
+                  ("<f3>" . "F3") ("SPC" . "Space")
+                  ("<mouse-2>" . "Middle Click") ("<mouse-3>" . "Right Click")
+                  ("<delete>" . "Delete") ("<backspace>" . "Backspace")
+                  ("<escape>" . "Escape") ("S-<return>" . "Shift+Enter")
+                  ("<left>" . "Left") ("<right>" . "Right")
+                  ("<up>" . "Up") ("<down>" . "Down")))
+    (should (equal (traceforge-actions-key-name (car pair)) (cdr pair)))))
+
+(ert-deftest tf-actions-label-invalid-key ()
+  "不顯示無效的按鍵語法。"
+  (dolist (key '(nil 9 "" " " "C-S-M-j"))
+    (should-error (traceforge-actions-key-name key) :type 'user-error)))
+
 (ert-deftest tf-actions-toggle ()
   "重複啟停可還原原生快捷鍵，按名稱執行會呼叫命令。"
   (tf-with-actions

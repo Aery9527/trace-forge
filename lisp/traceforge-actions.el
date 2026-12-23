@@ -33,10 +33,74 @@
     (user-error "名稱不可留白"))
   (substring-no-properties name))
 
+(defconst traceforge-actions--names
+  '(("EditorDuplicate" . "Duplicate Line or Selection")
+    ("EditorDeleteLine" . "Delete Line") ("EditorJoinLines" . "Join Lines")
+    ("EditorStartNewLine" . "Start New Line") ("EditorStartNewLineBefore" . "Start New Line Before Current")
+    ("CommentByLineComment" . "Comment with Line Comment")
+    ("SaveAll" . "Save All") ("ShowSettings" . "Settings...")
+    ("$Copy" . "Copy") ("$Paste" . "Paste") ("$Cut" . "Cut") ("$SelectAll" . "Select All")
+    ("$Undo" . "Undo") ("$Redo" . "Redo") ("CloseContent" . "Close Tab")
+    ("NextTab" . "Select Next Tab") ("PreviousTab" . "Select Previous Tab")
+    ("Find" . "Find…") ("Replace" . "Replace…")
+    ("FindNext" . "Find Next / Move to Next Occurrence")
+    ("FindPrevious" . "Find Previous / Move to Previous Occurrence")
+    ("FindWordAtCaret" . "Next Occurrence of the Word at Caret")
+    ("ToggleFindInSelection" . "Search in Selection Only")
+    ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
+    ("GotoFile" . "Go to File…") ("GotoAction" . "Find Action…")
+    ("HideActiveWindow" . "Hide Active Tool Window")
+    ("MainMenuButton.ShowMenu" . "Show Main Menu") ("ActivateProjectToolWindow" . "Project"))
+  "已對照的動作名稱，沒有對應項目時顯示識別碼。")
+
+(defun traceforge-actions-name (id)
+  "依識別碼 ID 查詢動作名稱，不需先註冊。"
+  (let ((key (traceforge-actions--name id)))
+    (if-let* ((name (cdr (assoc key traceforge-actions--names))))
+        (copy-sequence name)
+      key)))
+
+(defun traceforge-actions--validate-key (key)
+  "檢查 KEY 的按鍵語法。"
+  (unless (and (stringp key) (not (string-blank-p key)) (key-valid-p key))
+    (user-error "無效按鍵 %S" key)))
+
+(defun traceforge-actions--key-text (stroke)
+  "將單次 STROKE 換成 Windows 快捷鍵標籤。"
+  (let ((modifiers "") (input stroke) (shift "Shift+"))
+    (dolist (pair `(("C-" . "Ctrl+") ("M-" . "Alt+") ("S-" . ,shift)))
+      (when (string-prefix-p (car pair) stroke)
+        (setq modifiers (concat modifiers (cdr pair)) stroke (substring stroke 2))))
+    (when (and (= (length stroke) 1) (<= ?A (aref stroke 0) ?Z)
+               (not (string-suffix-p shift modifiers))
+               (memq 'shift (event-modifiers (aref (kbd input) 0))))
+      (setq modifiers (concat modifiers shift)))
+    (concat modifiers (traceforge-actions--base-label stroke))))
+
+(defconst traceforge-actions--special-keys
+  '(("<mouse-1>" . "Left Click") ("<mouse-2>" . "Middle Click") ("<mouse-3>" . "Right Click")
+    ("<return>" . "Enter") ("SPC" . "Space") ("<tab>" . "Tab") ("<escape>" . "Escape")
+    ("<insert>" . "Insert") ("<delete>" . "Delete") ("<backspace>" . "Backspace")
+    ("<left>" . "Left") ("<right>" . "Right") ("<up>" . "Up") ("<down>" . "Down")
+    ("<home>" . "Home") ("<end>" . "End") ("<prior>" . "Page Up") ("<next>" . "Page Down")
+    ("<kp-divide>" . "NumPad /"))
+  "常用按鍵的 Windows 顯示名稱。")
+
+(defun traceforge-actions--base-label (key)
+  "取得不含修飾鍵的 KEY 名稱，只移除成對的角括號。"
+  (or (cdr (assoc key traceforge-actions--special-keys))
+      (upcase (if (and (string-prefix-p "<" key) (string-suffix-p ">" key))
+                  (substring key 1 -1)
+                key))))
+
+(defun traceforge-actions-key-name (key)
+  "將 KEY 的所有按鍵組合顯示為 Windows 名稱。"
+  (traceforge-actions--validate-key key)
+  (mapconcat #'traceforge-actions--key-text (split-string key " ") ", "))
+
 (defun traceforge-actions--events (key)
   "將 KEY 轉成可比較的事件向量，保留 Escape 與實體輸入鍵。"
-  (unless (and (stringp key) (not (string-blank-p key)) (key-valid-p key))
-    (user-error "無效按鍵 %S" key))
+  (traceforge-actions--validate-key key)
   (let ((events (vconcat (kbd key))))
     (when (seq-some (lambda (event) (memq event '(27 escape tab return))) events)
       (user-error "保留的實體鍵 %s" key))

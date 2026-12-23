@@ -1,0 +1,44 @@
+# Go 模組目錄檢查
+
+- `parts`:
+- `depends`:
+    - [Go 編輯](sd-leaf-go.md): 辨識已進入 Go 編輯模式的來源檔案。
+    - [工作台](sd-leaf-workbench.md): 取得目前專案根目錄。
+    - [專案信任提示](sd-leaf-trust-ui.md): 比對本視窗持續信任目前專案的識別子。
+    - [專案信任選擇](sd-leaf-trust.md): 驗證本機路徑並比對目前的目錄選擇。
+- `tags`:
+
+## 職責與邊界
+
+在已信任的工作台中，為目前 Go 程式檔查詢可使用的模組目錄。只檢查檔案位置與使用者的選擇，不讀取 Go 程式內容、不執行專案工具、不啟動語言服務、不改寫信任記錄。
+
+## 資料流
+
+```mermaid
+flowchart LR
+    Source[目前 Go 文件] --> Scope[核對專案範圍與工作台信任]
+    Records[本機信任記錄] --> Scope
+    Scope -->|通過| Probe[非同步查詢 Windows 路徑和模組位置]
+    Scope -->|未通過| Error[回報原因]
+    Probe --> Fresh[核對文件、信任與請求是否仍有效]
+    Records --> Fresh
+    Fresh -->|已失效| Drop[捨棄結果]
+    Fresh -->|仍有效| Match[核對路徑、模組與安全預覽範圍]
+    Match -->|通過| Ready[回報模組目錄]
+    Match -->|未通過| Error
+```
+
+## 介面與資料
+
+- [工作區檢查](traceforge-go-workspace.el) 提供 `traceforge-go-workspace-check`，接受一個回呼，檢查目前緩衝區。只處理專案內的 `go-mode` 和本機 `.go` 檔案。回呼至多一次，兩個參數依序為帶尾端斜線的模組目錄與失敗原因，只有一個非 nil。前置條件不符時可立即回報。路徑查詢期間不阻塞操作，不重用前次檢查結果。
+- 每份文件只保留最新要求，取代時結束舊檢查行程。返回時若請求已被取代、文件已關閉、檔名、模式、目前專案根、信任識別子或信任記錄已改變，捨棄結果，不呼叫回呼。重新讀取記錄失敗時亦捨棄。
+- [路徑查詢](../scripts/check-go-workspace.ps1) 由安裝端以 `traceforge-go-workspace-script` 指定完整路徑，未指定則無法檢查。僅以啟動器提供的 `TRACEFORGE_SHELL` 啟動 PowerShell 7.6 以上版本，使用 `-NoProfile -NonInteractive -File` 及工作目錄 `user-emacs-directory`。透過 `TRACEFORGE_GO_PATHS` 傳遞專案根與檔名組成的 JSON 陣列。使用 UTF-8 和 Base64 編碼，上限為 30,000 字元。回報 ASCII JSON 陣列，上限為 128 KiB。成功時依序含 `ok`、模組相對於專案根的目錄深度與專案根各段的短名稱清單，沒有短名的區段以空字串表示。拒絕時只含原因代碼。專案路徑不作為指令或參數。
+- 僅接受磁碟代號直接對應 `\Device\HarddiskVolume` 加編號的本機固定磁碟與完整長檔名。路徑不分大小寫。核對從磁碟根到來源檔的全部區段，拒絕接合點、符號連結與其他重新指定名稱的重解析點。只採用專案內最近的 `go.mod`，模組檔也須通過檢查。來源目錄至專案根之間有 `go.work` 時不提供模組目錄。
+- 專案根在原始記錄及比對安全預覽的短檔名後，都須為已信任。任何專案內的安全預覽記錄都會阻止整個專案通過。比對時只使用專案根各區段的長短名稱，不存取記錄指定的位置。短名稱衝突或換算後記錄重複時拒絕。
+
+## 限制與錯誤
+
+- 檢查行程逾時 10 秒會結束。缺少檢查工具、路徑不合規、查詢失敗、沒有模組檔、回報格式不符或超出大小限制時，不提供目錄。可繼續以原有編輯模式工作。
+- 腳本使用 PowerShell 的 `Add-Type` 呼叫 Windows API。以 [QueryDosDeviceW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-querydosdevicew) 取得磁碟代號對應值。以 [FindFirstFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilew) 查詢各區段的[長短檔名與重解析標記](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-win32_find_dataw)。無法使用這些功能時不提供目錄。
+- 不解析透過接合點、符號連結、替代磁碟機或其他磁碟別名記錄的安全預覽位置。若預覽是透過這類別名指定，從實際位置開啟的專案可能不會套用該預覽記錄。
+- 檢查只涵蓋當下的受檢路徑，無法防止之後替換檔案或連結。未檢查其他原始檔、模組的 `replace` 指令或外部相依套件。後續工具仍可能讀取專案外的內容。信任檢查不提供沙箱隔離。

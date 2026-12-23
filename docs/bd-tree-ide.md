@@ -20,6 +20,7 @@
     - [專案信任提示](../lisp/sd-leaf-trust-ui.md): 顯示安全模式，確認目前專案的信任選擇。
     - [Go 編輯套件安裝](../scripts/sd-leaf-go-install.md): 在 TraceForge 的套件目錄安裝指定版本的 go-mode。
     - [Go 編輯](../lisp/sd-leaf-go.md): 為 Go 程式與模組定義提供本機編輯模式。
+    - [Go 模組目錄檢查](../lisp/sd-leaf-go-workspace.md): 在信任範圍內核對 Go 檔案與模組目錄。
     - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

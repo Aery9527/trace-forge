@@ -1901,6 +1901,22 @@
     (execute-kbd-macro "x")
     (should (equal "x" (buffer-string)))))
 
+(ert-deftest tf-search-replace-undo ()
+  "鍵入取代自動全選的查詢後，按一次復原可還原原文。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (tf-search-write tf-search-query)
+    (tf-search-key tf-search-escape)
+    (tf-search-key tf-search-files)
+    (should (equal tf-search-query (buffer-string)))
+    (should (use-region-p))
+    (undo-boundary)
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))
+    (undo-boundary)
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal tf-search-query (buffer-string)))))
+
 (defun tf-search-run ()
   "在原生視窗執行全域導覽測試。"
   (prefer-coding-system 'utf-8)

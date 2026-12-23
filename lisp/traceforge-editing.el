@@ -1,5 +1,6 @@
 ;;; traceforge-editing.el --- 文字編輯 -*- lexical-binding: t; -*-
 (require 'traceforge-actions)
+(require 'delsel)
 
 (defun traceforge-editing-temporary-selection ()
   "讓目前選取在一般移動後解除。呼叫前須已啟用標記。"
@@ -219,12 +220,48 @@
 (defvar traceforge-editing--installed nil "由此模組註冊的動作。")
 (defvar traceforge-editing--selection nil "啟用之前的選取替換設定。")
 
+(defconst traceforge-editing--replacers
+  '(self-insert-command newline c-electric-pound c-electric-brace c-electric-slash
+    c-electric-star c-electric-semi&comma c-electric-colon c-electric-paren)
+  "取代反白時要與刪除一起復原的命令。")
+
+(defun traceforge-editing--delete-selection ()
+  "確認選取起點可以插入後再刪除。拒絕編輯或取消時直接中止。"
+  (when (and (not inhibit-read-only) (get-pos-property (region-beginning) 'read-only))
+    (signal 'text-read-only nil))
+  ;; 磁碟變更提示會讀取另一個按鍵，返回時須還原原本的輸入。
+  (let ((this-command this-command) (real-this-command real-this-command)
+        (last-command-event last-command-event) (current-prefix-arg current-prefix-arg))
+    (delete-active-region)))
+
+(defun traceforge-editing--replace ()
+  "在同一命令內取代反白，讓刪除和輸入可以一次復原。"
+  (interactive)
+  (when (memq real-this-command traceforge-editing--replacers)
+    (setq this-command real-this-command)
+    (let ((replace (or (eq t (get this-command 'delete-selection))
+                       (delete-selection-uses-region-p))))
+      (when replace (traceforge-editing--delete-selection))
+      (let ((overwrite-mode (and (not replace) overwrite-mode)))
+        (call-interactively this-command)))))
+
+(defun traceforge-editing--prepare ()
+  "讓鍵入文字或換行取代反白時使用同一個復原步驟。"
+  ;; Emacs 在命令前掛鉤執行完畢後才加入復原分界，將刪除延到命令內。
+  (when (and (memq this-command traceforge-editing--replacers)
+             (eq this-command real-this-command)
+             delete-selection-mode (not buffer-read-only) (use-region-p)
+             (null delete-selection-temporary-region)
+             (memq (get this-command 'delete-selection) '(t delete-selection-uses-region-p)))
+    (setq this-command #'traceforge-editing--replace)))
+
 (defun traceforge-editing--disable ()
   "僅移除自己安裝的鍵位和選取替換設定。"
   (when traceforge-editing--installed
     (dolist (id traceforge-editing--installed)
       (traceforge-actions-unregister id))
     (setq traceforge-editing--installed nil)
+    (remove-hook 'pre-command-hook #'traceforge-editing--prepare)
     (delete-selection-mode (if traceforge-editing--selection 1 -1))))
 
 (defun traceforge-editing--enable ()
@@ -241,6 +278,7 @@
                                            (list :context 'editor :keys (cddr entry)))
               (push (car entry) traceforge-editing--installed))
             (delete-selection-mode 1)
+            (add-hook 'pre-command-hook #'traceforge-editing--prepare -50)
             (setq complete t))
         (unless complete (traceforge-editing--disable))))))
 

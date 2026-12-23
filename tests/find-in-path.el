@@ -1892,6 +1892,21 @@
     (execute-kbd-macro "x")
     (should (equal "x" (buffer-string)))))
 
+(ert-deftest tf-find-in-path-replace-undo ()
+  "鍵入取代自動全選的查詢後，按一次復原可還原原文。"
+  (tf-path
+    (goto-char (point-min))
+    (push-mark (line-end-position) t t)
+    (tf-path-key tf-path-key)
+    (should (equal tf-path-welcome (buffer-string)))
+    (should (use-region-p))
+    (undo-boundary)
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))
+    (undo-boundary)
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal tf-path-welcome (buffer-string)))))
+
 (defun tf-find-in-path-run ()
   "在原生 Windows 視窗執行跨檔搜尋測試。"
   (prefer-coding-system 'utf-8)

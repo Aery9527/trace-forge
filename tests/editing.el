@@ -488,6 +488,281 @@
       (traceforge-actions-unregister "Other")
       (traceforge-actions-mode -1))))
 
+(defun tf-edit-stroke (keys)
+  "把 KEYS 作為同一組輸入，與前一組隔開。"
+  (undo-boundary)
+  (execute-kbd-macro (kbd keys)))
+
+(defun tf-edit-roundtrip (keys expected)
+  "輸入 KEYS 取得 EXPECTED，確認一次復原與重做的結果。"
+  (let ((before (buffer-string)))
+    (tf-edit-stroke keys)
+    (should (equal expected (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal before (buffer-string)))
+    (tf-edit-stroke "C-S-z")
+    (should (equal expected (buffer-string)))))
+
+(ert-deftest tf-edit-undo-single ()
+  "全選後輸入單字元，一次復原即可還原原文。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "x" "x")))
+
+(ert-deftest tf-edit-undo-multi ()
+  "全選後輸入連續文字，一次復原即可還原原文。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "x y z" "xyz")))
+
+(ert-deftest tf-edit-undo-chinese ()
+  "全選後輸入中文字元，一次復原即可還原原文。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "中" "中")))
+
+(ert-deftest tf-edit-undo-newline ()
+  "全選後輸入換行，一次復原即可還原原文。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "<return>" "\n")))
+
+(ert-deftest tf-edit-undo-count ()
+  "全選後輸入指定重複次數的字元，一次復原即可還原原文。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "M-3 x" "xxx")))
+
+(ert-deftest tf-edit-undo-reverse ()
+  "反向選取後連續輸入可以一次復原。"
+  (tf-edit-visible
+    (tf-edit-stroke "S-<left> S-<left>")
+    (tf-edit-roundtrip "x y" "abcxy")))
+
+(ert-deftest tf-edit-undo-mouse ()
+  "滑鼠選取後直接輸入可以一次復原。"
+  (tf-edit-visible
+    (mouse-set-region (list 'drag-mouse-1
+                            (list (selected-window) 2 '(10 . 0) 0)
+                            (list (selected-window) 4 '(30 . 0) 0)))
+    (tf-edit-roundtrip "x" "axde")))
+
+(ert-deftest tf-edit-undo-separate ()
+  "取代與之前的連續輸入分兩次復原。"
+  (tf-edit-visible
+    (tf-edit-stroke "x y")
+    (tf-edit-stroke "C-a")
+    (tf-edit-stroke "z")
+    (should (equal "z" (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal "abcdexy" (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-insert ()
+  "未選取時仍可一次復原連續輸入。"
+  (tf-edit-visible (tf-edit-roundtrip "x y" "abcdexy")))
+
+(ert-deftest tf-edit-undo-paste ()
+  "貼上取代反白仍可一次復原及重做。"
+  (tf-edit-visible
+    (kill-new "xy")
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "C-v" "xy")))
+
+(defun tf-edit-undo-writable ()
+  "解除唯讀後確認仍可正常輸入。"
+  (should (equal tf-edit-word (buffer-string)))
+  (tf-edit-stroke "C-a")
+  (tf-edit-stroke "x")
+  (should (equal "x" (buffer-string))))
+
+(ert-deftest tf-edit-undo-readonly ()
+  "唯讀文件不刪除原文，解除唯讀後仍可輸入。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (let ((hooks (copy-sequence pre-command-hook)) (buffer-read-only t))
+      (should-error (tf-edit-stroke "x") :type 'buffer-read-only)
+      (should (equal hooks pre-command-hook)))
+    (tf-edit-undo-writable)))
+
+(ert-deftest tf-edit-undo-protected ()
+  "全文設為唯讀時保留原文和命令掛鉤。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (with-silent-modifications (put-text-property (point-min) (point-max) 'read-only t))
+    (let ((hooks (copy-sequence pre-command-hook)))
+      (should-error (tf-edit-stroke "x") :type 'text-read-only)
+      (should (equal hooks pre-command-hook)))
+    (with-silent-modifications (remove-text-properties (point-min) (point-max) '(read-only nil)))
+    (tf-edit-undo-writable)))
+
+(ert-deftest tf-edit-undo-electric ()
+  "原命令需要自行處理選取時，不預先刪除原文。"
+  (tf-edit-visible
+    (add-hook 'self-insert-uses-region-functions #'always nil t)
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "x" "abcdex")))
+
+(ert-deftest tf-edit-undo-overwrite ()
+  "覆寫模式只插入一次。"
+  (tf-edit-visible
+    (overwrite-mode 1)
+    (tf-edit-stroke "C-a")
+    (tf-edit-roundtrip "x" "x")))
+
+(ert-deftest tf-edit-undo-disabled ()
+  "停用復原紀錄的欄位仍可取代反白。"
+  (tf-edit-visible
+    (buffer-disable-undo)
+    (tf-edit-stroke "C-a")
+    (tf-edit-stroke "x")
+    (should (equal "x" (buffer-string)))
+    (should (eq t buffer-undo-list))))
+
+(ert-deftest tf-edit-undo-direct ()
+  "直接叫用內部取代命令不會遞迴或修改文件。"
+  (tf-edit-visible
+    (tf-edit-stroke "C-a")
+    (let ((real-this-command #'traceforge-editing--replace))
+      (call-interactively #'traceforge-editing--replace))
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-lifecycle ()
+  "重複啟用只安裝一次掛鉤，停用或啟用失敗後都不殘留。"
+  (tf-edit-visible
+    (traceforge-editing-mode 1)
+    (let* ((hook #'traceforge-editing--prepare) (active (cl-count hook pre-command-hook)))
+      (traceforge-editing-mode -1)
+      (should-not (memq hook pre-command-hook))
+      (traceforge-actions-register "Other" #'ignore '(:context editor :keys ("C-y")))
+      (unwind-protect
+          (progn
+            (should-error (traceforge-editing-mode 1) :type 'user-error)
+            (should-not (memq hook pre-command-hook))
+            (should (= 1 active)))
+        (traceforge-actions-unregister "Other")))))
+
+(ert-deftest tf-edit-undo-java-punctuation ()
+  "Java 模式的標點命令也只需復原一次。"
+  (dolist (key (string-to-list "#{}/*;,:()"))
+    (tf-edit-visible
+      (java-mode)
+      (tf-edit-stroke "C-a")
+      (tf-edit-roundtrip (char-to-string key) (char-to-string key)))))
+
+(ert-deftest tf-edit-undo-java-mixed ()
+  "取代後輸入另一種命令，分別復原標點和整次取代。"
+  (tf-edit-visible
+    (java-mode)
+    (tf-edit-stroke "C-a")
+    (tf-edit-stroke "x (")
+    (should (equal "x(" (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal "x" (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-java-indent ()
+  "Java 大括號取代部分選取，一次復原也還原自動調整的縮排。"
+  (tf-edit-visible
+    (java-mode)
+    (erase-buffer)
+    (insert "class A {\n    void f() {\n                 abc\n    }\n}")
+    (goto-char (point-min))
+    (search-forward "abc")
+    (tf-edit-select (match-beginning 0) (match-end 0))
+    (tf-edit-roundtrip "}" "class A {\n    void f() {\n    }\n    }\n}")))
+
+(ert-deftest tf-edit-undo-edge ()
+  "選取前方有唯讀文字時，插入失敗也可復原。"
+  (tf-edit-visible
+    (with-silent-modifications (put-text-property 1 2 'read-only t))
+    (tf-edit-select 2 5)
+    (should-error (tf-edit-stroke "x") :type 'text-read-only)
+    (unless (equal tf-edit-word (buffer-string)) (tf-edit-stroke "C-z"))
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-partial-readonly ()
+  "選取中有唯讀文字時中止，不在末尾額外輸入。"
+  (tf-edit-visible
+    (with-silent-modifications (put-text-property 2 3 'read-only t))
+    (tf-edit-stroke "C-a")
+    (should-error (tf-edit-stroke "x") :type 'text-read-only)
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-java-overwrite ()
+  "Java 覆寫模式下取代選取時不會再覆寫下一字。"
+  (tf-edit-visible
+    (java-mode)
+    (overwrite-mode 1)
+    (tf-edit-select 2 4)
+    (tf-edit-roundtrip "(" "a(de")))
+
+(defun tf-edit-undo-prompt (keys expected)
+  "模擬刪除時提示讀取其他按鍵，KEYS 仍應輸入 EXPECTED。"
+  (let (called)
+    (tf-edit-stroke "C-a")
+    (add-hook 'before-change-functions
+              (lambda (_start _end)
+                (unless called
+                  (setq called t real-this-command 'ignore
+                        current-prefix-arg 2 last-command-event ?y)))
+              nil t)
+    (tf-edit-stroke keys)
+    (should called)
+    (should (equal expected (buffer-string)))
+    (tf-edit-stroke "C-z")
+    (should (equal tf-edit-word (buffer-string)))))
+
+(ert-deftest tf-edit-undo-prompt-key ()
+  "回答提示後保留原本的輸入按鍵。"
+  (tf-edit-visible (tf-edit-undo-prompt "x" "x")))
+
+(ert-deftest tf-edit-undo-prompt-count ()
+  "回答提示後仍按前置參數指定的次數輸入。"
+  (tf-edit-visible (tf-edit-undo-prompt "M-3 x" "xxx")))
+
+(ert-deftest tf-edit-undo-prompt-java ()
+  "Java 標點不會被提示的回答取代。"
+  (tf-edit-visible
+    (java-mode)
+    (tf-edit-undo-prompt ";" ";")))
+
+(ert-deftest tf-edit-undo-prompt-refuse ()
+  "拒絕編輯外部已改動的文件時只問一次，原文不變。"
+  (unless (get 'file-supersession 'error-conditions) (load "userlock" nil t))
+  (tf-edit-visible
+    (let ((count 0))
+      (tf-edit-stroke "C-a")
+      (add-hook 'before-change-functions
+                (lambda (_start _end)
+                  (setq count (1+ count) real-this-command 'ignore
+                        current-prefix-arg 2 last-command-event ?n)
+                  (signal 'file-supersession '("測試用外部改動")))
+                nil t)
+      (should-error (tf-edit-stroke "x") :type 'file-supersession)
+      (should (= 1 count))
+      (should (equal tf-edit-word (buffer-string))))))
+
+(ert-deftest tf-edit-undo-sticky ()
+  "選取起點不能插入時不刪除原文或解除選取。"
+  (tf-edit-visible
+    (with-silent-modifications (put-text-property 1 2 'read-only t))
+    (tf-edit-select 2 5)
+    (should-error (tf-edit-stroke "x") :type 'text-read-only)
+    (should (equal tf-edit-word (buffer-string)))
+    (should (use-region-p))
+    (should (equal '(2 5) (list (region-beginning) (region-end))))))
+
+(ert-deftest tf-edit-undo-nonsticky ()
+  "唯讀文字的屬性不向後延伸時，後方選取仍可取代。"
+  (tf-edit-visible
+    (with-silent-modifications
+      (add-text-properties 1 2 '(read-only t rear-nonsticky t)))
+    (tf-edit-select 2 5)
+    (tf-edit-roundtrip "x" "axe")))
+
 (ert-deftest tf-edit-lifecycle ()
   "啟停須還原原生選取模式，衝突時不可殘留先前註冊的動作。"
   (tf-edit ""

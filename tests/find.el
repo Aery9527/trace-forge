@@ -1084,6 +1084,20 @@
       (dotimes (_ 4) (tf-find-key tf-find-next))
       (should (= size (length mark-ring))))))
 
+(ert-deftest tf-find-replace-undo ()
+  "鍵入取代自動全選的查詢後，按一次復原可還原原文。"
+  (tf-find tf-find-sample
+    (tf-find-select 1 (1+ (length tf-find-hello)))
+    (tf-find-key tf-find-open)
+    (should (equal tf-find-hello (buffer-string)))
+    (should (use-region-p))
+    (undo-boundary)
+    (execute-kbd-macro "x")
+    (should (equal "x" (buffer-string)))
+    (undo-boundary)
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal tf-find-hello (buffer-string)))))
+
 (defun tf-find-run ()
   "在原生 GUI 執行檔內尋找與取代測試。"
   (prefer-coding-system 'utf-8)

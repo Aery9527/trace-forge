@@ -23,6 +23,12 @@
       (user-error "無效的路徑區段 %s" name))
     dir))
 
+(defun traceforge-trust-directory (path)
+  "回傳 PATH 的本機目錄鍵，拒絕網路共用，不檢查目標是否存在。"
+  (let ((dir (traceforge-trust--normalize path)))
+    (when (string-prefix-p "//" dir) (user-error "網路共用僅能安全預覽"))
+    dir))
+
 (defun traceforge-trust--home (name)
   "讀取 NAME，略過未設定或非本機磁碟絕對路徑的家目錄。"
   (condition-case nil
@@ -63,12 +69,11 @@
 (defun traceforge-trust--validate (items editing)
   "驗證並正規化 ITEMS。EDITING 非空時允許刪除並限制信任範圍。"
   (unless (proper-list-p items) (user-error "須提供目錄與選擇的清單"))
-  (let (checked)
+  (let ((choices (if editing '(nil trusted preview) '(trusted preview))) checked)
     (dolist (item items (nreverse checked))
-      (unless (and (consp item) (memq (cdr item) '(nil trusted preview)))
+      (unless (and (consp item) (memq (cdr item) choices))
         (user-error "無效的目錄與選擇"))
-      (let ((dir (traceforge-trust--normalize (car item))))
-        (when (string-prefix-p "//" dir) (user-error "網路共用僅能安全預覽"))
+      (let ((dir (traceforge-trust-directory (car item))))
         (when (assoc dir checked #'string-equal-ignore-case)
           (user-error "目錄重複 %s" dir))
         (when (and editing (eq (cdr item) 'trusted) (not (traceforge-trust--allowed-p dir)))
@@ -105,6 +110,13 @@
                  (or (eq choice 'preview) (traceforge-trust--allowed-p root)))
         (setq best (cons choice root))))
     best))
+
+(defun traceforge-trust-match (path locations)
+  "驗證 LOCATIONS 並查詢 PATH 最近的有效選擇，不讀取記錄檔。"
+  (let ((records (traceforge-trust--validate locations nil))
+        (dir (traceforge-trust--normalize path)))
+    (if (string-prefix-p "//" dir) '(preview)
+      (traceforge-trust--match dir records))))
 
 (defun traceforge-trust-choice (path)
   "查詢 PATH 最近的開啟選擇與來源目錄。此選擇不能單獨授權執行程式。"
@@ -151,10 +163,10 @@
           t)
       (when (and temp (not keep) (file-exists-p temp)) (delete-file temp)))))
 
-(defun traceforge-trust--commit (changes)
-  "重讀目前的記錄，僅在 CHANGES 造成變動時保存。"
+(defun traceforge-trust--commit (merge)
+  "以 MERGE 合併鎖內重讀的記錄，僅在內容變動時保存。"
   (let* ((before (traceforge-trust-locations))
-         (after (traceforge-trust--merge (copy-tree before) changes)))
+         (after (funcall merge (copy-tree before))))
     (unless (equal before after)
       (traceforge-trust--save (traceforge-trust--path) after))))
 
@@ -190,23 +202,51 @@
     ((error quit) (message "信任變更通知失敗。%s" (error-message-string failure))))
   nil)
 
-(defun traceforge-trust--apply (items)
-  "持鎖合併 ITEMS，完成解鎖與通知後才處理中止要求。"
+(defun traceforge-trust--apply (merge)
+  "持鎖以 MERGE 合併記錄，完成解鎖與通知後才處理中止要求。"
   (let ((guard (expand-file-name "trust.guard" user-emacs-directory))
         (create-lockfiles t) (lock-file-name-transforms nil) (inhibit-quit t))
     (when traceforge-trust--saving (user-error "此工作階段正在保存 %s" guard))
     (traceforge-trust--acquire guard)
     (when (let ((traceforge-trust--saving t))
-            (unwind-protect (traceforge-trust--commit items) (traceforge-trust--release guard)))
+            (unwind-protect (traceforge-trust--commit merge) (traceforge-trust--release guard)))
       (run-hook-wrapped 'traceforge-trust-changed-hook #'traceforge-trust--notify)
       t)))
+
+(defun traceforge-trust--write (merge)
+  "使用 MERGE 保存，錯誤時一併提示記錄檔位置。"
+  (condition-case failure
+      (traceforge-trust--apply merge)
+    (error (user-error "無法變更 %s。%s" (traceforge-trust--path) (error-message-string failure)))))
 
 (defun traceforge-trust-update (changes)
   "一次保存 CHANGES 指定的目錄與選擇，nil 表示移除該目錄的記錄。"
   (let ((items (traceforge-trust--validate changes t)))
-    (condition-case failure
-        (traceforge-trust--apply items)
-      (error (user-error "無法變更 %s。%s" (traceforge-trust--path) (error-message-string failure))))))
+    (traceforge-trust--write (lambda (current) (traceforge-trust--merge current items)))))
+
+(defun traceforge-trust--reconcile (current before changes)
+  "在 CURRENT 副本核對 BEFORE，僅將實際變更的 CHANGES 依序放到最前。"
+  (let (front conflicts)
+    (pcase-dolist (`(,dir . ,target) changes)
+      (let* ((record (assoc dir current #'string-equal-ignore-case))
+             (state (cdr record)))
+        (cond ((eq state target))
+              ((not (eq state (cdr (assoc dir before #'string-equal-ignore-case))))
+               (push dir conflicts))
+              ((not target) (setq current (delq record current)))
+              (t
+               (setq current (delq record current))
+               (push (cons (or (car record) dir) target) front)))))
+    (when conflicts
+      (user-error "下列目錄的選擇已變更，請重新讀取。%s" (string-join (nreverse conflicts) "、")))
+    (nconc (nreverse front) current)))
+
+(defun traceforge-trust-replace (before changes)
+  "以 BEFORE 快照核對 CHANGES 涉及的明確記錄，衝突時拒絕整批。"
+  (let ((snapshot (traceforge-trust--validate before nil))
+        (items (traceforge-trust--validate changes t)))
+    (traceforge-trust--write
+     (lambda (current) (traceforge-trust--reconcile current snapshot items)))))
 
 (provide 'traceforge-trust)
 ;;; traceforge-trust.el ends here

@@ -457,13 +457,15 @@
                    value))))
       (should (tf-trust-put tf-trust-project 'trusted)))))
 
-(defun tf-trust-launch-worker (log)
-  "以同一測試目錄啟動原生 Emacs 子行程，把輸出導向 LOG。"
+(defun tf-trust-launch-worker (log &optional worker)
+  "用同一測試目錄另啟 Emacs 執行 WORKER 或預設更新，把輸出導向 LOG。"
   (let ((program (expand-file-name invocation-name invocation-directory))
         (library (file-name-directory (locate-library "traceforge-trust"))))
-    (make-process :name "TF trust" :buffer log :connection-type 'pipe
+    (make-process :name "TF trust" :buffer log :connection-type 'pipe :coding 'utf-8-unix
                   :command (list program "-Q" "--batch" "--init-directory" user-emacs-directory
-                                 "-L" library "-l" tf-trust-test-file "--eval" "(tf-trust-worker)"))))
+                                 "--eval" "(setq load-prefer-newer t locale-coding-system 'utf-8-unix)"
+                                 "-L" library "-l" tf-trust-test-file
+                                 "-f" (symbol-name (or worker 'tf-trust-worker))))))
 
 (defun tf-trust-commit-while-busy ()
   "甲持鎖撤銷並新增另一筆，確知乙已等候才完成替換。"
@@ -493,3 +495,197 @@
     (should-not (traceforge-trust-choice tf-trust-base))
     (should (equal (cons 'trusted tf-trust-project) (traceforge-trust-choice tf-trust-project)))
     (should (equal (cons 'preview tf-trust-child) (traceforge-trust-choice tf-trust-file)))))
+
+(ert-deftest tf-trust-update-order ()
+  "直接更新時逐筆加到最前，切換選擇不改變位置。"
+  (tf-with-trust
+    (should (traceforge-trust-update (list (cons tf-trust-project 'preview)
+                                           (cons tf-trust-base 'trusted))))
+    (should (tf-trust-put tf-trust-alias 'trusted))
+    (should (equal (list (cons tf-trust-base 'trusted) (cons tf-trust-project 'trusted))
+                   (traceforge-trust-locations)))))
+
+(defconst tf-trust-invalid-lists
+  (list (list (cons tf-trust-project nil))
+        (list (cons tf-trust-project 'preview) (cons tf-trust-alias 'trusted))
+        (list (cons tf-trust-unc 'preview))
+        '(("relative" . trusted)) '(("C:/a" . other)) '(("C:/a" . preview) . 2))
+  "不合法的快照或草稿。")
+
+(ert-deftest tf-trust-directory ()
+  "只轉換本機目錄，不排除需手動移除的過大範圍。"
+  (tf-with-trust
+    (should (equal "c:/工作 [1]/APP a/" (traceforge-trust-directory tf-trust-alias)))
+    (should (equal tf-trust-home (traceforge-trust-directory tf-trust-home)))
+    (should (equal "C:/" (traceforge-trust-directory "C:/")))
+    (dolist (bad (list tf-trust-unc nil "relative" "C:/a//b" "C:/a./b"))
+      (should-error (traceforge-trust-directory bad) :type 'user-error))
+    (should-not (file-exists-p path))))
+
+(ert-deftest tf-trust-match ()
+  "從草稿取得最近一層選擇，忽略過大的信任範圍，不讀磁碟。"
+  (tf-with-trust
+    (let ((items (list (cons tf-trust-home 'trusted) (cons tf-trust-base 'trusted)
+                       (cons tf-trust-project 'preview)))
+          (reject (lambda (&rest args) (ert-fail args))))
+      (cl-letf (((symbol-function 'traceforge-trust-locations) reject)
+                ((symbol-function 'file-exists-p) reject)
+                ((symbol-function 'file-directory-p) reject))
+        (should (equal '(preview) (traceforge-trust-match tf-trust-unc items)))
+        (should-not (traceforge-trust-match tf-trust-home items))
+        (should-not (traceforge-trust-match tf-trust-child nil))
+        (should (equal (cons 'trusted tf-trust-base) (traceforge-trust-match tf-trust-base items)))
+        (dolist (file (list tf-trust-alias tf-trust-child tf-trust-file))
+          (should (equal (cons 'preview tf-trust-project) (traceforge-trust-match file items))))))))
+
+(ert-deftest tf-trust-match-invalid ()
+  "即使查詢網路共用仍須拒絕錯誤的草稿。"
+  (should-error (traceforge-trust-match "relative" nil) :type 'user-error)
+  (dolist (bad tf-trust-invalid-lists)
+    (should-error (traceforge-trust-match tf-trust-unc bad) :type 'user-error)))
+
+(ert-deftest tf-trust-replace-empty ()
+  "從空快照保存兩個目錄，依指定順序排列，解鎖後只通知一次。"
+  (tf-with-trust
+    (let ((changes (list (cons tf-trust-base 'preview) (cons tf-trust-project 'trusted)))
+          notices)
+      (push (lambda () (push (file-locked-p (expand-file-name tf-trust-guard user-emacs-directory))
+                             notices))
+            traceforge-trust-changed-hook)
+      (should (traceforge-trust-replace nil changes))
+      (should (equal changes (traceforge-trust-locations)))
+      (should (equal '(nil) notices))
+      (tf-trust-unlocked))))
+
+(ert-deftest tf-trust-replace-order ()
+  "切換預覽和新增依輸入順序置頂，忽略大小寫，不影響無關更新或傳入資料。"
+  (tf-with-trust
+    (should (tf-trust-put tf-trust-project 'preview))
+    (let* ((before (traceforge-trust-locations))
+           (changes (list (cons tf-trust-alias 'trusted) (cons tf-trust-child 'trusted)))
+           (original (copy-tree (list before changes))))
+      (should (tf-trust-put tf-trust-base 'trusted))
+      (should (traceforge-trust-replace before changes))
+      (should (equal original (list before changes)))
+      (should (equal (list (cons tf-trust-project 'trusted) (cons tf-trust-child 'trusted)
+                           (cons tf-trust-base 'trusted))
+                     (traceforge-trust-locations))))))
+
+(ert-deftest tf-trust-replace-invalid ()
+  "壞快照或不合法的變更不得造成任何寫入。"
+  (tf-with-trust
+    (let ((valid (list (cons tf-trust-project 'trusted))))
+      (dolist (bad tf-trust-invalid-lists)
+        (should-error (traceforge-trust-replace bad valid) :type 'user-error))
+      (dolist (bad (cdr tf-trust-invalid-lists))
+        (should-error (traceforge-trust-replace nil bad) :type 'user-error))
+      (should-not (file-exists-p path)))))
+
+(ert-deftest tf-trust-replace-broad ()
+  "快照可含禁止信任的舊記錄，仍只能移除或改為預覽。"
+  (tf-with-trust
+    (with-temp-file path (insert "[1,[[\"C:/\",\"trusted\"]]]"))
+    (let ((before (traceforge-trust-locations)))
+      (should-error (traceforge-trust-replace before before) :type 'user-error)
+      (should (traceforge-trust-replace before '(("C:/"))))
+      (should-not (traceforge-trust-locations)))))
+
+(ert-deftest tf-trust-replace-corrupt ()
+  "保存前若記錄已損壞，保留原檔並回報錯誤。"
+  (tf-with-trust
+    (with-temp-file path (insert "[bad"))
+    (should-error (traceforge-trust-replace nil (list (cons tf-trust-base 'trusted))) :type 'user-error)
+    (should (equal "[bad" (tf-trust-raw path)))
+    (tf-trust-unlocked)))
+
+(ert-deftest tf-trust-replace-noop ()
+  "其他行程已完成刪除、新增和切換時，唯讀檔也不寫入、不重排、不通知。"
+  (tf-with-trust
+    (should (tf-trust-put tf-trust-project 'trusted))
+    (should (tf-trust-put tf-trust-base 'preview))
+    (let ((mode (file-modes path)) (raw (tf-trust-raw path)) notified
+          (before (list (cons tf-trust-child 'trusted) (cons tf-trust-base 'trusted)))
+          (changes (list (cons tf-trust-child nil) (cons tf-trust-alias 'trusted)
+                         (cons tf-trust-base 'preview))))
+      (push (lambda () (setq notified t)) traceforge-trust-changed-hook)
+      (unwind-protect
+          (progn
+            (set-file-modes path #o444)
+            (should-not (file-writable-p path))
+            (should-not (traceforge-trust-replace before changes))
+            (should-not (traceforge-trust-replace before nil))
+            (should-not notified)
+            (should (equal raw (tf-trust-raw path))))
+        (set-file-modes path mode)))))
+
+(defconst tf-trust-other "C:/工作 [1]/Lib/" "獨立的同層目錄。")
+
+(ert-deftest tf-trust-replace-conflicts ()
+  "衝突列出全部目錄，不套用其他選擇。重讀後可重新提交。"
+  (tf-with-trust
+    (should (tf-trust-put tf-trust-project 'trusted))
+    (let ((before (traceforge-trust-locations))
+          (changes (list (cons tf-trust-base 'trusted) (cons tf-trust-project nil)
+                         (cons tf-trust-other 'trusted)))
+          notified)
+      (should (tf-trust-put tf-trust-alias 'preview))
+      (should (tf-trust-put tf-trust-other 'preview))
+      (push (lambda () (setq notified t)) traceforge-trust-changed-hook)
+      (let* ((raw (tf-trust-raw path))
+             (err (should-error (traceforge-trust-replace before changes) :type 'user-error))
+             (message (error-message-string err)))
+        (should (string-search tf-trust-project message))
+        (should (string-search tf-trust-other message))
+        (should (string-search "重新讀取" message))
+        (should-not notified)
+        (should (equal raw (tf-trust-raw path)))
+        (tf-trust-unlocked))
+      (should (traceforge-trust-replace (traceforge-trust-locations) changes))
+      (should notified)
+      (should (equal (list (cons tf-trust-base 'trusted) (cons tf-trust-other 'trusted))
+                     (traceforge-trust-locations))))))
+
+(ert-deftest tf-trust-replace-absent ()
+  "空快照不等於無條件更新，即使目錄名稱的大小寫不同也會衝突。"
+  (tf-with-trust
+    (should (tf-trust-put tf-trust-project 'preview))
+    (should-error (traceforge-trust-replace nil (list (cons tf-trust-alias 'trusted))) :type 'user-error)
+    (should (equal (cons 'preview tf-trust-project) (traceforge-trust-choice tf-trust-project)))))
+
+(defun tf-trust-replace-worker ()
+  "乙持有舊快照，等甲釋鎖後須看到子目錄的衝突。"
+  (let ((before (traceforge-trust-locations))
+        (check (symbol-function 'file-locked-p))
+        (changes (list (cons tf-trust-child 'trusted))) busy)
+    (should (equal before (list (cons tf-trust-base 'trusted))))
+    (tf-trust-mark "ready")
+    (tf-trust-await "commit")
+    (cl-letf (((symbol-function 'file-locked-p)
+               (lambda (file)
+                 (let ((value (funcall check file)))
+                   (when (stringp value)
+                     (setq busy t)
+                     (tf-trust-mark "busy"))
+                   value))))
+      (let ((err (should-error (traceforge-trust-replace before changes) :type 'user-error)))
+        (should busy)
+        (should (string-search tf-trust-child (error-message-string err)))
+        (should (string-search "重新讀取" (error-message-string err)))))))
+
+(ert-deftest tf-trust-replace-concurrent ()
+  "兩個 Emacs 競爭同一目錄，舊快照不能覆蓋另一行程剛選擇的預覽。"
+  (tf-with-trust
+    (should (tf-trust-put tf-trust-base 'trusted))
+    (with-temp-buffer
+      (let ((child (tf-trust-launch-worker (current-buffer) 'tf-trust-replace-worker)) failure)
+        (unwind-protect
+            (condition-case err
+                (progn (tf-trust-await "ready") (tf-trust-commit-while-busy))
+              (error (setq failure err)))
+          (while (process-live-p child) (accept-process-output child 0.1)))
+        (ert-info ((buffer-string))
+          (should (eq 'exit (process-status child)))
+          (should (zerop (process-exit-status child)))
+          (when failure (signal (car failure) (cdr failure))))))
+    (should (equal (list (cons tf-trust-child 'preview)) (traceforge-trust-locations)))
+    (should-not (file-locked-p (expand-file-name tf-trust-guard user-emacs-directory)))))

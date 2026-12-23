@@ -512,6 +512,15 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 專案樹僅在展開目錄時讀取下一層。明確指定的根目錄可以是連結。展開其下的子目錄時，工作台會呼叫啟動器使用的 PowerShell 檢查目錄，遇到目錄連結、junction 或無法確認屬性的目錄就停止展開。根目錄無法列舉時，專案樹顯示原因，仍可開啟指定的檔案。這項檢查不限制使用者直接開啟專案外檔案。
 
+### 在目前檔案尋找與取代
+
+- 按 `Ctrl+F` 或 `Alt+F3` 開啟尋找，`Ctrl+R` 開啟取代。單行選取會填入查詢，多行選取會限制範圍。`Ctrl+Alt+E` 切換選取範圍。
+- 在查詢欄按 Enter 或 Shift+Enter 找下一筆或上一筆。到達邊界後依提示再次巡覽才會循環。按 Escape 關閉並回到檔案。也可用 `F3`、`Shift+F3` 或 `Ctrl+L`、`Ctrl+Shift+L` 繼續巡覽。`Ctrl+F3` 尋找游標下的完整單字。
+- 點 `Cc` 區分大小寫，`W` 限制完整單字，`.*` 使用 Emacs 正規表示式。例如查詢 `\([0-9]+\)`，取代為 `[\1]`，會把 `42` 改成 `[42]`。不執行取代運算式。
+- 展開取代列後，用 Tab 或 Shift+Tab 切換欄位。在取代欄按 Enter 取代目前項目，按 Exclude 排除，按 Include 取消排除。變更搜尋條件、切換文件或在編輯區修改文字會清除排除記錄。
+- Replace All 會重新檢查整個範圍並略過排除項目。按 Escape 回到編輯區後按一次 `Ctrl+Z` 可復原整批變更。按 `Ctrl+S` 才會儲存全部檔案。
+- 兩欄目前只接受單行貼上。長查詢會省略游標兩側的部分文字，全選複製可取得完整內容。計數期間顯示 `…`。背景標記最多顯示前 200 筆，另標示目前項目，取代不受此限制。
+
 ### 在 Settings 調整並保存設定
 
 按 `Ctrl+Alt+S`、點右上角齒輪，或從左上角主選單選 File → Settings。左欄可直接輸入英文搜尋字，按 Backspace 退格。右側提供以下設定。
@@ -525,6 +534,8 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設定頁的 Cancel、Escape 及關閉按鈕會捨棄上次套用以後的變更。擷取按鍵時按 Escape 只取消擷取。
 
 設定保存在 `%LOCALAPPDATA%\TraceForge\settings.json`。載入失敗會顯示原因，保留原檔並使用原有鍵位和外觀。若載入失敗或其他工作階段改過設定，下一次保存前會先在同目錄建立 `settings.json.*.bak`。備份失敗時不寫入。多個工作階段的設定不會自動合併。保存時使用 Emacs 檔案鎖。若其他行程仍占用鎖，會提示位置並保留編輯。持鎖行程結束後可重試。
+
+若舊方案已把 `Ctrl+F` 等按鍵指派給其他編輯動作，啟動會顯示衝突動作與按鍵，保留原設定檔，使用預設方案並略過外掛。請先關閉 TraceForge 並備份設定檔，再移除或改綁衝突的覆寫後重開。也可從預設方案重新設定，保存會取代原有偏好。
 
 ### 管理本機外掛
 
@@ -613,10 +624,10 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台和設定測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、檔內尋找和設定測試。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-foreach ($suite in 'appearance', 'workbench', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'find', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -634,6 +645,7 @@ foreach ($suite in 'appearance', 'workbench', 'settings') {
 - [設定](lisp/sd-leaf-settings.md) 管理設定頁、預覽、還原與保存。[設定測試](tests/settings.el) 使用暫存目錄。
 - [本機擴充](lisp/sd-leaf-plugins.md) 管理安裝、權限確認、啟用選擇及登記。[外掛測試](tests/plugins.el) 使用隔離的套件目錄。
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
+- [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [啟動測試](tests/launch.ps1) 使用 [GUI 探針](tests/launch-probe.el) 核對原生視窗。
@@ -730,10 +742,10 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 32 個啟動案例。[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 均低於 1.70 秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 35 個啟動案例。版本 `53e9735` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 均低於 1.70 秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、24 個動作與 16 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
-| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 28 個工作台、34 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。尚未逐項比對全部控制項和鍵盤焦點 |
-| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 待實作 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 40 個工作台、34 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。尚未逐項比對全部控制項和鍵盤焦點 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 43 個檔內尋找與取代測試。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |

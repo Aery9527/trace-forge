@@ -31,6 +31,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-editing.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-workbench.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
@@ -224,6 +225,30 @@ Test-LaunchCase '啟動時還原個人鍵位與外觀' {
         [IO.File]::Delete($settings)
     }
 }
+Test-LaunchCase '啟動時套用自訂的下一筆尋找鍵位' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["FindNext","C-k C-n"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.find -or !$view.customNext -or $view.next -or $view.diagnostic) { throw '尋找改鍵未生效' }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
+Test-LaunchCase '舊設定占用尋找鍵時保留原檔並提示衝突' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["EditorDuplicate","C-f"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.find -or !$view.duplicate -or !$view.skip -or $view.windows -ne 4 -or
+            $view.appearance.theme -ne 'Islands Dark' -or [IO.File]::ReadAllText($settings) -cne $data -or
+            $view.diagnostic -notmatch 'Find' -or $view.diagnostic -notmatch 'EditorDuplicate' -or
+            $view.diagnostic -notmatch 'C-f') { throw "尋找衝突處理失敗 $($view.diagnostic)" }
+        Assert-SamePath $view.file $inputFile
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
 Test-LaunchCase '與工作台動作衝突時拒絕整份設定' {
     $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","M-1"]]]]]}'
     try {
@@ -319,6 +344,19 @@ Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {
         $view = Read-LaunchWindow $fromFile
         if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '版面失敗' -or $view.windows -ne 1) {
             throw '未在主視窗顯示工作台錯誤'
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
+    }
+}
+Test-LaunchCase '檔內尋找啟用失敗時顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-find.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::AppendAllText($module, [Environment]::NewLine + '(defun traceforge-find-mode (_) (error "尋找啟用失敗"))')
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '尋找啟用失敗' -or $view.windows -ne 1) {
+            throw '主視窗未顯示尋找啟用錯誤'
         }
     } finally {
         [IO.File]::WriteAllText($module, $source)

@@ -64,9 +64,12 @@
       (traceforge-actions-mode 1)
       (traceforge-editing-mode 1)
       (traceforge-open-workspace)
+      (load (expand-file-name "../lisp/traceforge-find.el" (file-name-directory load-file-name)) nil t t)
+      (traceforge-find-mode 1)
       (traceforge-settings-enable)
       (traceforge-launch-plugins))
   (error
+   (when (fboundp 'traceforge-workbench-stop) (traceforge-workbench-stop))
    (delete-other-windows)
    (switch-to-buffer (get-buffer-create "*TraceForge*"))
    (insert "TraceForge 初始化失敗\n\n" (error-message-string failure))

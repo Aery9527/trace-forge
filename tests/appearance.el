@@ -264,6 +264,22 @@
       (traceforge-appearance-cancel)
       (when (frame-live-p child) (delete-frame child)))))
 
+(ert-deftest tf-appearance-warning-icon ()
+  "警告圖示只有前景色，隨介面主題預覽和復原，不跟隨編輯器配色。"
+  (let ((face 'traceforge-appearance-warning-icon)
+        (dark "#d59637"))
+    (dolist (scheme (mapcar #'car tf-test-current-line))
+      (traceforge-appearance-apply (list :theme "Islands Dark" :scheme scheme))
+      (should-not (face-background face))
+      (should (equal dark (downcase (or (face-foreground face) ""))))
+      (unwind-protect
+          (progn
+            (traceforge-appearance-preview '(:theme "Islands Light"))
+            (should-not (face-background face))
+            (should (equal "#a56906" (downcase (face-foreground face)))))
+        (traceforge-appearance-cancel))
+      (should (equal dark (downcase (face-foreground face)))))))
+
 (defun tf-test-appearance-run ()
   "在 GUI 執行 ERT，將結果寫到指定的測試紀錄並回傳程序結束碼。"
   (let ((stats (ert-run-tests-batch "^tf-appearance-"))

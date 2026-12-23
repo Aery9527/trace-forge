@@ -29,6 +29,7 @@ stateDiagram-v2
 目前外觀包含預覽中可見的值。初始採用 IntelliJ IDEA 及 GoLand 的 Islands Dark 介面和 Darcula-Aery 配色。
 頂端工具列和狀態列採用同一視窗底色。介面可切換 Islands Dark 與 Islands Light。編輯器另提供 Islands Dark 與 Light。
 `traceforge-appearance-warning-banner` 與 `traceforge-appearance-warning-link` 分別提供警告文字及連結的配色。兩者共用底色，跟隨介面主題預覽與復原，前景與底色的對比均至少為 4.5 比 1。
+`traceforge-appearance-warning-icon` 只提供介面主題的警告圖示前景色，不覆蓋所在區域的底色。
 初始字型依序選用已安裝的 JetBrains Mono、Consolas，缺少兩者時沿用 Emacs 預設字型。
 使用者可獨立指定本機已安裝的編輯字型和正整數點數。省略的項目維持原值。
 

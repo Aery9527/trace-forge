@@ -8,13 +8,16 @@
 (defface traceforge-appearance-warning-link
   '((t)) "警告提示的底色與連結色。" :group 'frames)
 
+(defface traceforge-appearance-warning-icon
+  '((t)) "警告圖示的前景色。" :group 'frames)
+
 (defconst traceforge-appearance--themes
   '(("Islands Dark" :window "#26282c" :panel "#191a1c" :text "#d1d3d9"
      :muted "#9fa2a8" :selected "#2a4371" :tab "#233558" :outline "#2e4d89"
-     :warning "#44321d" :warning-link "#71a1fe")
+     :warning "#44321d" :warning-link "#71a1fe" :warning-icon "#d59637")
     ("Islands Light" :window "#e9eaee" :panel "#ffffff" :text "#000000"
      :muted "#5f6269" :selected "#d0dffe" :tab "#e3ebfe" :outline "#a7c5ff"
-     :warning "#fff6e9" :warning-link "#2f5eb9"))
+     :warning "#fff6e9" :warning-link "#2f5eb9" :warning-icon "#a56906"))
   "介面配色，對應 Islands 介面主題的視窗與工具區。")
 
 (defconst traceforge-appearance--schemes
@@ -99,6 +102,7 @@
         (mode-line-inactive :background ,(u :window) :foreground ,(u :muted) :box nil)
         (header-line :background ,(u :panel) :foreground ,(u :text) :box nil)
         (traceforge-appearance-warning-banner :background ,(u :warning) :foreground ,(u :text))
+        (traceforge-appearance-warning-icon :foreground ,(u :warning-icon))
         (traceforge-appearance-warning-link :background ,(u :warning) :foreground ,(u :warning-link))
         (tab-line :background ,(u :panel) :foreground ,(u :text) :box nil)
         (tab-line-tab-current :background ,(u :tab) :foreground ,(u :text)

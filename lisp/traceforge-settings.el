@@ -233,11 +233,12 @@
               traceforge-settings--buffers (delq buffer traceforge-settings--buffers))
         (kill-buffer buffer))))))
 
-(defun traceforge-settings--confirm (prompt)
-  "分行顯示確認視窗的完整 PROMPT。"
+(defun traceforge-settings--confirm (prompt &optional removal)
+  "分行顯示 PROMPT。REMOVAL 非空時，鍵盤移除須輸入完整答覆。"
   (let ((width 0) (start 0) parts
-        ;; yes-or-no-p 在 C 端直接檢查事件。讓鍵盤操作也使用原生確認窗。
-        (use-dialog-box t) (last-nonmenu-event '(mouse-1)))
+        ;; yes-or-no-p 在 C 端直接檢查事件。移除會立即刪檔，避免連按 Enter 誤選 Yes。
+        (use-short-answers nil) (use-dialog-box t)
+        (last-nonmenu-event (unless removal '(mouse-1))))
     (dotimes (i (length prompt))
       (let ((size (char-width (aref prompt i))))
         (when (> (+ width size) 26)
@@ -294,7 +295,7 @@
       (traceforge-settings--button
        "   Uninstall   "
        (lambda ()
-         (when (traceforge-plugins-remove name #'traceforge-settings--confirm)
+         (when (traceforge-plugins-remove name (lambda (prompt) (traceforge-settings--confirm prompt t)))
            (traceforge-settings--render)))
        'control))
     (insert "\n")))

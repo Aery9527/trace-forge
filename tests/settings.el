@@ -1677,6 +1677,59 @@
     (backward-char)
     (tf-settings-loc-keyboard-question)))
 
+(defmacro tf-settings-uninstall (&rest body)
+  "開啟隔離的測試外掛頁，執行 BODY 並確認檔案內容未變。"
+  (declare (indent 0))
+  `(tf-settings
+     (make-directory (expand-file-name "plugins" root))
+     (let* ((source (tf-settings-package "1.0"))
+            (target (expand-file-name "plugins/sample.el" root))
+            (original-bytes (tf-settings-raw source)))
+       (copy-file source target)
+       (tf-settings-plugins)
+       (select-window traceforge-settings--details)
+       (goto-char (point-min))
+       (search-forward "Uninstall")
+       (backward-char)
+       ,@body
+       (should (equal original-bytes (tf-settings-raw target))))))
+
+(ert-deftest tf-settings-uninstall-keyboard ()
+  "以 Enter 觸發立即移除時不使用預設同意的原生確認窗。"
+  (tf-settings-uninstall
+    (let (event native)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_)
+                   (setq event last-input-event
+                         native (and use-dialog-box (consp last-nonmenu-event)))
+                   nil)))
+        (execute-kbd-macro [return]))
+      (should event)
+      (should-not (consp event))
+      (should-not native))))
+
+(ert-deftest tf-settings-uninstall-mouse ()
+  "以滑鼠移除時仍使用原生確認窗，拒絕後保留檔案。"
+  (tf-settings-uninstall
+    (let ((last-input-event (list 'mouse-1 (list (selected-window) (point) '(1 . 1) 0)))
+          native)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (_)
+                   (setq native (and use-dialog-box
+                                     (or (consp last-nonmenu-event)
+                                         (and (null last-nonmenu-event) (consp last-input-event)))))
+                   nil)))
+        (button-activate (button-at (point))))
+      (should native))))
+
+(ert-deftest tf-settings-uninstall-quit ()
+  "中止移除確認時，保留原始套件。"
+  (tf-settings-uninstall
+    (let (asked)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (setq asked t) (signal 'quit nil))))
+        (condition-case nil (button-activate (button-at (point))) (quit nil)))
+      (should asked))))
+
 (defun tf-settings-run ()
   "在原生 GUI 執行設定測試。"
   (let ((stats (ert-run-tests-batch "^tf-settings-"))

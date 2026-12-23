@@ -7,6 +7,9 @@
 (require 'traceforge-text-preview)
 (require 'traceforge-popup)
 
+(declare-function traceforge-find-window-search "traceforge-find-window" (request scope))
+(defvar traceforge-find-in-path--waiting nil "等待驗證通過後自動送出的正規式查詢識別物件。")
+(defvar traceforge-find-in-path--failure nil "這次查詢失敗且無命中時的原因。")
 (defvar traceforge-find-in-path--frame nil "目前的搜尋子視窗。")
 (defvar traceforge-find-in-path--buffers nil "各欄位與顯示區的緩衝區。")
 (defvar traceforge-find-in-path--timer nil "等待查詢的計時器。")
@@ -100,6 +103,7 @@
                  "<escape>" #'traceforge-find-in-path--escape
                  "M-<f4>" #'traceforge-find-in-path-close
                  "<return>" #'traceforge-find-in-path--confirm
+                 "C-<return>" #'traceforge-find-in-path--send
                  "<down>" (lambda () (interactive) (traceforge-find-in-path--move 1))
                  "<up>" (lambda () (interactive) (traceforge-find-in-path--move -1))
                  "<tab>" (lambda () (interactive) (traceforge-find-in-path--cycle nil))
@@ -275,16 +279,19 @@
   (traceforge-popup-show traceforge-find-in-path--frame)
   (setq traceforge-find-in-path--ready t))
 
-(defconst traceforge-find-in-path--disabled '(module scope newline filter pin new-tab find-window)
+(defconst traceforge-find-in-path--disabled '(module scope newline filter pin new-tab)
   "目前僅說明用途的控制項。")
 
 (defun traceforge-find-in-path--button (name label &optional chosen)
   "為 NAME 產生顯示 LABEL 的按鈕，CHOSEN 標示目前狀態。"
-  (let ((disabled (memq name traceforge-find-in-path--disabled)))
+  (let ((disabled (if (eq name 'find-window)
+                      (traceforge-find-in-path--send-blocker)
+                    (and (memq name traceforge-find-in-path--disabled) "尚未支援"))))
     (propertize label 'traceforge-control name
                 'face (cond (disabled 'shadow) (chosen 'highlight) (t 'default))
                 'mouse-face (unless disabled 'highlight)
-                'help-echo (if disabled "尚未支援" (capitalize (symbol-name name)))
+                'help-echo (or disabled (if (eq name 'find-window) "Open in Find Window"
+                                 (capitalize (symbol-name name))))
                 'pointer (unless disabled 'hand)
                 'keymap (define-keymap "<down-mouse-1>" #'ignore
                           "<mouse-1>" (lambda () (interactive) (traceforge-find-in-path--click name))))))
@@ -305,6 +312,22 @@
              (traceforge-find-in-path--button 'mask
                                               (if (traceforge-find-in-path--enabled 'mask) "☑  File mask:" "☐  File mask:"))))))
 
+(defun traceforge-find-in-path--send-button ()
+  "建立有邊框的工具窗按鈕，保留左右內距與外部快捷鍵提示的間隔。"
+  (let* ((label (concat (traceforge-find-in-path--space 13 20) "Open in Find Window"
+                        (traceforge-find-in-path--align 21)))
+         (button (traceforge-find-in-path--button 'find-window label))
+         (dark (equal (plist-get (traceforge-appearance-current) :theme) "Islands Dark"))
+         (muted (list :foreground (if dark "#61646a" "#898c92")))
+         (border (list :line-width (- (traceforge-popup-px 1))
+                       :color (if dark "#43454a" "#c5c8cd"))))
+    (add-face-text-property 0 (length button) (list :box border) nil button)
+    (unless (get-text-property 0 'mouse-face button)
+      (add-face-text-property 0 (length button) muted nil button))
+    (concat (traceforge-find-in-path--align 241) (propertize "Ctrl+Enter" 'face muted)
+            ;; 行尾及下方空白的按鍵查找會沿用末字元，最後保留一格普通空白。
+            (traceforge-find-in-path--align 172) button " ")))
+
 (defun traceforge-find-in-path--footer (&optional hint)
   "顯示 HINT 及查詢附帶的提示，保留工具窗入口。"
   (let* ((messages (delq nil (list hint traceforge-find-in-path--notice)))
@@ -314,10 +337,10 @@
      (concat (when messages
                (propertize (concat "   " notice "\n") 'face '(warning (:height 88))
                            'help-echo notice))
-             (traceforge-find-in-path--space 18 (if messages 20 39))
+             (unless messages (traceforge-find-in-path--inset 9))
+             (traceforge-find-in-path--space 21 (if messages 22 28))
              (traceforge-find-in-path--button 'new-tab "☐  Open results in new tab")
-             (traceforge-find-in-path--align 217)
-             (traceforge-find-in-path--button 'find-window "Ctrl+Enter     Open in Find Window")))))
+             (traceforge-find-in-path--send-button)))))
 
 (defun traceforge-find-in-path--toolbar ()
   "顯示查詢選項和搜尋範圍。"
@@ -434,9 +457,30 @@
   (when traceforge-find-in-path--preview-timer (cancel-timer traceforge-find-in-path--preview-timer))
   (setq traceforge-find-in-path--preview-timer nil))
 
+(defun traceforge-find-in-path--end-wait ()
+  "不再於回覆時自動送出，並解除臨時命令監看。"
+  (when traceforge-find-in-path--waiting
+    (setq traceforge-find-in-path--waiting nil)
+    (remove-hook 'pre-command-hook #'traceforge-find-in-path--interrupt)))
+
+(defun traceforge-find-in-path--interrupt ()
+  "除重按送出鍵外，任何後續命令都取消自動送出。"
+  (unless (eq this-command #'traceforge-find-in-path--send)
+    (traceforge-find-in-path--end-wait)
+    (when traceforge-find-in-path--ready (traceforge-find-in-path--footer "更新中…"))))
+
+(defun traceforge-find-in-path--waiting-p (ticket)
+  "確認 TICKET 仍在等待送出，且使用者沒有切換到其他視窗。"
+  (and ticket (eq traceforge-find-in-path--waiting ticket)
+       (eq (selected-frame) traceforge-find-in-path--frame)
+       (eq t (frame-focus-state traceforge-find-in-path--frame))
+       (not (active-minibuffer-window))
+       (bound-and-true-p traceforge-find-window-mode)))
+
 (defun traceforge-find-in-path--cancel ()
   "先使回呼失效，再中止搜尋和待處理的預覽。"
-  (setq traceforge-find-in-path--ticket nil)
+  (traceforge-find-in-path--end-wait)
+  (setq traceforge-find-in-path--ticket nil traceforge-find-in-path--failure nil)
   (when traceforge-find-in-path--timer (cancel-timer traceforge-find-in-path--timer))
   (when traceforge-find-in-path--job (traceforge-text-search-cancel traceforge-find-in-path--job))
   (setq traceforge-find-in-path--timer nil traceforge-find-in-path--job nil)
@@ -643,25 +687,35 @@
   (traceforge-find-in-path--sync-preview)
   (traceforge-find-in-path--draw))
 
+(defun traceforge-find-in-path--render (result)
+  "在彈窗顯示 RESULT 的清單、預覽與搜尋診斷。"
+  (setq traceforge-find-in-path--index 0 traceforge-find-in-path--message nil
+        traceforge-find-in-path--summary (when traceforge-find-in-path--rows (traceforge-find-in-path--counts result)))
+  (let ((notes (traceforge-find-in-path--notes result)))
+    (setq traceforge-find-in-path--notice (when notes (string-join notes "    "))))
+  (traceforge-find-in-path--header)
+  (traceforge-find-in-path--footer)
+  (if traceforge-find-in-path--rows
+      (progn
+        (traceforge-find-in-path--sync-preview)
+        (traceforge-find-in-path--draw)
+        (traceforge-find-in-path--preview (car traceforge-find-in-path--rows)))
+    (traceforge-find-in-path--empty (or traceforge-find-in-path--failure
+                    (and (> (or (plist-get result :skipped) 0) 0) "部分內容無法搜尋")
+                    traceforge-find-in-path--nothing))))
+
 (defun traceforge-find-in-path--complete (ticket result)
-  "接收 TICKET 的 RESULT，忽略已取消或取代的工作。"
-  (when (eq ticket traceforge-find-in-path--ticket)
-    (setq traceforge-find-in-path--job nil traceforge-find-in-path--ticket nil
-          traceforge-find-in-path--rows (plist-get result :rows)
-          traceforge-find-in-path--index 0 traceforge-find-in-path--message nil
-          traceforge-find-in-path--summary (when traceforge-find-in-path--rows (traceforge-find-in-path--counts result)))
-    (let ((notes (traceforge-find-in-path--notes result)))
-      (setq traceforge-find-in-path--notice (when notes (string-join notes "    "))))
-    (traceforge-find-in-path--header)
-    (traceforge-find-in-path--footer)
-    (if traceforge-find-in-path--rows
-        (progn
-          (traceforge-find-in-path--sync-preview)
-          (traceforge-find-in-path--draw)
-          (traceforge-find-in-path--preview (car traceforge-find-in-path--rows)))
-      (traceforge-find-in-path--empty (or (traceforge-find-in-path--problem result)
-                                          (and (> (or (plist-get result :skipped) 0) 0) "部分內容無法搜尋")
-                                          traceforge-find-in-path--nothing)))))
+  "接收 TICKET 的 RESULT，若仍在等待送出且驗證成功就直接交給工具窗。"
+  (when (and ticket (eq ticket traceforge-find-in-path--ticket))
+    (let ((send (traceforge-find-in-path--waiting-p ticket)))
+      (traceforge-find-in-path--end-wait)
+      (setq traceforge-find-in-path--job nil traceforge-find-in-path--ticket nil
+            traceforge-find-in-path--rows (plist-get result :rows)
+            traceforge-find-in-path--failure (unless traceforge-find-in-path--rows (traceforge-find-in-path--problem result)))
+      (if (and send (not traceforge-find-in-path--failure))
+          (traceforge-find-in-path--transfer)
+        (traceforge-find-in-path--render result)
+        (when send (traceforge-find-in-path--explain traceforge-find-in-path--failure))))))
 
 (defun traceforge-find-in-path--start (ticket)
   "送出 TICKET 的查詢，將同步錯誤也顯示於彈窗。"
@@ -801,11 +855,54 @@
               (index (get-text-property pos 'traceforge-history (traceforge-find-in-path--buffer 'history))))
     (traceforge-find-in-path--history-use index)))
 
+(defun traceforge-find-in-path--send-blocker ()
+  "傳回不能送出目前查詢的原因，允許送出時為 nil。"
+  (cond
+   ((not (bound-and-true-p traceforge-find-window-mode)) "尚未支援")
+   ((string-empty-p (traceforge-find-in-path--text 'query)) "No search text entered")
+   (t traceforge-find-in-path--failure)))
+
+(defun traceforge-find-in-path--transfer ()
+  "先還原主視窗焦點，再用完整條件重新搜尋。"
+  (let ((request (traceforge-find-in-path--request))
+        (scope (if (traceforge-find-in-path--enabled 'directory) 'directory 'project)))
+    (traceforge-find-in-path-close)
+    (condition-case err
+        (traceforge-find-window-search request scope)
+      ((error quit) (message "Find  %s" (error-message-string err))))))
+
+(defun traceforge-find-in-path--explain (reason)
+  "將焦點放回查詢欄並在底列顯示 REASON。"
+  (traceforge-find-in-path--focus 'query)
+  (traceforge-find-in-path--footer reason))
+
+(defun traceforge-find-in-path--send ()
+  "使用目前輸入條件在 Find 工具窗搜尋。"
+  (interactive)
+  (when traceforge-find-in-path--ready
+    (traceforge-find-in-path--history-hide)
+    (when (and traceforge-find-in-path--timer (bound-and-true-p traceforge-find-window-mode))
+      (cancel-timer traceforge-find-in-path--timer)
+      (traceforge-find-in-path--start traceforge-find-in-path--ticket))
+    (let ((reason (traceforge-find-in-path--send-blocker)))
+      (cond
+       (reason (traceforge-find-in-path--explain reason))
+       ((and traceforge-find-in-path--ticket (traceforge-find-in-path--enabled 'regexp))
+        (setq traceforge-find-in-path--waiting traceforge-find-in-path--ticket)
+        (add-hook 'pre-command-hook #'traceforge-find-in-path--interrupt)
+        (traceforge-find-in-path--footer "等待正規式驗證…"))
+       (t (traceforge-find-in-path--transfer))))))
+
 (defun traceforge-find-in-path--click (name)
   "操作 NAME 控制項。"
   (unless (eq name 'history) (traceforge-find-in-path--history-hide))
   (cond
    ((memq name traceforge-find-in-path--disabled) (traceforge-find-in-path--footer "尚未支援"))
+   ((eq name 'find-window)
+    (when (and traceforge-find-in-path--ready
+               (or (not (bound-and-true-p traceforge-find-window-mode))
+                   (not (traceforge-find-in-path--send-blocker))))
+      (traceforge-find-in-path--send)))
    ((eq name 'history)
     (if traceforge-find-in-path--history-index (traceforge-find-in-path--history-hide) (traceforge-find-in-path--history-show)))
    ((eq name 'browse) (traceforge-find-in-path--browse))

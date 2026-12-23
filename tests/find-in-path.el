@@ -1319,6 +1319,354 @@
     (should-not (tf-path-result-link tf-path-reset-label))
     (should-not (tf-path-result-link tf-path-recurse-label))))
 
+(require 'traceforge-find-window)
+
+(defconst tf-path-send-key "C-<return>" "重新搜尋完整結果。")
+(defconst tf-path-send-label "Open in Find Window" "底部的工具窗按鈕。")
+(defconst tf-path-send-empty "No search text entered" "空字串錯誤。")
+(defconst tf-path-send-error "Bad pattern" "模擬的搜尋失敗原因。")
+(defconst tf-path-send-valid '(:count 0 :rows nil) "有效但未命中的查詢回覆。")
+(defconst tf-path-send-bad (list :problem 'failed :message tf-path-send-error)
+  "沒有命中且失敗的查詢回覆。")
+
+(defmacro tf-path-dock (&rest body)
+  "在工作台啟用工具窗，執行 BODY，收集每次送出時的條件與焦點。"
+  (declare (indent 0))
+  `(tf-path
+     (let (calls)
+       (unwind-protect
+           (progn
+             (traceforge-find-window-mode 1)
+             (cl-letf (((symbol-function 'traceforge-find-window-search)
+                        (lambda (request scope)
+                          (push (list request scope (selected-window)
+                                      traceforge-find-in-path--frame (car traceforge-find-in-path--history)
+                                      (and (use-region-p) (tf-path-selected)))
+                                calls))))
+               ,@body))
+         (traceforge-find-window-mode -1)))))
+
+(defun tf-path-send (mouse)
+  "用快捷鍵或 MOUSE 所指定的滑鼠操作開啟工具窗。"
+  (if mouse (tf-path-click 'find-window) (tf-path-key tf-path-send-key)))
+
+(defun tf-path-sent (calls)
+  "確認 CALLS 中只出現一次還原焦點後的送出，傳回請求。"
+  (should (= 1 (length calls)))
+  (let ((call (car calls)))
+    (should-not (nth 3 call))
+    (should-not traceforge-find-in-path--frame)
+    (should (equal (nth 4 call) (traceforge-text-request-query (car call))))
+    (car call)))
+
+(ert-deftest tf-find-in-path-send-off ()
+  "未啟用工具窗時，快捷鍵與按鈕都只提示尚未支援。"
+  (tf-path
+    (tf-path-search)
+    (dolist (mouse '(nil t))
+      (tf-path-send mouse)
+      (tf-path-focused 'query)
+      (tf-path-has 'footer "尚未支援")
+      (should (equal (tf-path-text 'query) tf-path-word)))))
+
+(ert-deftest tf-find-in-path-send-shortcut ()
+  "所有窗格優先使用工具窗快捷鍵，覆蓋既有動作與前綴。"
+  (tf-path-dock
+    (traceforge-actions-copy "送出測試")
+    (dolist (key (list tf-path-send-key (concat tf-path-send-key " C-k")))
+      (traceforge-actions-bind tf-path-id (list tf-path-key key))
+      (tf-path-search)
+      (dolist (buffer (mapcar #'cdr traceforge-find-in-path--buffers))
+        (with-current-buffer buffer
+          (should (eq (key-binding (kbd tf-path-send-key)) #'traceforge-find-in-path--send))))
+      (tf-path-key tf-path-escape))))
+
+(ert-deftest tf-find-in-path-send-project ()
+  "以目前查詢送出，不使用反白歷史或目前命中。呼叫時窗格、選取和歷史已還原。"
+  (dolist (mouse '(nil t))
+    (tf-path-dock
+      (tf-path-memorize tf-path-missing)
+      (let ((origin (selected-window)))
+        (goto-char (point-min))
+        (push-mark (line-end-position) t t)
+        (tf-path-search)
+        (tf-path-key tf-path-down)
+        (tf-path-key tf-path-history-key)
+        (should (member tf-path-missing (tf-path-history-entries)))
+        (tf-path-send mouse)
+        (should (equal (tf-path-sent calls)
+                       (make-traceforge-text-request :directory root :query tf-path-word :limit 100)))
+        (should (eq 'project (cadar calls)))
+        (should (eq origin (nth 2 (car calls))))
+        (should (equal tf-path-welcome (nth 5 (car calls))))))))
+
+(ert-deftest tf-find-in-path-send-directory ()
+  "從目錄欄送出遮罩與全部篩選條件。"
+  (dolist (mouse '(nil t))
+    (tf-path-dock
+      (tf-path-search)
+      (dolist (name '(case word regexp directory recursive mask)) (tf-path-click name))
+      (tf-path-input tf-path-mask)
+      (tf-path-key tf-path-tab)
+      (tf-path-key tf-path-tab)
+      (tf-path-input folder)
+      (tf-path-wait)
+      (tf-path-focused 'directory)
+      (tf-path-send mouse)
+      (should (equal (tf-path-sent calls)
+                     (make-traceforge-text-request :directory folder :query tf-path-word :limit 100
+                                :case-sensitive t :word t :regexp t :top-only t :mask tf-path-mask)))
+      (should (eq 'directory (cadar calls))))))
+
+(ert-deftest tf-find-in-path-send-empty ()
+  "空文字按鈕停用，歷史反白後按快捷鍵仍驗證查詢欄。"
+  (tf-path-dock
+    (tf-path-memorize tf-path-word)
+    (tf-path-key tf-path-key)
+    (tf-path-input "")
+    (let ((before (tf-path-text 'footer)))
+      (tf-path-send t)
+      (should (equal before (tf-path-text 'footer))))
+    (tf-path-key tf-path-history-key)
+    (should (tf-path-menu))
+    (tf-path-send nil)
+    (should-not (tf-path-menu))
+    (tf-path-focused 'query)
+    (tf-path-has 'footer tf-path-send-empty)
+    (should-not calls)))
+
+(ert-deftest tf-find-in-path-send-known-error ()
+  "已知失敗且無命中時按鈕不動作，快捷鍵提示後可修改。"
+  (tf-path-dock
+    (cl-letf (((symbol-function 'traceforge-text-search-start)
+               (lambda (_ callback) (run-at-time 0 nil callback tf-path-send-bad))))
+      (tf-path-search)
+      (tf-path-has 'results tf-path-send-error)
+      (let ((before (tf-path-text 'footer)))
+        (tf-path-send t)
+        (should (equal before (tf-path-text 'footer))))
+      (tf-path-send nil)
+      (should-not calls)
+      (tf-path-focused 'query)
+      (tf-path-has 'footer tf-path-send-error))
+    (tf-path-input tf-path-missing)
+    (tf-path-wait)
+    (tf-path-send t)
+    (should (equal (traceforge-text-request-query (tf-path-sent calls)) tf-path-missing))))
+
+(ert-deftest tf-find-in-path-send-sync-error ()
+  "立即送出會先檢查最新目錄，不能採用前一查詢。"
+  (dolist (mouse '(nil t))
+    (tf-path-dock
+      (tf-path-search)
+      (tf-path-click 'directory)
+      (tf-path-focused 'directory)
+      (tf-path-input (expand-file-name "missing" root))
+      (should (timerp traceforge-find-in-path--timer))
+      (tf-path-send mouse)
+      (should-not calls)
+      (should-not traceforge-find-in-path--timer)
+      (tf-path-focused 'query)
+      (tf-path-has 'footer "目錄"))))
+
+(ert-deftest tf-find-in-path-send-literal ()
+  "非正規式不等候清單，連續空格仍是有效的查詢。"
+  (dolist (mouse '(nil t))
+    (tf-path-dock
+      (tf-path-key tf-path-key)
+      (let ((query "   ") sent stopped)
+        (cl-letf (((symbol-function 'traceforge-text-search-start)
+                   (lambda (request _) (setq sent request) 'running))
+                  ((symbol-function 'traceforge-text-search-cancel) (lambda (job) (setq stopped job))))
+          (tf-path-input query)
+          (when mouse (tf-path-wait-for (lambda () sent)))
+          (tf-path-send mouse)
+          (should (equal sent (tf-path-sent calls)))
+          (should (equal (traceforge-text-request-query sent) query))
+          (should (eq stopped 'running)))))))
+
+(ert-deftest tf-find-in-path-send-complete ()
+  "正常零筆、部分結果與略過內容都能重新送出。"
+  (dolist (mouse '(nil t))
+    (tf-path-dock
+      (tf-path-search)
+      (let* ((row (car traceforge-find-in-path--rows))
+             (partial (list :rows (list row) :count 2 :problem 'failed :message tf-path-send-error)))
+        (tf-path-key tf-path-escape)
+        (dolist (reply (list tf-path-send-valid partial '(:count 0 :skipped 1)))
+          (cl-letf (((symbol-function 'traceforge-text-search-start)
+                     (lambda (_ callback) (run-at-time 0 nil callback reply))))
+            (setq calls nil)
+            (tf-path-search)
+            (tf-path-send mouse)
+            (should (equal (traceforge-text-request-query (tf-path-sent calls)) tf-path-word))))))))
+
+(defmacro tf-path-regexp (&rest body)
+  "以可控制回覆時機的正規式查詢執行 BODY。"
+  (declare (indent 0))
+  `(tf-path-dock
+     (tf-path-memorize tf-path-missing)
+     (let (answer stopped)
+       (cl-letf (((symbol-function 'traceforge-text-search-start)
+                  (lambda (_ callback) (setq answer callback) 'pending))
+                 ((symbol-function 'traceforge-text-search-cancel)
+                  (lambda (job) (setq stopped job))))
+         (tf-path-key tf-path-key)
+         (tf-path-input tf-path-word)
+         (tf-path-click 'regexp)
+         ,@body))))
+
+(defun tf-path-reply (callback reply focused)
+  "以 FOCUSED 指定視窗焦點狀態，將 REPLY 送到 CALLBACK。"
+  (should (functionp callback))
+  (cl-letf (((symbol-function 'frame-focus-state) (lambda (&optional _) focused)))
+    (funcall callback reply)))
+
+(defun tf-path-next-command (key)
+  "執行 KEY，模擬命令迴圈的操作前通知。"
+  (let ((this-command (key-binding (kbd key))) (last-input-event (aref (kbd key) 0)))
+    (run-hooks 'pre-command-hook)
+    (tf-path-key key)))
+
+(ert-deftest tf-find-in-path-send-wait ()
+  "等待正規式驗證，連按兩次也只送一次，不畫彈窗預覽。"
+  (dolist (mouse '(nil t))
+    (tf-path-regexp
+      (when mouse (tf-path-wait-for (lambda () answer)))
+      (tf-path-send mouse)
+      (should answer)
+      (should-not calls)
+      (should-not stopped)
+      (tf-path-has 'footer "等待")
+      (tf-path-next-command tf-path-send-key)
+      (let ((row (make-traceforge-text-row :file file :line 2 :text tf-path-line :ranges '((4 . 9))))
+            rendered)
+        (cl-letf (((symbol-function 'traceforge-text-preview-render) (lambda (&rest _) (setq rendered t))))
+          (tf-path-reply answer (list :rows (list row) :count 1) t)
+          (should-not rendered)))
+      (should (traceforge-text-request-regexp (tf-path-sent calls)))
+      (should-not stopped))))
+
+(ert-deftest tf-find-in-path-send-invalid ()
+  "正規式驗證失敗時保留查詢欄並提示原因。"
+  (dolist (mouse '(nil t))
+    (tf-path-regexp
+      (tf-path-send mouse)
+      (tf-path-reply answer tf-path-send-bad t)
+      (should-not calls)
+      (tf-path-focused 'query)
+      (tf-path-has 'footer tf-path-send-error)
+      (tf-path-has 'results tf-path-send-error))))
+
+(ert-deftest tf-find-in-path-send-stale ()
+  "修改條件或關閉彈窗後，舊查詢即使有回覆也不得再送出。"
+  (dolist (change '(query option close))
+    (tf-path-regexp
+      (tf-path-send nil)
+      (should (functionp answer))
+      (pcase change
+        ('query (tf-path-input tf-path-missing))
+        ('option (tf-path-click 'word))
+        ('close (tf-path-key tf-path-escape)))
+      (should (eq stopped 'pending))
+      (tf-path-reply answer tf-path-send-valid t)
+      (should-not calls)
+      (if (eq change 'close) (should-not traceforge-find-in-path--frame) (tf-path-focused 'query)))))
+
+(ert-deftest tf-find-in-path-send-interrupted ()
+  "其他命令、切換欄位、開啟歷史或離開應用程式時，只取消送出，保留搜尋。"
+  (dolist (action (list tf-path-down tf-path-tab tf-path-history-key nil))
+    (tf-path-regexp
+      (when (equal action tf-path-tab)
+        (tf-path-click 'mask)
+        (tf-path-key tf-path-tab))
+      (tf-path-send t)
+      (should (functionp answer))
+      (when action (tf-path-next-command action))
+      (tf-path-reply answer tf-path-send-valid (and action t))
+      (should-not calls)
+      (should-not stopped)
+      (should-not traceforge-find-in-path--job)
+      (tf-path-has 'results tf-path-empty)
+      (when (equal action tf-path-history-key) (should (tf-path-menu)))
+      (tf-path-focused (if (equal action tf-path-tab) 'mask 'query)))))
+
+(ert-deftest tf-find-in-path-send-failure ()
+  "關窗後才發生的送出錯誤仍有診斷，不向行程回呼拋出錯誤。"
+  (tf-path-regexp
+    (tf-path-send nil)
+    (cl-letf (((symbol-function 'traceforge-find-window-search)
+               (lambda (&rest _) (user-error "%s" tf-path-send-error))))
+      (tf-path-reply answer tf-path-send-valid t))
+    (should-not traceforge-find-in-path--frame)
+    (should (string-search tf-path-send-error (or (current-message) "")))))
+
+(ert-deftest tf-find-in-path-send-live ()
+  "用真實 rg 從彈窗的前一百筆重新查詢全部一百二十筆，聚焦首筆。"
+  (tf-path
+    (let ((lines (apply #'concat (make-list 120 (concat tf-path-word "\n")))))
+      (tf-path-create file lines)
+      (unwind-protect
+          (progn
+            (traceforge-find-window-mode 1)
+            (tf-path-search)
+            (should (= 100 (length traceforge-find-in-path--rows)))
+            (tf-path-key tf-path-down)
+            (tf-path-send nil)
+            (should-not traceforge-find-in-path--frame)
+            (tf-path-wait-for (lambda () (buffer-live-p traceforge-find-window--tree)))
+            (should (eq (window-buffer (selected-window)) traceforge-find-window--tree))
+            (with-current-buffer traceforge-find-window--tree (should (string-search "120 results" (buffer-string))))
+            (with-current-buffer traceforge-find-window--preview
+              (should (equal (buffer-string) lines))
+              (should (= 1 (line-number-at-pos)))))
+        (traceforge-find-window-mode -1)))))
+
+(ert-deftest tf-find-in-path-send-button ()
+  "按鈕與提示在不同區域，點擊灰色提示不送出。"
+  (tf-path-dock
+    (tf-path-search)
+    (redisplay t)
+    (let* ((buffer (tf-path-buffer 'footer)) (window (get-buffer-window buffer t))
+           (hint (with-current-buffer buffer (goto-char (point-min)) (search-forward "Ctrl+Enter")
+                                      (match-beginning 0)))
+           (start (with-current-buffer buffer
+                    (text-property-any (point-min) (point-max) 'traceforge-control 'find-window)))
+           (label (with-current-buffer buffer (goto-char (point-min)) (search-forward tf-path-send-label)
+                                       (match-beginning 0))))
+      (should (get-text-property label 'mouse-face buffer))
+      (should-not (get-text-property hint 'traceforge-control buffer))
+      (dolist (pair (list (cons hint 393) (cons start 462)))
+        (let* ((pos (posn-at-point (car pair) window))
+               (left (car (posn-x-y pos))))
+          (should (<= (abs (- left (traceforge-popup-px (cdr pair)))) (traceforge-popup-px 4)))))
+      (tf-path-event buffer hint 'mouse-1)
+      (should-not calls)
+      (tf-path-focused 'query)
+      (tf-path-event buffer label 'mouse-1)
+      (tf-path-sent calls))))
+
+(ert-deftest tf-find-in-path-send-margin ()
+  "按鈕右側與下方的空白不能沿用按鈕的點擊動作。"
+  (tf-path-dock
+    (tf-path-search)
+    (redisplay t)
+    (let* ((buffer (tf-path-buffer 'footer)) (window (get-buffer-window buffer t))
+           (end (with-current-buffer buffer (1- (point-max))))
+           (width (window-pixel-width window)) (height (window-pixel-height window)))
+      (dolist (offset '((11 . 20) (106 . 3)))
+        (let* ((x (- width (traceforge-popup-px (car offset))))
+               (y (- height (traceforge-popup-px (cdr offset))))
+               (pos (posn-point (posn-at-x-y x y window))))
+          (should (integerp pos))
+          (tf-path-event buffer pos 'mouse-1)
+          (should-not calls)
+          (tf-path-focused 'query)))
+      (dolist (property '(traceforge-control keymap mouse-face pointer))
+        (should-not (get-text-property end property buffer)))
+      (tf-path-click 'find-window)
+      (tf-path-sent calls))))
+
 (defun tf-find-in-path-run ()
   "在原生 Windows 視窗執行跨檔搜尋測試。"
   (prefer-coding-system 'utf-8)

@@ -611,6 +611,239 @@
     (should (buffer-live-p output))
     (should-not (window-live-p traceforge-workbench--extension))))
 
+(defmacro tf-wb-fields (&rest body)
+  "提供兩個獨立輸入欄、編輯視窗及通知紀錄，再執行 BODY。"
+  (declare (indent 0))
+  `(let* ((query (generate-new-buffer " tf-query"))
+          (replacement (generate-new-buffer " tf-replacement"))
+          (editor (selected-window))
+          (events nil)
+          (traceforge-workbench-bar-hook (list (lambda (buffer) (push buffer events)))))
+     (unwind-protect
+         (progn ,@body)
+       (dolist (field (list query replacement))
+         (when (buffer-live-p field) (kill-buffer field))))))
+
+(defun tf-wb-check-bar (height)
+  "核對分頁及輸入列的邏輯高度 HEIGHT，容許四像素誤差。"
+  (redisplay t)
+  (let* ((editor (traceforge-workbench-editor-window))
+         (scale (/ (aref (font-info "Segoe UI-12") 2) 16.0))
+         (tabs (/ (window-tab-line-height) scale))
+         (total (/ (- (window-pixel-top editor) (window-pixel-top)) scale)))
+    (should (<= (abs (- tabs 42)) 4))
+    (should (zerop (window-tab-line-height editor)))
+    (should (<= (abs (- total tabs height)) 4))
+    (should (= (window-pixel-left) (window-pixel-left editor)))
+    (should (= (window-pixel-width) (window-pixel-width editor)))))
+
+(defconst tf-wb-one-row 44 "單欄高度。")
+(defconst tf-wb-two-rows 78 "雙欄合計高度。")
+
+(ert-deftest tf-workbench-bar-layout ()
+  "切換欄位數，保留分頁位置、主欄視窗和內容。"
+  (tf-workspace t
+    (tf-wb-fields
+      (should (eq editor (traceforge-workbench-editor-window)))
+      ;; 等待第一次重繪套用工作台頂欄高度，再記錄分頁頂點。
+      (redisplay t)
+      (let ((top (window-pixel-top))
+            (bar (traceforge-workbench-show-bar query)))
+        (should (eq bar (selected-window)))
+        (should (eq query (current-buffer)))
+        (insert "Hello")
+        (tf-wb-check-bar tf-wb-one-row)
+        (should (eq bar (traceforge-workbench-show-bar query replacement)))
+        (should (get-buffer-window replacement))
+        (tf-wb-check-bar tf-wb-two-rows)
+        (should (eq bar (traceforge-workbench-show-bar query)))
+        (should-not (get-buffer-window replacement))
+        (should (= top (window-pixel-top)))
+        (tf-wb-check-bar tf-wb-one-row)
+        (traceforge-workbench-hide-bar)
+        (redisplay t)
+        (should (eq editor (selected-window)))
+        (should (> (window-tab-line-height) 0))
+        (should-not (window-live-p bar))
+        (should (equal (with-current-buffer query (buffer-string)) "Hello"))
+        (should-not events)))))
+
+(ert-deftest tf-workbench-bar-change ()
+  "原地換欄，原欄位停用後不再影響顯示，最終還原分頁參數。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((format '("保留")))
+        (set-window-parameter editor 'tab-line-format format)
+        (let ((bar (traceforge-workbench-show-bar query)))
+          (should (eq bar (traceforge-workbench-show-bar replacement)))
+          (should (eq replacement (current-buffer)))
+          (kill-buffer query)
+          (should (window-live-p bar))
+          (traceforge-workbench-hide-bar)
+          (should (equal format (window-parameter editor 'tab-line-format))))))))
+
+(ert-deftest tf-workbench-bar-tabs ()
+  "使用輸入列實際分頁的回呼切換及關檔，通知只跟隨使用中的檔案。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((one (current-buffer)))
+        (rename-buffer "百分%檔案" t)
+        (traceforge-workbench-open other)
+        (let ((two (current-buffer))
+              (bar (traceforge-workbench-show-bar query)))
+          (redisplay t)
+          (let ((tabs (funcall tab-line-tabs-function)))
+            (should (string-search "百分%檔案" (alist-get 'name (car tabs))))
+            (should-not (assq 'buffer (car tabs)))
+            (should (alist-get 'selected (cadr tabs)))
+            (funcall (alist-get 'select (car tabs)))
+            (should (eq one (window-buffer editor)))
+            (should (eq query (window-buffer bar)))
+            (funcall (alist-get 'select (car tabs)))
+            (funcall (alist-get 'close (cadr tabs)))
+            (should-not (buffer-live-p two))
+            (should (equal events (list one)))
+            (funcall (alist-get 'close (car tabs)))
+            (should (equal events (list nil one)))
+            (should-not (window-live-p bar))
+            (should (eq major-mode 'traceforge-workbench-welcome-mode))))))))
+
+(ert-deftest tf-workbench-bar-close ()
+  "取消關檔保持焦點，確認關檔後通知下一份文件。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((one (current-buffer)))
+        (traceforge-workbench-open other)
+        (insert "改")
+        (traceforge-workbench-show-bar query)
+        (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'cancel)))
+          (tf-wb-key "C-<f4>"))
+        (should (eq query (current-buffer)))
+        (should (buffer-modified-p (window-buffer editor)))
+        (should-not events)
+        (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'discard)))
+          (tf-wb-key "C-<f4>"))
+        (should (equal events (list one)))
+        (should (eq one (window-buffer editor)))
+        (should (get-buffer-window query))))))
+
+(ert-deftest tf-workbench-bar-columns ()
+  "既有側欄與之後才建立的側欄都跨越整組編輯區。"
+  (tf-wb-extension
+    (tf-wb-fields
+      (traceforge-workbench-show-tool "Output" output)
+      (traceforge-workbench-show-bar query replacement)
+      (tf-wb-check-bar tf-wb-two-rows)
+      (tf-wb-key "M-1")
+      (should (eq (current-buffer) traceforge-workbench--tree))
+      (tf-wb-key "M-1")
+      (traceforge-workbench-show-tool "Inspect" inspect)
+      (should (= (window-pixel-top) (window-pixel-top (get-buffer-window query))))
+      (tf-wb-key "M-1")
+      (should (= (window-pixel-top) (window-pixel-top (get-buffer-window query))))
+      (traceforge-workbench-show-tool "Output" output)
+      (should (= (window-pixel-top) (window-pixel-top (get-buffer-window query))))
+      (select-window (get-buffer-window query))
+      (tf-wb-check-bar tf-wb-two-rows)
+      (traceforge-workbench-hide-bar)
+      (should (window-live-p traceforge-workbench--project))
+      (should (get-buffer-window output)))))
+
+(ert-deftest tf-workbench-bar-resize ()
+  "視窗有足夠空間時，增高主視窗不應拉高輸入列。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((width (frame-width)) (height (frame-height)))
+        (unwind-protect
+            (progn
+              (traceforge-workbench-show-bar query replacement)
+              (set-frame-size nil width (+ height 12))
+              (sit-for 0.1)
+              (tf-wb-check-bar tf-wb-two-rows))
+          (set-frame-size nil width height))))))
+
+(ert-deftest tf-workbench-bar-invalid ()
+  "不能占用檔案、已刪除或工作台保留的緩衝區，不能共用欄位。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((file (current-buffer)) (bar (traceforge-workbench-show-bar query)))
+        (kill-buffer replacement)
+        (dolist (bad (list query file replacement traceforge-workbench--tree))
+          (should-error (traceforge-workbench-show-bar query bad) :type 'user-error))
+        (should-error (traceforge-workbench-show-bar nil) :type 'user-error)
+        (should (eq bar (selected-window)))
+        (should (eq query (current-buffer)))
+        (should (eq file (window-buffer editor)))
+        (should-not events)))))
+
+(ert-deftest tf-workbench-bar-no-file ()
+  "空白工作區保持原布局。"
+  (tf-workspace nil
+    (with-temp-buffer
+      (let ((before (window-list)))
+        (should-error (traceforge-workbench-show-bar (current-buffer)) :type 'user-error)
+        (should (equal before (window-list)))))))
+
+(ert-deftest tf-workbench-bar-small ()
+  "實際縮至編輯區僅餘一到兩行時，不能再增加第二欄。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let ((bar (traceforge-workbench-show-bar query))
+            (width (frame-pixel-width)) (height (frame-pixel-height)))
+        (unwind-protect
+            (progn
+              (redisplay t)
+              (set-frame-size nil width
+                              (+ (- height (window-body-height editor t))
+                                 (* 2 (frame-char-height))) t)
+              (sit-for 0.2)
+              (tf-wb-check-bar tf-wb-one-row)
+              (should-error (traceforge-workbench-show-bar query replacement) :type 'user-error)
+              (should (eq (selected-window) bar))
+              (should-not (get-buffer-window replacement))
+              (tf-wb-check-bar tf-wb-one-row))
+          (set-frame-size nil width height t)
+          (sit-for 0.2))))))
+
+(ert-deftest tf-workbench-bar-erroneous-hook ()
+  "結束通知失敗不能阻止關閉最後一份檔案。"
+  (tf-workspace t
+    (tf-wb-fields
+      (traceforge-workbench-show-bar query)
+      (add-hook 'traceforge-workbench-bar-hook (lambda (_) (error "通知錯誤")) 90)
+      (traceforge-workbench-close)
+      (should-not (traceforge-workbench-tabs))
+      (should-not (get-buffer-window query))
+      (should (eq major-mode 'traceforge-workbench-welcome-mode)))))
+
+(ert-deftest tf-workbench-bar-kill ()
+  "任一輸入欄消失時回到編輯器，保留其他緩衝區。"
+  (dolist (primary '(nil t))
+    (tf-workspace t
+      (tf-wb-fields
+        (let ((bar (traceforge-workbench-show-bar query replacement)))
+          (kill-buffer (if primary query replacement))
+          (redisplay t)
+          (should-not (window-live-p bar))
+          (should-not (get-buffer-window replacement))
+          (should (buffer-live-p (if primary replacement query)))
+          (should (eq editor (selected-window)))
+          (should (> (window-tab-line-height) 0))
+          (should (equal events '(nil))))))))
+
+(ert-deftest tf-workbench-bar-stop ()
+  "停用通知內收合或出錯均能還原工作台，欄位留給呼叫端。"
+  (tf-workspace t
+    (tf-wb-fields
+      (traceforge-workbench-show-bar query)
+      (add-hook 'traceforge-workbench-bar-hook
+                (lambda (_) (traceforge-workbench-hide-bar) (error "通知錯誤")) 90)
+      (traceforge-workbench-stop)
+      (should (equal events '(nil)))
+      (should-not (get-buffer-window query))
+      (should (buffer-live-p query))
+      (should-not (traceforge-workbench-editor-window)))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

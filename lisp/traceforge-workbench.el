@@ -9,6 +9,10 @@
 (require 'tab-bar)
 (require 'tab-line)
 
+(defvar traceforge-workbench-bar-hook nil "輸入列顯示中，切換文件或結束時接收新文件或 nil。")
+(defvar traceforge-workbench--bar nil "依序排列的輸入欄視窗。")
+(defvar traceforge-workbench--bar-file nil "目前輸入列對應的檔案。")
+(defvar traceforge-workbench--bar-format nil "編輯視窗原先的分頁參數。")
 (defvar traceforge-workbench--width nil "上次完成配置時的主視窗寬度。")
 (defvar traceforge-workbench--root nil "目前專案的根目錄。")
 (defvar traceforge-workbench--editor nil "顯示檔案或操作提示的主視窗。")
@@ -299,6 +303,9 @@
   (unless (memq buffer traceforge-workbench--tabs)
     (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
   (traceforge-workbench--decorate)
+  (when (and traceforge-workbench--bar-file (not (eq buffer traceforge-workbench--bar-file)))
+    (setq traceforge-workbench--bar-file buffer)
+    (traceforge-workbench--notify-bar buffer))
   (force-mode-line-update t))
 
 (defun traceforge-workbench-open (file)
@@ -316,6 +323,7 @@
 
 (defun traceforge-workbench--welcome ()
   "在編輯區顯示實際可用的操作。"
+  (traceforge-workbench--finish-bar)
   (traceforge-workbench-focus)
   (let ((welcome (or (seq-find (lambda (buf)
                                  (and (buffer-live-p buf)
@@ -438,13 +446,18 @@
     (delete-window traceforge-workbench--extension))
   (setq traceforge-workbench--extension nil))
 
+(defun traceforge-workbench--column ()
+  "取得包含編輯器與輸入列的整欄，讓左右工具窗占滿高度。"
+  (if traceforge-workbench--bar (window-parent traceforge-workbench--editor)
+    traceforge-workbench--editor))
+
 (defun traceforge-workbench--tool-window (side)
   "於編輯區 SIDE 建立擴充工具窗，左側與 Project 共用位置。"
   (traceforge-workbench--hide-extension)
   (when (eq side 'left) (traceforge-workbench--hide-project))
   (let ((width (min (traceforge-workbench--px 315)
                     (floor (* 0.43 (window-pixel-width traceforge-workbench--editor))))))
-    (split-window traceforge-workbench--editor (- width) side t)))
+    (split-window (traceforge-workbench--column) (- width) side t)))
 
 (defun traceforge-workbench-toggle-tool (name buffer)
   "透過快捷鍵切換工具 NAME 的 BUFFER。"
@@ -506,7 +519,7 @@
   (unless (window-live-p traceforge-workbench--project)
     (let* ((width (min (traceforge-workbench--px 315)
                        (floor (* 0.43 (window-pixel-width traceforge-workbench--editor)))))
-           (window (split-window traceforge-workbench--editor (- width) 'left t)))
+           (window (split-window (traceforge-workbench--column) (- width) 'left t)))
       (setq traceforge-workbench--project window)
       (set-window-buffer window traceforge-workbench--tree)
       (set-window-dedicated-p window t)
@@ -697,6 +710,7 @@
   "卸下工作台，還原原視窗和操作方式，保留所有檔案。"
   (interactive)
   (when traceforge-workbench--previous
+    (traceforge-workbench--finish-bar)
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
     (setq traceforge-workbench--width nil traceforge-workbench--extension nil)
@@ -720,5 +734,156 @@
     (setq traceforge-workbench--installed nil traceforge-workbench--previous nil
           traceforge-workbench--buffers nil traceforge-workbench--tabs nil
           traceforge-workbench--project nil traceforge-workbench--root nil)))
+(defun traceforge-workbench-editor-window ()
+  "回傳工作台編輯視窗，未啟動時回傳 nil。"
+  (and traceforge-workbench--previous (window-live-p traceforge-workbench--editor)
+       traceforge-workbench--editor))
+
+(defun traceforge-workbench--check-bar (primary secondary)
+  "確認目前可在檔案上方顯示 PRIMARY 與 SECONDARY。"
+  (let ((editor (traceforge-workbench-editor-window)))
+    (unless (and editor (memq (window-buffer editor) (traceforge-workbench-tabs)))
+      (user-error "請先開啟檔案")))
+  (when (eq primary secondary) (user-error "請使用不同輸入欄"))
+  (dolist (field (if secondary (list primary secondary) (list primary)))
+    (unless (and (buffer-live-p field) (not (buffer-file-name field))
+                 (not (memq field traceforge-workbench--buffers)))
+      (user-error "無效的輸入欄"))))
+
+(defconst traceforge-workbench--primary-height 86 "包含分頁的主欄邏輯高度。")
+(defconst traceforge-workbench--secondary-height 34 "第二欄的邏輯高度。")
+
+(defun traceforge-workbench--room (secondary)
+  "顯示欄位後須保留狀態列和至少三行編輯空間，SECONDARY 指定第二欄。"
+  (let* ((editor traceforge-workbench--editor)
+         (top (if traceforge-workbench--bar 0 traceforge-workbench--primary-height))
+         (extra (if (and secondary (not (cadr traceforge-workbench--bar)))
+                    traceforge-workbench--secondary-height 0))
+         (required (+ (traceforge-workbench--px (+ top extra))
+                      (window-mode-line-height editor)
+                      (* 3 (frame-char-height (window-frame editor))))))
+    (when (and (> (+ top extra) 0) (< (window-pixel-height editor) required))
+      (user-error "視窗高度不足，請先放大視窗"))))
+
+(defun traceforge-workbench--new-row (height)
+  "緊貼編輯區上方新增邏輯高度 HEIGHT 的輸入欄。"
+  (let* ((window-resize-pixelwise t)
+         (window-combination-limit nil)
+         (row (split-window traceforge-workbench--editor
+                            (- (traceforge-workbench--px height)) 'above t)))
+    (set-window-fringes row 0 0)
+    (set-window-parameter row 'mode-line-format 'none)
+    (set-window-parameter row 'header-line-format 'none)
+    (set-window-parameter row 'no-other-window t)
+    row))
+
+(defvar-local traceforge-workbench--field-state nil "顯示輸入欄前的區域設定。")
+
+(defun traceforge-workbench--notify-bar (file)
+  "通知各接收端目前的 FILE，個別通知失敗不能中斷關檔。"
+  (run-hook-wrapped
+   'traceforge-workbench-bar-hook
+   (lambda (fn)
+     (condition-case failure
+         (funcall fn file)
+       ((error quit) (message "輸入列通知失敗  %s" (error-message-string failure))))
+     nil)))
+
+(defun traceforge-workbench--finish-bar ()
+  "結束目前輸入並確保還原分頁，通知內可主動收合。"
+  (when traceforge-workbench--bar-file
+    (setq traceforge-workbench--bar-file nil)
+    (unwind-protect
+        (traceforge-workbench--notify-bar nil)
+      (traceforge-workbench-hide-bar))))
+
+(defun traceforge-workbench--release-row (row)
+  "卸下 ROW 的顯示設定與關閉掛鉤。"
+  (when (window-live-p row)
+    (with-current-buffer (window-buffer row)
+      (remove-hook 'kill-buffer-hook #'traceforge-workbench--finish-bar t)
+      (pcase-dolist (`(,name ,local ,value) traceforge-workbench--field-state)
+        (if local (set (make-local-variable name) value) (kill-local-variable name)))
+      (setq traceforge-workbench--field-state nil))))
+
+(defun traceforge-workbench--bar-tab (file)
+  "把輸入列上的 FILE 分頁操作導向中央編輯視窗。"
+  `((name . ,(traceforge-workbench--tab-name file nil))
+    (selected . ,(eq file traceforge-workbench--bar-file))
+    (select . ,(lambda () (traceforge-workbench--select file)))
+    (close . ,(lambda () (traceforge-workbench-close file)))))
+
+(defun traceforge-workbench--bar-tabs ()
+  "建立輸入列專用的分頁，避免直接在欄位視窗切換檔案。"
+  (mapcar #'traceforge-workbench--bar-tab (traceforge-workbench-tabs)))
+
+(defun traceforge-workbench--prepare-field (primary)
+  "暫存目前欄位的顯示設定，PRIMARY 非空時用於分頁。"
+  (setq traceforge-workbench--field-state
+        (mapcar (lambda (name) (list name (local-variable-p name) (symbol-value name)))
+                '(tab-line-tabs-function tab-line-separator tab-line-new-button-show
+                  tab-line-close-button-show window-size-fixed)))
+  (setq-local window-size-fixed 'height)
+  (traceforge-actions-suspend nil)
+  (add-hook 'kill-buffer-hook #'traceforge-workbench--finish-bar nil t)
+  (when primary
+    (setq-local tab-line-tabs-function #'traceforge-workbench--bar-tabs
+                tab-line-separator (traceforge-workbench--space 4 42)
+                tab-line-close-button-show t tab-line-new-button-show nil)))
+
+(defun traceforge-workbench--set-row (row buffer primary)
+  "在 ROW 顯示 BUFFER，PRIMARY 非空時顯示分頁。"
+  (set-window-dedicated-p row nil)
+  (set-window-buffer row buffer)
+  (set-window-dedicated-p row t)
+  (set-window-parameter row 'tab-line-format (if primary '(:eval (tab-line-format)) 'none))
+  (with-current-buffer buffer (traceforge-workbench--prepare-field primary)))
+
+(defun traceforge-workbench--rows (secondary)
+  "備妥輸入欄視窗，需要 SECONDARY 時分割第二欄，失敗則撤銷新視窗。"
+  (let ((top (car traceforge-workbench--bar))
+        (bottom (cadr traceforge-workbench--bar))
+        ready)
+    (unwind-protect
+        (progn
+          (unless top
+            (setq top (traceforge-workbench--new-row traceforge-workbench--primary-height)))
+          (when (and secondary (not bottom))
+            (setq bottom (traceforge-workbench--new-row traceforge-workbench--secondary-height)))
+          (setq ready (if secondary (list top bottom) (list top))))
+      (unless (or ready traceforge-workbench--bar (not (window-live-p top)))
+        (delete-window top)))))
+
+(defun traceforge-workbench-show-bar (primary &optional secondary)
+  "聚焦主欄 PRIMARY，回傳其視窗。省略 SECONDARY 時只顯示主欄。
+兩欄須是專用的非檔案緩衝區。顯示欄位會啟用其工作台動作。"
+  (traceforge-workbench--check-bar primary secondary)
+  (traceforge-workbench--room secondary)
+  (let ((editor traceforge-workbench--editor)
+        (rows (traceforge-workbench--rows secondary))
+        (bottom (cadr traceforge-workbench--bar)))
+    (unless traceforge-workbench--bar
+      (setq traceforge-workbench--bar-format (window-parameter editor 'tab-line-format)
+            traceforge-workbench--bar-file (window-buffer editor))
+      (set-window-parameter editor 'tab-line-format 'none))
+    ;; 移除第二欄時主欄仍須維持固定高度，讓編輯器取回多出的空間。
+    (when bottom (traceforge-workbench--release-row bottom))
+    (when (and bottom (not secondary)) (delete-window bottom))
+    (when traceforge-workbench--bar (traceforge-workbench--release-row (car rows)))
+    (setq traceforge-workbench--bar rows)
+    (traceforge-workbench--set-row (car rows) primary t)
+    (when secondary (traceforge-workbench--set-row (cadr rows) secondary nil))
+    (select-window (car rows))))
+
+(defun traceforge-workbench-hide-bar ()
+  "收起輸入列並聚焦編輯區。"
+  (when traceforge-workbench--bar
+    (traceforge-workbench-focus)
+    (set-window-parameter traceforge-workbench--editor 'tab-line-format traceforge-workbench--bar-format)
+    (mapc #'traceforge-workbench--release-row traceforge-workbench--bar)
+    (dolist (window traceforge-workbench--bar)
+      (when (window-live-p window) (delete-window window)))
+    (setq traceforge-workbench--bar nil traceforge-workbench--bar-file nil)))
+
 (provide 'traceforge-workbench)
 ;;; traceforge-workbench.el ends here

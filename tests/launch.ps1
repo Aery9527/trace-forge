@@ -36,6 +36,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-text-search.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-popup.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-search.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find-in-path.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
@@ -238,6 +239,29 @@ Test-LaunchCase '缺少 rg 時檔案與專案樹都能使用導覽快捷鍵' {
         }
     }
 }
+Test-LaunchCase '缺少 rg 時檔案與專案樹都能使用跨檔搜尋快捷鍵' {
+    foreach ($options in @(@{ args = $fromFile }, @{ args = @() })) {
+        $view = Read-LaunchWindow $options.args
+        if (!$view.path.defaults -or !$view.navigation -or $view.navigation.hasRg -or $view.diagnostic) {
+            throw '無 rg 的預設跨檔搜尋鍵位錯誤'
+        }
+    }
+}
+Test-LaunchCase '還原個人跨檔搜尋快捷鍵與解除綁定' {
+    $template = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["FindInPath"KEY]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $template.Replace('KEY', ',"C-k C-f"'))
+        $mapped = Read-LaunchWindow $fromFile
+        [IO.File]::WriteAllText($settings, $template.Replace('KEY', ''))
+        $cleared = Read-LaunchWindow $fromFile
+        if (!$mapped.path.custom -or $mapped.diagnostic -or !$cleared.path.unbound -or $cleared.diagnostic) {
+            throw '跨檔搜尋改鍵或解除綁定未還原'
+        }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
+
 Test-LaunchCase '還原個人導覽快捷鍵與解除綁定' {
     $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["GotoFile","C-k C-u"],["RecentFiles"],["GotoClass","C-k C-l"],["GotoSymbol"]]]]]}'
     try {
@@ -250,7 +274,7 @@ Test-LaunchCase '還原個人導覽快捷鍵與解除綁定' {
         [IO.File]::Delete($settings)
     }
 }
-$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e' }
+$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e'; FindInPath='C-S-f' }
 foreach ($entry in $navigationKeys.GetEnumerator()) {
     Test-LaunchCase "舊設定占用 $($entry.Key) 鍵位時提示衝突並保留原檔" {
         $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","KEY"]]]]]}'.Replace('KEY', $entry.Value)
@@ -259,6 +283,7 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
             $view = Read-LaunchWindow $fromFile
             if (!$view.settings -or !$view.navigation.defaults -or !$view.skip -or $view.windows -ne 4 -or
                 ($entry.Key -in 'GotoClass', 'GotoSymbol' -and !$view.navigation.symbols) -or
+                ($entry.Key -eq 'FindInPath' -and !$view.path.defaults) -or
                 $view.appearance.theme -ne 'Islands Dark' -or [IO.File]::ReadAllText($settings) -cne $data -or
                 $view.diagnostic -notmatch $entry.Key -or $view.diagnostic -notmatch 'ShowSettings' -or
                 $view.diagnostic -notmatch $entry.Value) { throw "導覽衝突處理失敗 $($view.diagnostic)" }
@@ -268,6 +293,25 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
         }
     }
 }
+foreach ($stage in '載入', '啟用') {
+    Test-LaunchCase "跨檔搜尋${stage}失敗時顯示原因" {
+        $module = Join-Path $temp 'lisp/traceforge-find-in-path.el'
+        $source = [IO.File]::ReadAllText($module)
+        $reason = "跨檔搜尋${stage}失敗"
+        $fault = '(error "' + $reason + '")'
+        if ($stage -eq '啟用') { $fault = '(defun traceforge-find-in-path-mode (_) ' + $fault + ')' }
+        try {
+            [IO.File]::AppendAllText($module, [Environment]::NewLine + $fault)
+            $view = Read-LaunchWindow $fromFile
+            if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch $reason -or $view.windows -ne 1) {
+                throw "主視窗未顯示 $reason"
+            }
+        } finally {
+            [IO.File]::WriteAllText($module, $source)
+        }
+    }
+}
+
 Test-LaunchCase '文件符號載入失敗時顯示原因' {
     $module = Join-Path $temp 'lisp/traceforge-symbols.el'
     $source = [IO.File]::ReadAllText($module)

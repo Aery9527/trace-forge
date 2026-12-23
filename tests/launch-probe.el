@@ -56,6 +56,17 @@
                          (eq (key-binding (kbd "C-e")) #'ignore))
             :hasRg (executable-find "rg")))))
 
+(defun traceforge-test-find-in-path ()
+  "核對跨檔搜尋是否啟用，以及改鍵後原鍵位是否已攔截。"
+  (when (and (bound-and-true-p traceforge-find-in-path-mode)
+             (assoc "FindInPath" (traceforge-actions-catalog)))
+    (let ((keys (traceforge-actions-keys "FindInPath"))
+          (blocked (eq (key-binding (kbd "C-S-f")) #'ignore)))
+      (list :defaults (traceforge-test-default-keys '(("FindInPath" "C-S-f")))
+            :custom (and blocked (equal keys '("C-k C-f"))
+                         (traceforge-test-action-key "FindInPath" "C-k C-f"))
+            :unbound (and blocked (null keys))))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (when (equal (getenv "TF_APPLY") "yes")
@@ -72,6 +83,7 @@
                  (list :pid (emacs-pid) :gui window-system
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
+                       :path (traceforge-test-find-in-path)
                        :message (current-message)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)

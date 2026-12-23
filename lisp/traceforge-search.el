@@ -5,6 +5,7 @@
 (require 'traceforge-plugins)
 (require 'traceforge-workbench)
 (require 'traceforge-symbols)
+(require 'traceforge-text-search)
 
 (defconst traceforge-search--commands
   '(("SearchEverywhere" all) ("GotoClass" classes "C-n")
@@ -242,23 +243,6 @@
   (traceforge-search-close)
   (traceforge-actions-execute id))
 
-(defun traceforge-search--rg-target (shim)
-  "讀取 Scoop 的 SHIM 路徑，只接受存在的本機 rg.exe。"
-  (when (file-readable-p shim)
-    (let ((coding-system-for-read 'utf-8))
-      (with-temp-buffer
-        (insert-file-contents shim nil 0 4096)
-        (when (re-search-forward "^path[ \t]*=[ \t]*\"\\([a-zA-Z]:[/\\\\][^\"\n]+\\)\"[ \t]*$" nil t)
-          (let ((path (expand-file-name (match-string 1))))
-            (and (string-equal-ignore-case (file-name-nondirectory path) "rg.exe")
-                 (file-regular-p path) path)))))))
-
-(defun traceforge-search--rg ()
-  "定位檔案列舉工具，優先直接啟動以便取消。"
-  (when-let* ((program (executable-find "rg")))
-    (or (traceforge-search--rg-target (file-name-with-extension program "shim"))
-        program)))
-
 (defvar traceforge-search--frame nil "導覽用的子視窗。")
 (defvar traceforge-search--origin nil "開啟彈窗時聚焦的窗格。")
 (defvar traceforge-search--history nil "各搜尋分頁的上次查詢。")
@@ -340,7 +324,7 @@
   "使用獨立的參數列舉專案，不將使用者查詢傳給外部程式。"
   (setq traceforge-search--started t)
   (condition-case err
-      (if-let* ((rg (traceforge-search--rg)))
+      (if-let* ((rg (traceforge-text-search-program)))
           (let ((default-directory (traceforge-workbench-root)))
             (setq traceforge-search--process
                   (make-process

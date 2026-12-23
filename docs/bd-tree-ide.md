@@ -10,6 +10,7 @@
     - [擴充套件](../lisp/sd-leaf-plugins.md): 管理本機 Emacs 模組及套件的啟用與停用。
     - [檔內尋找](../lisp/sd-leaf-find.md): 在目前編輯器尋找、選取與取代文字。
     - [文件符號](../lisp/sd-leaf-symbols.md): 取得已開啟文件的符號並核對跳轉位置。
+    - [文字搜尋](../lisp/sd-leaf-text-search.md): 定位 ripgrep，依搜尋條件取得磁碟檔案的文字命中與診斷。
     - [全域導覽](../lisp/sd-leaf-search.md): 依檔名、類別、符號、最近開啟紀錄與動作定位目標。
     - [跨檔搜尋](../lisp/sd-leaf-find-in-path.md) (planned): 在指定範圍搜尋文字，預覽並選擇跨檔取代項目。
     - [程式開發](../lisp/sd-leaf-code.md) (planned): 提供 Java、Go、Python 的專案解析、編輯、補全、導覽、檢查和重構。

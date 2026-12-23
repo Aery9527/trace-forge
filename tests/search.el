@@ -584,7 +584,7 @@
   "沒有 rg 時仍可用 All 查動作和最近檔案。"
   (tf-search
     (tf-search-history other third main)
-    (cl-letf (((symbol-function 'traceforge-search--rg) (lambda () nil)))
+    (cl-letf (((symbol-function 'traceforge-text-search-program) (lambda () nil)))
       (traceforge-actions-execute tf-search-all)
       (tf-search-wait)
       (should (equal (tf-search-paths) (list third other)))
@@ -620,22 +620,6 @@
         (tf-search-write tf-search-query)
         (should (string-search tf-search-failed (tf-search-screen)))
         (should-not (tf-search-paths))))))
-
-(ert-deftest tf-search-shim ()
-  "只接受既有 rg.exe 的絕對路徑，無法辨識時仍用原程式。"
-  (let* ((root (make-temp-file "tf-shim " t))
-         (exe (tf-search-create root "rg.exe"))
-         (actual (tf-search-create root "含 空白/rg.exe"))
-         (shim (expand-file-name "rg.shim" root)))
-    (unwind-protect
-        (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) exe)))
-          (should (equal (traceforge-search--rg) exe))
-          (dolist (bad '("unexpected" "path = \"sub/rg.exe\"" "path = \"C:/no-such-tf/rg.exe\""))
-            (with-temp-file shim (insert bad))
-            (should (equal (traceforge-search--rg) exe)))
-          (with-temp-file shim (insert "path = \"" (subst-char-in-string ?/ ?\\ actual) "\"\n"))
-          (should (equal (expand-file-name (traceforge-search--rg)) actual)))
-      (delete-directory root t))))
 
 (defmacro tf-search-stream (&rest body)
   "讓 rg 等待標準輸入，BODY 以 FILTER 控制非同步輸出。"
@@ -1369,7 +1353,7 @@
   "檔案列舉失敗不影響符號，切換到符號分頁不再顯示列舉錯誤。"
   (tf-search
     (tf-search-python)
-    (cl-letf (((symbol-function 'traceforge-search--rg) (lambda () nil)))
+    (cl-letf (((symbol-function 'traceforge-text-search-program) (lambda () nil)))
       (traceforge-actions-execute tf-search-all)
       (tf-search-write tf-search-method)
       (should (string-search tf-search-missing (tf-search-screen)))

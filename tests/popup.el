@@ -1,0 +1,318 @@
+;;; code-mereology-leaf: lisp/sd-leaf-popup.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-popup)
+
+(defconst tf-popup-title "Test" "測試用子視窗標題。")
+(defconst tf-popup-size '(510 . 320) "標準邏輯尺寸。")
+(defconst tf-popup-trim 87 "縮短時的邏輯高度。")
+(defconst tf-popup-failure "測試中斷" "注入的錯誤訊息。")
+(defvar tf-popup-frames nil "本次測試建立的子視窗。")
+
+(defmacro tf-popup (&rest body)
+  "在原生主視窗執行 BODY，最後還原焦點與佈局。"
+  (declare (indent 0))
+  `(let ((home (selected-frame)) (origin (selected-window))
+         (tf-popup-frames nil) (calls 0) (changes 0))
+     (unwind-protect
+         (save-window-excursion ,@body)
+       (dolist (frame tf-popup-frames)
+         (when (frame-live-p frame) (traceforge-popup-close frame)))
+       (make-frame-visible home)
+       (select-frame-set-input-focus home))))
+
+(defun tf-popup-create (cleanup resize)
+  "建立接受 CLEANUP 及 RESIZE 的子視窗，加入測試清理清單。"
+  (let ((frame (traceforge-popup-create tf-popup-title cleanup resize)))
+    (push frame tf-popup-frames)
+    frame))
+
+(defmacro tf-popup-ready ()
+  "建立並顯示彈窗，記下清理與重排次數。"
+  `(let ((frame (tf-popup-create (lambda () (cl-incf calls)) (lambda () (cl-incf changes)))))
+     (traceforge-popup-size frame tf-popup-size)
+     (traceforge-popup-show frame)
+     frame))
+
+(defun tf-popup-wait (ready)
+  "處理 Windows 事件直到 READY 或逾時。"
+  (let ((limit (+ (float-time) 3)))
+    (while (and (not (funcall ready)) (< (float-time) limit))
+      (accept-process-output nil 0.02)
+      (redisplay t))
+    (should (funcall ready))))
+
+(defun tf-popup-monitors ()
+  "取得彈窗模組掛在主視窗上的監看函式和計時器。"
+  (seq-filter (lambda (fn) (and (symbolp fn) (string-prefix-p "traceforge-popup-" (symbol-name fn))))
+              (append pre-command-hook window-size-change-functions (mapcar #'timer--function timer-list))))
+
+(ert-deftest tf-popup-lifecycle ()
+  "建立時隱藏，顯示時移入焦點，關閉時保留原選取且只清理一次。"
+  (tf-popup
+    (let ((transient-mark-mode t) (deactivate-mark nil))
+      (switch-to-buffer (current-buffer))
+      (should (eq (current-buffer) (window-buffer origin)))
+      (insert "abc")
+      (push-mark (1- (point)) t t)
+      (let ((point (point)) (buffer (current-buffer))
+            (frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+        (should (eq (frame-parent frame) home))
+        (should (eq (traceforge-popup-origin frame) origin))
+        (should-not (frame-visible-p frame))
+        (should (frame-parameter frame 'undecorated))
+        (should (equal tf-popup-title (frame-parameter frame 'title)))
+        (traceforge-popup-size frame tf-popup-size)
+        (traceforge-popup-show frame)
+        (should (eq (selected-frame) frame))
+        (should (eq t (frame-visible-p frame)))
+        (should (tf-popup-monitors))
+        (traceforge-popup-close frame)
+        (traceforge-popup-close frame)
+        (should (= 1 calls))
+        (should-not (frame-live-p frame))
+        (should (eq origin (selected-window)))
+        (should (eq buffer (current-buffer)))
+        (should (and (use-region-p) (= point (point)) (= (mark) (1- point))))
+        (should-not (tf-popup-monitors))))))
+
+(ert-deftest tf-popup-replace ()
+  "舊彈窗關閉後才建立新視窗。過期操作不得改動新視窗。"
+  (tf-popup
+    (let* ((a (tf-popup-ready))
+           (b (tf-popup-create #'ignore #'ignore)))
+      (should (= calls 1))
+      (should-not (frame-live-p a))
+      (should (eq origin (traceforge-popup-origin b)))
+      (should (eq home (frame-parent b)))
+      (traceforge-popup-close a)
+      (should-error (traceforge-popup-origin a) :type 'user-error)
+      (should-error (traceforge-popup-show a) :type 'user-error)
+      (should-error (traceforge-popup-size a tf-popup-size) :type 'user-error)
+      (should (frame-live-p b))
+      (traceforge-popup-close b)
+      (should-not (tf-popup-monitors)))))
+
+(ert-deftest tf-popup-invalid ()
+  "驗證失敗時保留原來的彈窗。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)))
+      (dolist (bad '(nil 1 "" " "))
+        (should-error (traceforge-popup-create bad #'ignore #'ignore) :type 'user-error))
+      (should-error (traceforge-popup-create tf-popup-title nil #'ignore) :type 'user-error)
+      (should-error (traceforge-popup-create tf-popup-title #'ignore 4) :type 'user-error)
+      (should-error (traceforge-popup-close home) :type 'user-error)
+      (should-error (traceforge-popup-close nil) :type 'user-error)
+      (should-error (traceforge-popup-px nil) :type 'user-error)
+      (dolist (size '(nil (1 2) (0 . 1) (1 . -1) ("x" . 2)))
+        (should-error (traceforge-popup-size frame size) :type 'user-error))
+      (dolist (h '(0 1.5 321))
+        (should-error (traceforge-popup-size frame tf-popup-size h) :type 'user-error))
+      (should (eq frame (selected-frame)))
+      (should (= 0 calls)))))
+
+(defun tf-popup-check-center (home frame)
+  "比較 HOME 和 FRAME 的中心像素，允許視窗邊框的誤差。"
+  (pcase-let ((`(,x ,y ,right ,bottom) (frame-edges home 'native-edges))
+              (`(,a ,b ,c ,d) (frame-edges frame 'outer-edges)))
+    (should (<= x a c right))
+    (should (<= y b d bottom))
+    (should (<= (abs (- (+ x right) (+ a c))) 8))
+    (should (<= (abs (- (+ y bottom) (+ b d))) 8))))
+
+(ert-deftest tf-popup-size ()
+  "縮短後保留上緣及寬度，回傳展開尺寸，比例按建立時的螢幕計算。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready)) (size (traceforge-popup-size frame tf-popup-size))
+           (ratio (/ (aref (font-info "Segoe UI-12") 2) 16.0))
+           (top (cadr (frame-edges frame 'outer-edges))))
+      (redisplay t)
+      (tf-popup-check-center home frame)
+      (should (= (traceforge-popup-px 100) (round (* 100 ratio))))
+      (should (<= (abs (- 510 (/ (frame-outer-width frame) ratio))) 4))
+      (should (<= (abs (- 320 (/ (frame-outer-height frame) ratio))) 4))
+      (should (equal size (traceforge-popup-size frame tf-popup-size tf-popup-trim)))
+      (redisplay t)
+      (should (= top (cadr (frame-edges frame 'outer-edges))))
+      (should (<= (abs (- 510 (/ (frame-outer-width frame) ratio))) 4))
+      (should (<= (abs (- tf-popup-trim (/ (frame-outer-height frame) ratio))) 4)))))
+
+(ert-deftest tf-popup-resize ()
+  "主視窗變小時通知重排，縮短尺寸大於可用空間時仍限制在主視窗內。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)) (width (frame-width home)) (height (frame-height home)))
+      (unwind-protect
+          (progn
+            (setq changes 0)
+            (set-frame-size home 44 12)
+            (redisplay t)
+            (tf-popup-wait (lambda () (> changes 0)))
+            (let ((size (traceforge-popup-size frame '(3000 . 2400) 2200)))
+              (redisplay t)
+              (should (<= (car size) (frame-pixel-width home)))
+              (should (<= (cdr size) (frame-pixel-height home)))
+              (tf-popup-check-center home frame)))
+        (set-frame-size home width height)
+        (redisplay t)))))
+
+(ert-deftest tf-popup-outside ()
+  "主視窗收到滑鼠按下事件時關閉彈窗，保留原命令及事件。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready))
+           (event (list 'down-mouse-1 (list origin 1 '(0 . 0) 0)))
+           (last-input-event event) (this-command #'mouse-set-point))
+      (let ((last-input-event (list 'down-mouse-1 (list (frame-selected-window frame) 1 '(0 . 0) 0))))
+        (run-hooks 'pre-command-hook)
+        (should (frame-live-p frame))
+        (should (= calls 0)))
+      (run-hooks 'pre-command-hook)
+      (should (eq event last-input-event))
+      (should (eq this-command #'mouse-set-point))
+      (should-not (frame-live-p frame))
+      (should (= calls 1))
+      (should (eq origin (selected-window))))))
+
+(ert-deftest tf-popup-minimize ()
+  "主視窗最小化時清理子視窗，不將主視窗自行還原。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)))
+      (iconify-frame home)
+      (tf-popup-wait (lambda () (= calls 1)))
+      (should-not (eq t (frame-visible-p home)))
+      (should-not (frame-live-p frame))
+      (should-not (tf-popup-monitors)))))
+
+(ert-deftest tf-popup-lost-origin ()
+  "原窗格消失時釋放子視窗。"
+  (tf-popup
+    (split-window-right)
+    (let ((frame (tf-popup-ready)))
+      (delete-window origin)
+      (tf-popup-wait (lambda () (= calls 1)))
+      (should-not (frame-live-p frame))
+      (should-not (tf-popup-monitors)))))
+
+(ert-deftest tf-popup-lost-child ()
+  "子視窗被外部關閉時仍清理內容及監看。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)))
+      (delete-frame frame t)
+      (tf-popup-wait (lambda () (= calls 1)))
+      (traceforge-popup-close frame)
+      (should (= calls 1))
+      (should (eq origin (selected-window)))
+      (should-not (tf-popup-monitors)))))
+
+(defun tf-popup-fail (&rest _)
+  "模擬視窗生命週期中途中斷。"
+  (error "%s" tf-popup-failure))
+
+(ert-deftest tf-popup-create-failure ()
+  "無法建立子視窗時保留主視窗，不留下監看。"
+  (tf-popup
+    (let ((frames (frame-list)))
+      (cl-letf (((symbol-function 'make-frame) #'tf-popup-fail))
+        (should (equal tf-popup-failure
+                       (error-message-string (should-error (tf-popup-create #'ignore #'ignore))))))
+      (should (equal frames (frame-list)))
+      (should (eq origin (selected-window)))
+      (should-not (tf-popup-monitors)))))
+
+(ert-deftest tf-popup-frame-hook-failure ()
+  "建立後的擴充函式失敗時不殘留子視窗，正常重開時仍可移除一次性函式。"
+  (tf-popup
+    (let ((frames (frame-list)) child once)
+      (unwind-protect
+          (let ((after-make-frame-functions
+                 (list (lambda (frame) (setq child frame) (tf-popup-fail)))))
+            (should (equal tf-popup-failure
+                           (error-message-string (should-error (tf-popup-create #'ignore #'ignore)))))
+            (should (framep child))
+            (should-not (frame-live-p child))
+            (should (equal frames (frame-list)))
+            (should (eq origin (selected-window)))
+            (should-not traceforge-popup--frame)
+            (should-not (tf-popup-monitors)))
+        (when (frame-live-p child) (delete-frame child t)))
+      (setq once (lambda (_frame)
+                   (cl-incf calls)
+                   (remove-hook 'after-make-frame-functions once)))
+      (let ((after-make-frame-functions (list once)))
+        (let ((frame (tf-popup-create #'ignore #'ignore)))
+          (should (= calls 1))
+          (should-not (memq once after-make-frame-functions))
+          (traceforge-popup-close frame)
+          (should-not (frame-live-p frame)))))))
+
+(ert-deftest tf-popup-show-failure ()
+  "子視窗顯示失敗時清理一次並還原焦點。"
+  (tf-popup
+    (let ((frame (tf-popup-create (lambda () (cl-incf calls)) #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (cl-letf (((symbol-function 'make-frame-visible) #'tf-popup-fail))
+        (should (equal tf-popup-failure
+                       (error-message-string (should-error (traceforge-popup-show frame))))))
+      (should (= 1 calls))
+      (should-not (frame-live-p frame))
+      (should (eq origin (selected-window)))
+      (should-not (tf-popup-monitors)))))
+
+(ert-deftest tf-popup-cleanup-failure ()
+  "取代前清理失敗，還原原窗格並回報原因，不建立新的彈窗。"
+  (tf-popup
+    (let* ((frames (frame-list)) (frame (tf-popup-create #'tf-popup-fail #'ignore)))
+      (traceforge-popup-size frame tf-popup-size)
+      (traceforge-popup-show frame)
+      (should (equal tf-popup-failure
+                     (error-message-string (should-error (tf-popup-create #'ignore #'ignore)))))
+      (should (equal frames (frame-list)))
+      (should (eq origin (selected-window)))
+      (should-not (tf-popup-monitors)))))
+
+(defconst tf-popup-action "Choose" "彈窗要重新指定的動作。")
+(defconst tf-popup-bindings '(("Choose" . forward-char)) "指定的互動命令。")
+
+(ert-deftest tf-popup-guards ()
+  "攔截背景命令，允許指定動作，編輯開關決定是否讓出基本編輯鍵。"
+  (let ((editors '("$Copy" "$Paste" "$Cut" "$SelectAll" "$Undo" "$Redo"))
+        (keys '("C-c" "C-v" "C-x" "C-a" "C-z" "C-S-z"))
+        (background "Behind"))
+    (unwind-protect
+        (progn
+          (traceforge-actions-register tf-popup-action #'ignore '(:keys ("C-k C-y")))
+          (traceforge-actions-register background #'forward-char '(:keys ("C-s")))
+          (cl-mapc (lambda (id key) (traceforge-actions-register id #'ignore (list :keys (list key))))
+                   editors keys)
+          (let ((fixed (traceforge-popup-guards tf-popup-bindings))
+                (field (traceforge-popup-guards tf-popup-bindings t)))
+            (dolist (map (list fixed field))
+              (should (eq #'ignore (lookup-key map (kbd "C-s"))))
+              (should (eq #'forward-char (lookup-key map (kbd "C-k C-y")))))
+            (dolist (key keys)
+              (should (eq #'ignore (lookup-key fixed (kbd key))))
+              (should-not (lookup-key field (kbd key))))))
+      (mapc #'traceforge-actions-unregister (append editors (list background tf-popup-action))))))
+
+(ert-deftest tf-popup-guards-invalid ()
+  "拒絕無效動作、非互動命令、同一動作重複指定或非布林的編輯開關。"
+  (traceforge-actions-register tf-popup-action #'ignore nil)
+  (unwind-protect
+      (progn
+        (dolist (wrong (list 1 '("x") '(("unknown" . ignore)) (list (cons tf-popup-action #'car))
+                             (append tf-popup-bindings tf-popup-bindings)))
+          (should-error (traceforge-popup-guards wrong) :type 'user-error))
+        (should-error (traceforge-popup-guards nil 1) :type 'user-error))
+    (traceforge-actions-unregister tf-popup-action)))
+
+(defun tf-popup-run ()
+  "在原生視窗中執行共用彈窗測試。"
+  (prefer-coding-system 'utf-8)
+  (set-frame-size nil 185 49)
+  (let ((stats (ert-run-tests-batch "^tf-popup-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-popup-run 95)

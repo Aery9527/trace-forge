@@ -34,6 +34,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-find.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-symbols.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-text-search.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-popup.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-search.el') -Destination "$temp/lisp"
 
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
@@ -288,6 +289,19 @@ Test-LaunchCase '文字搜尋載入失敗時顯示原因' {
         $view = Read-LaunchWindow $fromFile
         if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '文字搜尋載入失敗' -or $view.windows -ne 1) {
             throw "主視窗未顯示文字搜尋載入錯誤，視窗數 $($view.windows)，文字 $($view.text)"
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
+    }
+}
+Test-LaunchCase '共用彈窗載入失敗時顯示原因' {
+    $module = Join-Path $temp 'lisp/traceforge-popup.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        [IO.File]::AppendAllText($module, [Environment]::NewLine + '(error "共用彈窗載入失敗")')
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '共用彈窗載入失敗' -or $view.windows -ne 1) {
+            throw '主視窗未顯示共用彈窗載入錯誤'
         }
     } finally {
         [IO.File]::WriteAllText($module, $source)

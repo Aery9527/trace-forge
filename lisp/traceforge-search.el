@@ -6,6 +6,7 @@
 (require 'traceforge-workbench)
 (require 'traceforge-symbols)
 (require 'traceforge-text-search)
+(require 'traceforge-popup)
 
 (defconst traceforge-search--commands
   '(("SearchEverywhere" all) ("GotoClass" classes "C-n")
@@ -39,12 +40,12 @@
 (defun traceforge-search--space (width height)
   "建立 WIDTH × HEIGHT 邏輯像素的空白。"
   (propertize " " 'display
-              `(space :width (,(traceforge-search--px width))
-                      :height (,(traceforge-search--px height)) :ascent 70)))
+              `(space :width (,(traceforge-popup-px width))
+                      :height (,(traceforge-popup-px height)) :ascent 70)))
 
 (defun traceforge-search--align (offset)
   "將文字起點對齊左側 OFFSET 邏輯像素。"
-  (propertize " " 'display `(space :align-to (,(traceforge-search--px offset)))))
+  (propertize " " 'display `(space :align-to (,(traceforge-popup-px offset)))))
 
 (defun traceforge-search--button (text action)
   "讓文字 TEXT 可用滑鼠呼叫 ACTION。"
@@ -56,7 +57,7 @@
   (let* ((current (if tool traceforge-search--tool-index
                     (unless traceforge-search--tool-index traceforge-search--index)))
          (edge (if tool (traceforge-search--align (- traceforge-search--tools-width 6))
-                 (propertize " " 'display `(space :align-to (- right (,(traceforge-search--px 8)))))))
+                 (propertize " " 'display `(space :align-to (- right (,(traceforge-popup-px 8)))))))
          (cell (concat (traceforge-search--space 10 traceforge-search--row-height) text edge)))
     (when (equal current index)
       (add-face-text-property 0 (length cell) 'highlight t cell))
@@ -73,7 +74,7 @@
 
 (defun traceforge-search--shorten (text)
   "依底部可用像素寬度省略 TEXT 的前端。"
-  (let ((width (- traceforge-search--width (traceforge-search--px 24))))
+  (let ((width (- traceforge-search--width (traceforge-popup-px 24))))
     (if (<= (string-pixel-width text) width) text
       (let ((start 0) (end (length text)))
         (while (< start end)
@@ -247,7 +248,6 @@
 (defvar traceforge-search--origin nil "開啟彈窗時聚焦的窗格。")
 (defvar traceforge-search--history nil "各搜尋分頁的上次查詢。")
 (defvar traceforge-search--query nil "單行查詢緩衝區。")
-(defvar traceforge-search--scale 1.0 "目前螢幕的縮放比例。")
 (defvar-local traceforge-search--field nil "目前是否為單行搜尋欄。")
 
 (defconst traceforge-search--tabs
@@ -406,7 +406,7 @@
   "將搜尋結果放在目前查詢欄的下方。"
   (let* ((window-min-height 1) (window-resize-pixelwise t)
          (input (get-buffer-window traceforge-search--query t))
-         (results (split-window input (traceforge-search--px traceforge-search--input-height) 'below t)))
+         (results (split-window input (traceforge-popup-px traceforge-search--input-height) 'below t)))
     (set-window-buffer results traceforge-search--results)))
 
 (defun traceforge-search--fold (empty)
@@ -414,13 +414,13 @@
   (unless (eq traceforge-search--folded empty)
     (when empty (delete-window (get-buffer-window traceforge-search--results t)))
     (setq traceforge-search--folded empty)
-    (traceforge-search--size (window-frame traceforge-search--origin))
+    (traceforge-search--size)
     (unless empty (traceforge-search--show-list))))
 
 (defun traceforge-search--page ()
   "只繪製包含所選項目的結果頁，保留提示空間。"
-  (let* ((height (- traceforge-search--height (traceforge-search--px 116)))
-         (rows (max 1 (- (/ height (traceforge-search--px traceforge-search--row-height)) 2)))
+  (let* ((height (- traceforge-search--height (traceforge-popup-px 116)))
+         (rows (max 1 (- (/ height (traceforge-popup-px traceforge-search--row-height)) 2)))
          (start (* rows (/ traceforge-search--index rows)))
          (total (length traceforge-search--items)))
     (cl-loop for (kind . value) in (nthcdr start traceforge-search--items)
@@ -639,7 +639,7 @@
          (padding (traceforge-search--space 10 1))
          (style (if active
                     (list :background (face-background 'tab-line-tab-current frame)
-                          :box (list :line-width (- (traceforge-search--px 1))
+                          :box (list :line-width (- (traceforge-popup-px 1))
                                      :color (plist-get box :color)))
                   'default)))
     (traceforge-search--button
@@ -690,29 +690,13 @@
 
 (defvar-local traceforge-search--guards nil "導覽以外的動作攔截表，僅在彈窗生效。")
 
-(defconst traceforge-search--editor-actions
-  '("$Copy" "$Cut" "$Paste" "$SelectAll" "$Undo" "$Redo")
-  "查詢欄保留的文字編輯動作。")
-
 (defun traceforge-search--guard-keys ()
-  "依目前方案攔截背景動作，保留查詢欄改鍵和單行命令重映射。"
-  (let ((map (make-sparse-keymap)) (catalog (traceforge-actions-catalog)))
-    (dolist (entry catalog)
-      (dolist (key (traceforge-actions-keys (car entry)))
-        (define-key map (kbd key) #'ignore)))
+  "依目前方案攔截背景動作，保留導覽入口與輸入欄編輯鍵。"
+  (let (commands)
     (dolist (entry traceforge-search--commands)
       (let ((tab (cadr entry)))
-        (dolist (key (traceforge-actions-keys (car entry)))
-          (define-key map (kbd key) (lambda () (interactive) (traceforge-search-open tab))))))
-    (dolist (id (and traceforge-search--field traceforge-search--editor-actions))
-      (when (assoc id catalog)
-        (traceforge-search--allow map id)))
-    (setq traceforge-search--guards `((t . ,map)))))
-
-(defun traceforge-search--allow (map id)
-  "在 MAP 讓出 ID 的鍵位給原有的編輯動作。"
-  (dolist (key (traceforge-actions-keys id))
-    (define-key map (kbd key) nil)))
+        (push (cons (car entry) (lambda () (interactive) (traceforge-search-open tab))) commands)))
+    (setq traceforge-search--guards `((t . ,(traceforge-popup-guards commands traceforge-search--field))))))
 
 (defconst traceforge-search--maps
   `((traceforge-search--chooser .
@@ -730,48 +714,28 @@
                      "<escape>" #'traceforge-search-close)))
   "彈窗的控制鍵優先於工作台快捷鍵。")
 
-(defun traceforge-search--px (units)
-  "換算 UNITS 邏輯像素。"
-  (round (* units traceforge-search--scale)))
-
-(defvar traceforge-search--parent-size nil "上次定位時的主視窗尺寸。")
 (defconst traceforge-search--header-height 42 "分頁列的邏輯高度。")
 
-(defun traceforge-search--size (parent)
-  "按 PARENT 可用範圍調整彈窗大小與位置。"
-  (let* ((frame traceforge-search--frame)
-         (recent (eq traceforge-search--tab 'recent))
-         (width (frame-pixel-width parent)) (height (frame-pixel-height parent))
-         (target-w (min width (traceforge-search--px (if recent 500 700))))
-         (target-h (min height (traceforge-search--px (if recent 659 600))))
-         (border (* 2 (traceforge-search--px 1)))
-         (window-min-height 1) (frame-resize-pixelwise t))
-    (setq traceforge-search--parent-size (cons width height)
-          traceforge-search--width (- target-w border)
-          traceforge-search--height (- target-h border))
-    (set-frame-size frame traceforge-search--width
-                    (if traceforge-search--folded (- (traceforge-search--px 87) border)
-                      traceforge-search--height) t)
-    (set-frame-position frame (/ (- width target-w) 2) (/ (- height target-h) 2))))
+(defun traceforge-search--size ()
+  "依分頁和結果區的展開狀態配置彈窗。"
+  (let* ((size (if (eq traceforge-search--tab 'recent) '(500 . 659) '(700 . 600)))
+         (room (traceforge-popup-size traceforge-search--frame size (and traceforge-search--folded 87))))
+    (setq traceforge-search--width (car room) traceforge-search--height (cdr room))))
 
-(defun traceforge-search--resize (frame)
-  "主視窗 FRAME 大小改變時重新置中。"
-  (when (and (frame-live-p traceforge-search--frame)
-             (eq frame (frame-parent traceforge-search--frame))
-             (not (equal (cons (frame-pixel-width frame) (frame-pixel-height frame))
-                         traceforge-search--parent-size)))
-    (traceforge-search--size frame)
-    (when (buffer-live-p traceforge-search--query)
-      (with-current-buffer traceforge-search--query (traceforge-search--clip)))
-    (cond ((eq traceforge-search--tab 'recent) (traceforge-search--draw-recent))
-          ((not traceforge-search--folded) (traceforge-search--draw)))))
+(defun traceforge-search--resize ()
+  "重新配置目前的查詢與結果區。"
+  (traceforge-search--size)
+  (when (buffer-live-p traceforge-search--query)
+    (with-current-buffer traceforge-search--query (traceforge-search--clip)))
+  (cond ((eq traceforge-search--tab 'recent) (traceforge-search--draw-recent))
+        ((not traceforge-search--folded) (traceforge-search--draw))))
 
 (defun traceforge-search--layout ()
   "配置標頭、搜尋列與結果窗格。"
   (let ((window-min-height 1)
         (window-resize-pixelwise t)
         (window (selected-window)))
-    (let ((header (split-window window (- (traceforge-search--px traceforge-search--header-height)) 'above t)))
+    (let ((header (split-window window (- (traceforge-popup-px traceforge-search--header-height)) 'above t)))
       (set-window-buffer header traceforge-search--header)
       (window-preserve-size header nil t))
     (unless (eq traceforge-search--tab 'recent)
@@ -783,26 +747,32 @@
   (let ((buffer (or traceforge-search--query traceforge-search--results)))
     (select-window (get-buffer-window buffer t))))
 
+(defun traceforge-search--configure-buffer (editable)
+  "設定目前的導覽緩衝區，EDITABLE 非空時接受查詢文字。"
+  (if editable
+      (progn
+        (text-mode)
+        (buffer-enable-undo)
+        (setq-local traceforge-search--field t))
+    (special-mode)
+    (use-local-map (copy-keymap (current-local-map)))
+    (local-set-key [down-mouse-1] #'ignore)
+    (local-set-key [mouse-1] #'traceforge-search--focus)
+    (local-set-key [escape] #'traceforge-search-close)
+    (traceforge-actions-suspend t))
+  (setq-local mode-line-format nil header-line-format nil truncate-lines t
+              cursor-type (when editable '(bar . 2))
+              default-directory (traceforge-workbench-root))
+  (face-remap-add-relative 'default '(:family "Segoe UI" :height 98 :box nil) 'mode-line))
+
 (defun traceforge-search--make-buffer (name &optional editable)
   "建立名為 NAME 的專用緩衝區，EDITABLE 省略時唯讀。"
-  (let ((buffer (generate-new-buffer name)))
-    (with-current-buffer buffer
-      (if editable
-          (progn
-            (text-mode)
-            (buffer-enable-undo)
-            (setq-local traceforge-search--field t))
-        (special-mode)
-        (use-local-map (copy-keymap (current-local-map)))
-        (local-set-key [down-mouse-1] #'ignore)
-        (local-set-key [mouse-1] #'traceforge-search--focus)
-        (local-set-key [escape] #'traceforge-search-close)
-        (traceforge-actions-suspend t))
-      (setq-local mode-line-format nil header-line-format nil truncate-lines t
-                  cursor-type (when editable '(bar . 2))
-                  default-directory (traceforge-workbench-root))
-      (face-remap-add-relative 'default '(:family "Segoe UI" :height 98 :box nil) 'mode-line))
-    buffer))
+  (let ((buffer (generate-new-buffer name)) ready)
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer (traceforge-search--configure-buffer editable))
+          (setq ready buffer))
+      (unless ready (kill-buffer buffer)))))
 
 (defvar-local traceforge-search--omissions nil "查詢欄暫時省略的文字區段。")
 
@@ -817,8 +787,8 @@
   "長查詢只顯示游標附近的文字，保留圖示與焦點框。"
   (mapc #'delete-overlay traceforge-search--omissions)
   (setq traceforge-search--omissions nil)
-  (let* ((room (- traceforge-search--width (traceforge-search--px 90)))
-         (limit (max 4 (/ room (traceforge-search--px 15))))
+  (let* ((room (- traceforge-search--width (traceforge-popup-px 90)))
+         (limit (max 4 (/ room (traceforge-popup-px 15))))
          (left (max (point-min) (- (min (point-max) (+ (point) (/ limit 3))) limit))))
     (when (and (> (buffer-size) limit)
                (or (> (buffer-size) 256)
@@ -831,9 +801,9 @@
 (defun traceforge-search--decorate ()
   "顯示搜尋圖示與聚焦框，維持單行輸入的原始內容。"
   (let* ((overlay (make-overlay (point-min) (point-max) nil nil t))
-         (box `(:box (:line-width ,(- (traceforge-search--px 2)) :color ,traceforge-search--accent)))
+         (box `(:box (:line-width ,(- (traceforge-popup-px 2)) :color ,traceforge-search--accent)))
          (icon (propertize "  \ue721  " 'face '(:family "Segoe Fluent Icons" :height 98)))
-         (end (concat " " (propertize " " 'display `(space :align-to (- right (,(traceforge-search--px 15))))) " ")))
+         (end (concat " " (propertize " " 'display `(space :align-to (- right (,(traceforge-popup-px 15))))) " ")))
     (add-face-text-property 0 (length icon) box nil icon)
     (add-face-text-property 0 (length end) box nil end)
     (put-text-property 0 1 'cursor t end)
@@ -842,17 +812,6 @@
                  (concat (propertize " \n" 'face '(:height 30) 'line-height t)
                          (traceforge-search--space 7 31) icon))
     (overlay-put overlay 'after-string end)))
-
-(defun traceforge-search--create (parent)
-  "在 PARENT 內建立沒有原生標題列的子視窗。"
-  (let ((border (traceforge-search--px 1)))
-    (make-frame
-     `((parent-frame . ,parent) (title . "TraceForge Search")
-       (undecorated . t) (minibuffer . nil) (visibility . nil)
-       (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
-       (vertical-scroll-bars . nil) (left-fringe . 0) (right-fringe . 0)
-       (child-frame-border-width . ,border) (internal-border-width . 0)
-       (background-color . ,(face-background 'mode-line))))))
 
 (defun traceforge-search--text ()
   "取得純文字查詢。"
@@ -871,34 +830,13 @@
     (setq buffer-undo-list nil)
     (unless (bobp) (push-mark (point-min) t t))))
 
-(defvar traceforge-search--watch nil "彈窗開啟時檢查主視窗的最小化狀態。")
-
-(defun traceforge-search--check-parent ()
-  "主視窗最小化或彈窗已由系統關閉時清理資源。"
-  (unless (and (frame-live-p traceforge-search--frame)
-               (window-live-p traceforge-search--origin)
-               (eq (frame-visible-p (window-frame traceforge-search--origin)) t))
-    (traceforge-search-close)))
-
-(defun traceforge-search--outside ()
-  "點擊主視窗時先收合彈窗，再由原命令處理點擊。"
-  (when (mouse-event-p last-input-event)
-    ;; 頂欄在按下時就開啟搜尋。放開同一按鍵時不可關掉剛開的彈窗。
-    (let* ((target (posn-window (event-start last-input-event)))
-           (frame (if (windowp target) (window-frame target)
-                    (and (memq 'down (event-modifiers last-input-event)) target))))
-      (when (and (window-live-p traceforge-search--origin)
-                 (eq frame (window-frame traceforge-search--origin)))
-        (traceforge-search-close)
-        ;; 原生選單會暫停工作台重繪，先清除彈窗殘影。
-        (redisplay t)))))
-
 (defun traceforge-search--display (tab)
   "建立 TAB 所需的輸入欄、清單與標頭。"
-  (setq traceforge-search--tab tab
-        traceforge-search--origin (selected-window)
-        traceforge-search--scale (/ (aref (font-info "Segoe UI-12") 2) 16.0)
-        traceforge-search--frame (traceforge-search--create (selected-frame))
+  (setq traceforge-search--frame (traceforge-popup-create "TraceForge Search"
+                                                          #'traceforge-search--cleanup
+                                                          #'traceforge-search--resize)
+        traceforge-search--origin (traceforge-popup-origin traceforge-search--frame)
+        traceforge-search--tab tab
         traceforge-search--header (traceforge-search--make-buffer " *Search Tabs*")
         traceforge-search--results (traceforge-search--make-buffer " *Search Results*")
         traceforge-search--query (unless (eq tab 'recent) (traceforge-search--make-buffer " *Search Input*" t)))
@@ -913,7 +851,7 @@
     (traceforge-actions-suspend nil)
     (setq-local traceforge-search--chooser t))
   (traceforge-search--guard-keys)
-  (traceforge-search--size (window-frame traceforge-search--origin))
+  (traceforge-search--size)
   (traceforge-search--layout)
   (when traceforge-search--query
     (add-hook 'post-command-hook #'traceforge-search--clip nil t)
@@ -924,38 +862,26 @@
     (if (traceforge-search--needs-symbols (traceforge-search--text))
         (traceforge-search--schedule)
       (traceforge-search--update)))
-  (add-hook 'pre-command-hook #'traceforge-search--outside)
-  (add-hook 'window-size-change-functions #'traceforge-search--resize)
-  (make-frame-visible traceforge-search--frame)
-  (select-frame-set-input-focus traceforge-search--frame)
-  (setq traceforge-search--watch (run-at-time 0.2 0.2 #'traceforge-search--check-parent))
-  (setq deactivate-mark nil))
+  (traceforge-popup-show traceforge-search--frame))
+
+(defun traceforge-search--cleanup ()
+  "保留上次查詢，停止列舉和計時，釋放導覽內容。"
+  (setq traceforge-search--frame nil traceforge-search--origin nil)
+  (traceforge-search--remember)
+  (traceforge-search--stop)
+  (dolist (buffer (list traceforge-search--header traceforge-search--query traceforge-search--results))
+    (when (buffer-live-p buffer) (kill-buffer buffer)))
+  (setq traceforge-search--unsupported 0 traceforge-search--errors 0
+        traceforge-search--failure nil traceforge-search--folded nil
+        traceforge-search--tools nil traceforge-search--tool-index nil
+        traceforge-search--index 0 traceforge-search--edited nil
+        traceforge-search--tab nil traceforge-search--query nil traceforge-search--results nil
+        traceforge-search--header nil traceforge-search--items nil))
 
 (defun traceforge-search-close ()
   "取消全域導覽並將焦點還給開啟彈窗的窗格。"
   (interactive)
-  (traceforge-search--remember)
-  (traceforge-search--stop)
-  (when traceforge-search--watch
-    (cancel-timer traceforge-search--watch)
-    (setq traceforge-search--watch nil))
-  (remove-hook 'pre-command-hook #'traceforge-search--outside)
-  (remove-hook 'window-size-change-functions #'traceforge-search--resize)
-  (let ((origin traceforge-search--origin) (frame traceforge-search--frame))
-    (setq traceforge-search--frame nil traceforge-search--origin nil)
-    (when (frame-live-p frame) (delete-frame frame t))
-    (dolist (buffer (list traceforge-search--header traceforge-search--query traceforge-search--results))
-      (when (buffer-live-p buffer) (kill-buffer buffer)))
-    (setq traceforge-search--unsupported 0 traceforge-search--errors 0
-          traceforge-search--failure nil traceforge-search--folded nil
-          traceforge-search--tools nil traceforge-search--tool-index nil
-          traceforge-search--index 0 traceforge-search--edited nil
-          traceforge-search--tab nil traceforge-search--query nil traceforge-search--results nil
-          traceforge-search--header nil traceforge-search--items nil)
-    (when (and (window-live-p origin) (eq (frame-visible-p (window-frame origin)) t))
-      (select-frame-set-input-focus (window-frame origin))
-      (select-window origin)
-      (setq deactivate-mark nil))))
+  (when traceforge-search--frame (traceforge-popup-close traceforge-search--frame)))
 
 (defun traceforge-search-open (tab)
   "開啟 TAB，支援 all、classes、files、symbols、actions 和 recent。"

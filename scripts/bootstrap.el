@@ -68,6 +68,7 @@
       (traceforge-find-mode 1)
       (load (expand-file-name "../lisp/traceforge-symbols.el" (file-name-directory load-file-name)) nil t t)
       (load (expand-file-name "../lisp/traceforge-text-search.el" (file-name-directory load-file-name)) nil t t)
+      (load (expand-file-name "../lisp/traceforge-popup.el" (file-name-directory load-file-name)) nil t t)
       (load (expand-file-name "../lisp/traceforge-search.el" (file-name-directory load-file-name)) nil t t)
       (traceforge-search-mode 1)
       (traceforge-settings-enable)

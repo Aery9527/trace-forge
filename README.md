@@ -646,10 +646,10 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/plugins.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、檔內尋找、全域導覽和設定測試。導覽測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、檔內尋找、共用彈窗、全域導覽和設定測試。導覽測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 ```powershell
-foreach ($suite in 'appearance', 'workbench', 'find', 'search', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'find', 'popup', 'search', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -669,6 +669,7 @@ foreach ($suite in 'appearance', 'workbench', 'find', 'search', 'settings') {
 - [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。[工作台測試](tests/workbench.el) 在原生視窗執行。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
 - [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
+- [共用彈窗](lisp/sd-leaf-popup.md) 管理導覽子視窗的大小、焦點和按鍵攔截。[彈窗測試](tests/popup.el) 驗證開關、替換、縮放及錯誤清理。
 - [全域導覽](lisp/sd-leaf-search.md) 管理 Search Everywhere 和 Recent Files。[導覽測試](tests/search.el) 在原生視窗執行。
 - [檔內尋找](lisp/sd-leaf-find.md) 管理搜尋、選取與取代。[尋找測試](tests/find.el) 在原生視窗執行。
 - [動作與快捷鍵](lisp/sd-leaf-actions.md) 管理工作階段的按鍵與情境。[文字編輯](lisp/sd-leaf-editing.md) 提供剪貼、行操作與儲存。
@@ -767,10 +768,10 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 45 個啟動案例。版本 `1167c79` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 介於 1,589 至 1,734 毫秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 46 個啟動案例。版本 `1167c79` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 介於 1,589 至 1,734 毫秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、42 個動作與 21 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 54 個工作台、36 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
-| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 75 個全域導覽、40 個文字搜尋、21 個文件符號和 50 個檔內尋找與取代測試。跨檔搜尋目前只查磁碟內容，尚未接上操作視窗或未儲存的分頁。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 15 個共用彈窗、77 個全域導覽、40 個文字搜尋、21 個文件符號和 50 個檔內尋找與取代測試。跨檔搜尋目前只查磁碟內容，尚未接上操作視窗或未儲存的分頁。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，但本機分頁與編輯區把 `😀` 顯示成字碼方框。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |

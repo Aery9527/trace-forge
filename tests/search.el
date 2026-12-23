@@ -2,6 +2,8 @@
 (require 'ert)
 (require 'traceforge-editing)
 (require 'traceforge-workbench)
+(require 'traceforge-popup)
+
 (require 'traceforge-search)
 (require 'traceforge-symbols)
 (require 'traceforge-find)
@@ -1467,6 +1469,56 @@
             (should (equal buffer-file-name other))
             (should (string-search tf-search-unicode-dir buffer-file-name))))
       (delete-directory outer t))))
+
+(ert-deftest tf-search-setup-failure ()
+  "查詢欄啟用模式失敗時釋放全部內容，仍可重開。"
+  (tf-search
+    (let ((origin (selected-window)) (failure "查詢欄初始化中斷") input header results)
+      (let ((text-mode-hook
+             (list (lambda ()
+                     (when (string-prefix-p " *Search Input*" (buffer-name))
+                       (setq input (current-buffer) header traceforge-search--header
+                             results traceforge-search--results)
+                       (error "%s" failure))))))
+        (should (equal failure (error-message-string (should-error (traceforge-search-open 'files))))))
+      (should (eq origin (selected-window)))
+      (should-not traceforge-search--frame)
+      (dolist (buffer (list input header results))
+        (should (bufferp buffer))
+        (should-not (buffer-live-p buffer)))
+      (traceforge-search-open 'all)
+      (should (frame-live-p traceforge-search--frame))
+      (should (eq traceforge-search--query (current-buffer))))))
+
+(ert-deftest tf-search-replaced ()
+  "另一個共用彈窗取代導覽時，立刻停止列舉和重繪，清除內容但保留上次查詢。"
+  (tf-search
+    (tf-search-key tf-search-files)
+    (cl-letf (((symbol-function 'traceforge-search--enumerate)
+               (lambda (_program _directory)
+                 (make-pipe-process :name "tf-enumeration" :buffer nil :noquery t))))
+      (tf-search-input tf-search-query))
+    (traceforge-search--schedule)
+    (let ((buffers (list traceforge-search--header traceforge-search--query traceforge-search--results))
+          (timer traceforge-search--timer) (process traceforge-search--process)
+          (frame (selected-frame)) replacement)
+      (should (process-live-p process))
+      (should (memq timer timer-list))
+      (should (cl-every #'buffer-live-p buffers))
+      (unwind-protect
+          (progn
+            (setq replacement (traceforge-popup-create "Other" #'ignore #'ignore))
+            (should-not (frame-live-p frame))
+            (should (eq home (frame-parent replacement)))
+            (should-not (process-live-p process))
+            (should-not (memq timer timer-list))
+            (should-not (seq-some #'buffer-live-p buffers))
+            (should-not traceforge-search--frame)
+            (should-not traceforge-search--origin)
+            (traceforge-search-open 'files)
+            (should-not (frame-live-p replacement))
+            (should (equal tf-search-query (buffer-string))))
+        (when (frame-live-p replacement) (traceforge-popup-close replacement))))))
 
 (defun tf-search-run ()
   "在原生視窗執行全域導覽測試。"

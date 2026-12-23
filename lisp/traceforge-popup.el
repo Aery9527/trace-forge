@@ -1,0 +1,172 @@
+;;; traceforge-popup.el --- 共用彈窗 -*- lexical-binding: t; -*-
+(require 'traceforge-actions)
+
+(defvar traceforge-popup--frame nil "目前唯一的子視窗，亦用來辨識過期要求。")
+(defvar traceforge-popup--origin nil "開啟子視窗前的窗格。")
+(defvar traceforge-popup--scale 1.0 "建立子視窗時的縮放比例。")
+(defvar traceforge-popup--cleanup nil "關閉時清理內容的函式。")
+(defvar traceforge-popup--resize nil "主視窗大小變更時的重排函式。")
+(defvar traceforge-popup--parent-size nil "上次配置時的主視窗尺寸。")
+(defvar traceforge-popup--watch nil "偵測主視窗最小化與外部關閉的計時器。")
+
+(defun traceforge-popup--make-frame (parameters)
+  "用 PARAMETERS 建立子視窗，建立後的擴充函式中斷時回收該視窗。"
+  ;; make-frame 會複製清單參數，未登記的符號可保留物件身分供 eq 辨識。
+  (let ((token (make-symbol "traceforge-popup")) ready)
+    (unwind-protect
+        (setq ready (make-frame (cons (cons 'traceforge-popup token) parameters)))
+      (unless ready
+        (when-let* ((child (seq-find (lambda (frame)
+                                      (eq token (frame-parameter frame 'traceforge-popup)))
+                                    (frame-list))))
+          (delete-frame child t))))))
+
+(defun traceforge-popup-create (title cleanup resize)
+  "以 TITLE 建立隱藏子視窗，關閉時執行 CLEANUP，主視窗變更尺寸時執行 RESIZE。"
+  (unless (and (stringp title) (not (string-blank-p title)) (functionp cleanup) (functionp resize))
+    (user-error "請提供彈窗標題、清理及重排函式"))
+  (when traceforge-popup--frame (traceforge-popup-close traceforge-popup--frame))
+  (let* ((origin (selected-window))
+         (parent (window-frame origin))
+         (scale (/ (aref (font-info "Segoe UI-12") 2) 16.0))
+         (frame (traceforge-popup--make-frame
+                 `((parent-frame . ,parent) (title . ,title)
+                   (undecorated . t) (minibuffer . nil) (visibility . nil)
+                   (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
+                   (vertical-scroll-bars . nil) (left-fringe . 0) (right-fringe . 0)
+                   (child-frame-border-width . ,(round scale)) (internal-border-width . 0)
+                   (background-color . ,(face-background 'mode-line))))))
+    (setq traceforge-popup--scale scale traceforge-popup--origin origin
+          traceforge-popup--cleanup cleanup traceforge-popup--resize resize
+          traceforge-popup--frame frame)))
+
+(defun traceforge-popup-origin (frame)
+  "取得開啟 FRAME 前的焦點窗格。"
+  (unless (and (eq frame traceforge-popup--frame) (frame-live-p frame))
+    (user-error "彈窗已關閉或無效"))
+  traceforge-popup--origin)
+
+(defun traceforge-popup-px (units)
+  "將 UNITS 邏輯像素轉換為實體像素。"
+  (unless (and (integerp units) (frame-live-p traceforge-popup--frame))
+    (user-error "請在彈窗內指定整數像素"))
+  (round (* units traceforge-popup--scale)))
+
+(defun traceforge-popup-size (frame size &optional compact)
+  "依 SIZE 置中 FRAME。指定 COMPACT 時僅縮短高度，預設顯示完整高度。"
+  (let* ((parent (window-frame (traceforge-popup-origin frame)))
+         (width (frame-pixel-width parent)) (height (frame-pixel-height parent))
+         (border (* 2 (traceforge-popup-px 1)))
+         (window-min-height 1) (frame-resize-pixelwise t))
+    (unless (and (consp size) (integerp (car size)) (> (car size) 0)
+                 (integerp (cdr size)) (> (cdr size) 0)
+                 (or (null compact) (and (integerp compact) (<= 1 compact (cdr size)))))
+      (user-error "請指定正整數寬高，縮短高度不可大於展開高度"))
+    (let* ((w (min width (traceforge-popup-px (car size))))
+           (h (min height (traceforge-popup-px (cdr size))))
+           (visible (if compact (min h (traceforge-popup-px compact)) h)))
+      (setq traceforge-popup--parent-size (cons width height))
+      (set-frame-size frame (max 1 (- w border)) (max 1 (- visible border)) t)
+      (set-frame-position frame (/ (- width w) 2) (/ (- height h) 2))
+      (cons (max 1 (- w border)) (max 1 (- h border))))))
+
+(defun traceforge-popup--check (frame)
+  "當 FRAME 或來源窗格消失，或主視窗已最小化時關閉彈窗。"
+  (when (and (eq frame traceforge-popup--frame)
+             (not (and (frame-live-p frame) (window-live-p traceforge-popup--origin)
+                       (eq (frame-visible-p (window-frame traceforge-popup--origin)) t))))
+    (traceforge-popup-close frame)))
+
+(defun traceforge-popup--resized (parent)
+  "當 PARENT 的可用範圍改變時通知內容重排。"
+  (when (and (frame-live-p traceforge-popup--frame)
+             (eq parent (frame-parent traceforge-popup--frame))
+             (not (equal (cons (frame-pixel-width parent) (frame-pixel-height parent))
+                         traceforge-popup--parent-size)))
+    (funcall traceforge-popup--resize)))
+
+(defun traceforge-popup--outside ()
+  "點擊主視窗先關閉彈窗，仍由原命令處理點擊。"
+  (when (mouse-event-p last-input-event)
+    ;; 頂欄按下時就能開窗，放開同一按鍵時不可立即關閉。
+    (let* ((target (posn-window (event-start last-input-event)))
+           (frame (if (windowp target) (window-frame target)
+                    (and (memq 'down (event-modifiers last-input-event)) target))))
+      (when (and (window-live-p traceforge-popup--origin)
+                 (eq frame (window-frame traceforge-popup--origin)))
+        (traceforge-popup-close traceforge-popup--frame)
+        (redisplay t)))))
+
+(defun traceforge-popup-show (frame)
+  "顯示已配置尺寸的 FRAME 並移入焦點。"
+  (traceforge-popup-origin frame)
+  (unless traceforge-popup--parent-size (user-error "請先設定彈窗大小"))
+  (unless traceforge-popup--watch
+    (let (ready)
+      (unwind-protect
+          (progn
+            (add-hook 'pre-command-hook #'traceforge-popup--outside)
+            (add-hook 'window-size-change-functions #'traceforge-popup--resized)
+            (make-frame-visible frame)
+            (select-frame-set-input-focus frame)
+            (setq traceforge-popup--watch (run-at-time 0.2 0.2 #'traceforge-popup--check frame)
+                  deactivate-mark nil ready t))
+        (unless ready (traceforge-popup-close frame))))))
+
+(defun traceforge-popup--detach ()
+  "解除監看，先使彈窗識別失效，防止關閉期間重入。"
+  (remove-hook 'pre-command-hook #'traceforge-popup--outside)
+  (remove-hook 'window-size-change-functions #'traceforge-popup--resized)
+  (when traceforge-popup--watch (cancel-timer traceforge-popup--watch))
+  (setq traceforge-popup--frame nil traceforge-popup--origin nil
+        traceforge-popup--cleanup nil traceforge-popup--resize nil
+        traceforge-popup--watch nil traceforge-popup--parent-size nil))
+
+(defun traceforge-popup--restore (origin)
+  "主視窗可見時還原 ORIGIN 的焦點，避免打斷選取。"
+  (when (and (window-live-p origin) (eq (frame-visible-p (window-frame origin)) t))
+    (select-frame-set-input-focus (window-frame origin))
+    (select-window origin)
+    (setq deactivate-mark nil)))
+
+(defun traceforge-popup-close (frame)
+  "關閉 FRAME 並歸還焦點，重複關閉無影響。"
+  (unless (and (framep frame) (or (eq frame traceforge-popup--frame) (not (frame-live-p frame))))
+    (user-error "無效的彈窗"))
+  (when (eq frame traceforge-popup--frame)
+    (let ((origin traceforge-popup--origin) (cleanup traceforge-popup--cleanup))
+      (traceforge-popup--detach)
+      (unwind-protect
+          (progn
+            (when (frame-live-p frame) (delete-frame frame t))
+            (funcall cleanup))
+        (traceforge-popup--restore origin)))))
+
+(defconst traceforge-popup--editor-actions
+  '("$Copy" "$Cut" "$Paste" "$SelectAll" "$Undo" "$Redo")
+  "編輯欄位可沿用的動作。")
+
+(defun traceforge-popup--bind (map id command)
+  "將 ID 在目前方案的所有快捷鍵於 MAP 中指定給 COMMAND。"
+  (dolist (key (traceforge-actions-keys id))
+    (define-key map (kbd key) command)))
+
+(defun traceforge-popup-guards (commands &optional editable)
+  "依 COMMANDS 建立動作攔截表，EDITABLE 非空時允許基本文字編輯，預設關閉。"
+  (unless (and (proper-list-p commands) (booleanp editable))
+    (user-error "請提供彈窗動作對應表與布林編輯開關"))
+  (let ((catalog (traceforge-actions-catalog)) (map (make-sparse-keymap)) seen)
+    (dolist (pair commands)
+      (unless (and (consp pair) (assoc (car pair) catalog) (commandp (cdr pair))
+                   (not (member (car pair) seen)))
+        (user-error "未註冊、重複或無效的彈窗動作 %S" pair))
+      (push (car pair) seen))
+    (dolist (entry catalog)
+      (traceforge-popup--bind map (car entry) #'ignore))
+    (dolist (id (and editable traceforge-popup--editor-actions))
+      (when (assoc id catalog) (traceforge-popup--bind map id nil)))
+    (dolist (entry commands) (traceforge-popup--bind map (car entry) (cdr entry)))
+    map))
+
+(provide 'traceforge-popup)
+;;; traceforge-popup.el ends here

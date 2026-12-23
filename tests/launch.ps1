@@ -89,7 +89,11 @@ function Assert-LaunchRejected([string[]]$Options, [string]$Reason, [string]$Sea
 
 # 等待已離開父行程的原生視窗完成初始化。
 function Read-LaunchWindow([string[]]$Options) {
-    $result = Invoke-LaunchFixture $Options
+    return Receive-LaunchWindow (Invoke-LaunchFixture $Options)
+}
+
+# 允許先後送出兩份啟動請求，再分別取得報告。
+function Receive-LaunchWindow($result) {
     if ($result.Code) { throw $result.Message }
     $limit = [datetime]::UtcNow.AddSeconds(20)
     while (![IO.File]::Exists($result.Report)) {
@@ -538,6 +542,252 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
         [IO.File]::WriteAllText($module, $source)
     }
 }
+
+# 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
+$coreNames = @('appearance','actions','editing','plugins','workbench','settings','find','symbols',
+               'text-search','popup','search','text-preview','find-in-path')
+$sourceDir = Join-Path $temp 'lisp'
+$firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
+$lastCore = Join-Path $sourceDir 'traceforge-find-in-path.el'
+
+# 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
+function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
+    $local = Join-Path $temp ('快取 [A] ' + [IO.Path]::GetRandomFileName())
+    $cache = Join-Path $local 'TraceForge/cache/byte-code'
+    Test-LaunchCase $Name $Body
+}
+
+# 回傳唯一的載入目錄。逐一核對來源與抽查的執行形式。
+function Assert-LaunchCore($View, [bool]$Compiled) {
+    Assert-SamePath $View.file $inputFile
+    $core = $View.core
+    $expected = $Compiled ? $coreNames.Count : 0
+    if ($core.files.Count -ne $coreNames.Count -or $core.compiled -ne $expected -or $core.excerpt -ne 'hello') {
+        throw "模組數 $($core.files.Count)，已編譯 $($core.compiled)，摘要 $($core.excerpt)，$($core.log)"
+    }
+    $dir = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($core.files[0]))
+    $suffix = $Compiled ? '.elc' : '.el'
+    for ($i = 0; $i -lt $coreNames.Count; $i++) {
+        Assert-SamePath $core.files[$i] (Join-Path $dir "traceforge-$($coreNames[$i])$suffix")
+    }
+    if ($Compiled) {
+        Assert-SamePath ([IO.Path]::GetDirectoryName($dir)) $cache
+        if ([IO.Path]::GetFileName($dir) -cnotmatch '^[a-f0-9]{64}$') { throw "非正式快取 $dir" }
+    } else {
+        Assert-SamePath $dir $sourceDir
+        if ($core.log -notmatch '快取.*原始碼') { throw "缺少退回原始碼診斷 $($core.log)" }
+    }
+    return $dir
+}
+
+# 核對競爭、逾時或中斷之後的目錄數與暫存清理。
+function Assert-CacheCount([int]$Expected) {
+    $items = @(Get-ChildItem -LiteralPath $cache -Force)
+    if ($items.Count -ne $Expected -or ($items | Where-Object Name -CNotMatch '^[a-f0-9]{64}$')) {
+        throw "快取項目錯誤 $($items.Name)"
+    }
+}
+
+Test-LaunchCache '首編只處理核心，忽略原始碼旁的舊位元組碼及未列入的檔案' {
+    $other = Join-Path $sourceDir 'traceforge-other.el'
+    try {
+        [IO.File]::WriteAllText($other, '(error "不應載入")')
+        [IO.File]::WriteAllText($firstCore + 'c', '舊檔')
+        $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        Assert-CacheCount 1
+        if ([IO.File]::ReadAllText($firstCore + 'c') -ne '舊檔' -or
+            @(Get-ChildItem -LiteralPath $sourceDir -Filter '*.elc').Count -ne 1 -or
+            @(Get-ChildItem -LiteralPath $dir -Filter '*.elc').Count -ne $coreNames.Count) {
+            throw '編譯範圍錯誤'
+        }
+    } finally {
+        [IO.File]::Delete($other)
+        [IO.File]::Delete($firstCore + 'c')
+    }
+}
+
+Test-LaunchCache '核心不觸發背景原生編譯，外掛取得原本的設定' {
+    $source = [IO.File]::ReadAllText($lastCore)
+    try {
+        $watch = '(setq tf-core-jit-off (not (bound-and-true-p native-comp-jit-compilation)))'
+        [IO.File]::AppendAllText($lastCore, [Environment]::NewLine + $watch)
+        $digest = New-LaunchPlugin 'jitprobe' @'
+(setq tf-plugin-jit-restored
+      (equal (bound-and-true-p native-comp-jit-compilation) traceforge-test-initial-jit))
+(traceforge-plugins-register '(:fields (("name" string "Default"))))
+'@
+        $prefs = $data.Clone()
+        $prefs.plugins = @(,@('jitprobe', $digest, @()))
+        [IO.File]::WriteAllText("$local/TraceForge/settings.json", ($prefs | ConvertTo-Json -Depth 10 -Compress))
+        $view = Read-LaunchWindow $fromFile
+        $null = Assert-LaunchCore $view $true
+        if (!$view.core.jitOff -or !$view.core.jitRestored) { throw '原生編譯的設定範圍錯誤' }
+        $eln = Join-Path $local 'TraceForge/cache/eln-cache'
+        if ([IO.Directory]::Exists($eln) -and (Get-ChildItem -LiteralPath $eln -Recurse -Filter 'traceforge-*.eln')) {
+            throw '核心產生了原生編譯檔案'
+        }
+    } finally {
+        [IO.File]::WriteAllText($lastCore, $source)
+    }
+}
+
+Test-LaunchCache '第二次沿用完整快取，不再啟動編譯' {
+    $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+    $path = Join-Path $dir 'traceforge-actions.elc'
+    $time = [datetime]::UtcNow.AddDays(-7)
+    [IO.File]::SetLastWriteTimeUtc($path, $time)
+    Assert-SamePath (Assert-LaunchCore (Read-LaunchWindow $fromFile) $true) $dir
+    if ([IO.File]::GetLastWriteTimeUtc($path) -ne $time) { throw '重寫已命中的快取' }
+    Assert-CacheCount 1
+}
+
+Test-LaunchCache '改變結構欄位順序且保留時間和檔案大小，整組重編' {
+    $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+    $file = Join-Path $sourceDir 'traceforge-text-search.el'
+    $source = [IO.File]::ReadAllText($file)
+    $time = [IO.File]::GetLastWriteTimeUtc($file)
+    try {
+        $modified = $source.Replace('file line text ranges)', 'text line file ranges)')
+        if ($source -ceq $modified) { throw '找不到結構欄位' }
+        [IO.File]::WriteAllText($file, $modified)
+        [IO.File]::SetLastWriteTimeUtc($file, $time)
+        $next = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        if ($next -eq $dir -or ![IO.Directory]::Exists($dir)) { throw '沿用或移除舊鍵' }
+        Assert-CacheCount 2
+    } finally {
+        [IO.File]::WriteAllText($file, $source)
+        [IO.File]::SetLastWriteTimeUtc($file, $time)
+    }
+}
+
+Test-LaunchCache 'Emacs 版本讀值變更時不用舊鍵' {
+    $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+    $boot = Join-Path $suite 'bootstrap.el'
+    $source = [IO.File]::ReadAllText($boot)
+    try {
+        $mock = '(setq emacs-version (concat emacs-version ".999"))'
+        [IO.File]::WriteAllText($boot, $mock + [Environment]::NewLine + $source)
+        if ((Assert-LaunchCore (Read-LaunchWindow $fromFile) $true) -eq $dir) { throw '版本未區分' }
+        Assert-CacheCount 2
+    } finally {
+        [IO.File]::WriteAllText($boot, $source)
+    }
+}
+
+Test-LaunchCache '無法建立快取時整組使用原始碼' {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache))
+    [IO.File]::WriteAllText($cache, '原有檔案')
+    $null = Assert-LaunchCore (Read-LaunchWindow $fromFile) $false
+    if ([IO.File]::ReadAllText($cache) -ne '原有檔案') { throw '覆寫既有檔案' }
+}
+
+Test-LaunchCache '有模組禁止編譯時不發布不完整的快取' {
+    $source = [IO.File]::ReadAllText($lastCore)
+    try {
+        $marked = $source.Replace('lexical-binding: t;', 'lexical-binding: t; no-byte-compile: t;')
+        if ($marked -ceq $source) { throw '標記失敗' }
+        [IO.File]::WriteAllText($lastCore, $marked)
+        $null = Assert-LaunchCore (Read-LaunchWindow $fromFile) $false
+        Assert-CacheCount 0
+    } finally {
+        [IO.File]::WriteAllText($lastCore, $source)
+    }
+}
+
+Test-LaunchCache '編譯逾時只終止本次編譯，保留 GUI 且清理暫存目錄' {
+    $source = [IO.File]::ReadAllText($firstCore)
+    $boot = Join-Path $suite 'bootstrap.el'
+    $original = [IO.File]::ReadAllText($boot)
+    try {
+        $hook = "(prefer-coding-system 'utf-8)"
+        $short = $hook + [Environment]::NewLine + '(setq traceforge-launch--timeout 2)'
+        [IO.File]::WriteAllText($boot, $original.Replace($hook, $short))
+        $delay = @'
+(eval-when-compile
+  (when noninteractive
+    (with-temp-file (concat (getenv "TF_PROBE") ".child") (princ (emacs-pid) (current-buffer)))
+    (sleep-for 10)))
+'@
+        [IO.File]::AppendAllText($firstCore, [Environment]::NewLine + $delay)
+        $job = Invoke-LaunchFixture $fromFile
+        $view = Receive-LaunchWindow $job
+        $null = Assert-LaunchCore $view $false
+        if ($view.core.log -notmatch '逾時') { throw '缺少逾時提示' }
+        $child = [int][IO.File]::ReadAllText($job.Report + '.child')
+        if (Get-Process -Id $child -ErrorAction SilentlyContinue) { throw "編譯行程仍存在 $child" }
+        Assert-CacheCount 0
+    } finally {
+        [IO.File]::WriteAllText($firstCore, $source)
+        [IO.File]::WriteAllText($boot, $original)
+    }
+}
+
+foreach ($damage in '缺檔','檔案變更','缺摘要') {
+    Test-LaunchCache "快取$damage 不混載，保留原目錄並提示清除方式" {
+        $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        $path = Join-Path $dir 'traceforge-find-in-path.elc'
+        if ($damage -eq '缺摘要') { $path = Join-Path $dir 'receipt' }
+        if (![IO.File]::Exists($path)) { throw "找不到預期檔案 $path" }
+        if ($damage -eq '檔案變更') {
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $bytes[-1] = $bytes[-1] -bxor 1
+            [IO.File]::WriteAllBytes($path, $bytes)
+        } else { [IO.File]::Delete($path) }
+        $before = (Get-ChildItem -LiteralPath $dir -File | Get-FileHash).Hash
+        $view = Read-LaunchWindow $fromFile
+        $null = Assert-LaunchCore $view $false
+        $after = (Get-ChildItem -LiteralPath $dir -File | Get-FileHash).Hash
+        if ((Compare-Object $before $after) -or $view.core.log -notmatch '清除' -or
+            !$view.core.log.Replace('/', '\').Contains($dir, 'OrdinalIgnoreCase')) {
+            throw "改動損壞目錄或缺少提示 $($view.core.log)"
+        }
+        Assert-CacheCount 1
+    }
+}
+
+Test-LaunchCache '開始載入位元組碼後的錯誤留在主視窗，不改載原始碼' {
+    $source = [IO.File]::ReadAllText($lastCore)
+    try {
+        $fault = '(when (string-suffix-p ".elc" load-file-name) (error "快取執行失敗"))'
+        [IO.File]::AppendAllText($lastCore, [Environment]::NewLine + $fault)
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '快取執行失敗' -or $view.windows -ne 1) {
+            throw "沒有保留載入錯誤 $($view.text)"
+        }
+    } finally {
+        [IO.File]::WriteAllText($lastCore, $source)
+    }
+}
+
+Test-LaunchCache '同時編譯只發布一組快取，兩個工作階段都載入該組' {
+    $source = [IO.File]::ReadAllText($firstCore)
+    try {
+        $wait = @'
+(eval-when-compile
+  (when noninteractive
+    (let* ((marker (concat (getenv "TF_PROBE") ".compiling"))
+           (directory (file-name-directory marker))
+           (limit (+ (float-time) 6)))
+      (with-temp-file marker (insert "ready"))
+      (while (and (< (float-time) limit)
+                  (< (length (directory-files directory nil "\\.compiling\\'")) 2))
+        (sleep-for 0.05)))))
+'@
+        [IO.File]::AppendAllText($firstCore, [Environment]::NewLine + $wait)
+        $one = Invoke-LaunchFixture $fromFile
+        $two = Invoke-LaunchFixture $fromFile
+        $a = Receive-LaunchWindow $one
+        $b = Receive-LaunchWindow $two
+        $dir = Assert-LaunchCore $a $true
+        Assert-SamePath (Assert-LaunchCore $b $true) $dir
+        if ($a.pid -eq $b.pid -or ![IO.File]::Exists($one.Report + '.compiling') -or
+            ![IO.File]::Exists($two.Report + '.compiling')) { throw '未同時編譯' }
+        Assert-CacheCount 1
+    } finally {
+        [IO.File]::WriteAllText($firstCore, $source)
+    }
+}
+
 Test-LaunchCase '檔案在建立行程後消失，GUI 顯示初始化錯誤' {
     $lost = Join-Path $workspace 'lost.txt'
     [IO.File]::WriteAllText($lost, '暫存')

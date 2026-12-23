@@ -4,6 +4,18 @@
 (require 'json)
 (run-at-time 30 nil #'kill-emacs)
 
+(defun traceforge-benchmark-core ()
+  "取得各核心模組的實際載入路徑，少一個或載入原始碼都視為失敗。"
+  (let (files)
+    (dolist (entry load-history)
+      (when (and (stringp (car entry))
+                 (string-prefix-p "traceforge-" (file-name-nondirectory (car entry))))
+        (push (car entry) files)))
+    (and (byte-code-function-p (symbol-function 'traceforge-appearance-options))
+         (equal (mapcar #'file-name-nondirectory files)
+                (mapcar (lambda (name) (concat name "c")) traceforge-launch--modules))
+         (vconcat files))))
+
 (defun traceforge-benchmark-observe ()
   "回報選取視窗的工作區狀態，等外部量測取得行程資料後自行離開。"
   (sit-for 0)
@@ -15,7 +27,7 @@
            (end (concat report ".ack"))
            (summary (list :pid (emacs-pid) :gui window-system
                           :windows (length (window-list nil 'no-minibuffer))
-                          :file buffer-file-name
+                          :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)
                           :issue (bound-and-true-p traceforge-settings--problem)
                           :problems (not (null (traceforge-plugins-diagnostics)))

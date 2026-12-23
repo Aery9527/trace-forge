@@ -67,6 +67,41 @@
                          (traceforge-test-action-key "FindInPath" "C-k C-f"))
             :unbound (and blocked (null keys))))))
 
+(defconst traceforge-test-initial-jit (bound-and-true-p native-comp-jit-compilation)
+  "啟動前的即時原生編譯選擇，外掛應取得同一值。")
+
+(defconst traceforge-test-core-functions
+  '(traceforge-appearance-options traceforge-actions--name traceforge-editing--select
+    traceforge-plugins--name traceforge-workbench--px traceforge-settings-enable
+    traceforge-find--document traceforge-symbols--version traceforge-text-search--target
+    traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
+    traceforge-find-in-path--buffer)
+  "每個核心模組各選一個一般函式，核對載入後的執行形式。")
+
+(defun traceforge-test-excerpt ()
+  "由搜尋模組建立命中列，交給預覽模組讀取，以辨認跨模組欄位錯置。"
+  (when (fboundp 'traceforge-text-preview-excerpt)
+    (condition-case failure
+        (traceforge-text-preview-excerpt
+         (make-traceforge-text-row :file (expand-file-name "sample.txt")
+                                   :line 9 :text "hello" :ranges '((1 . 2))) 8)
+      (error (error-message-string failure)))))
+
+(defun traceforge-test-core ()
+  "回報載入紀錄、位元組碼抽查結果與啟動診斷。"
+  (let (files)
+    (dolist (entry load-history)
+      (when (and (stringp (car entry))
+                 (string-prefix-p "traceforge-" (file-name-nondirectory (car entry))))
+        (push (car entry) files)))
+    (list :files (vconcat files)
+          :compiled (seq-count (lambda (fn) (byte-code-function-p (symbol-function fn)))
+                               traceforge-test-core-functions)
+          :excerpt (traceforge-test-excerpt)
+          :jitOff (bound-and-true-p tf-core-jit-off)
+          :jitRestored (bound-and-true-p tf-plugin-jit-restored)
+          :log (with-current-buffer "*Messages*" (buffer-string)))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (when (equal (getenv "TF_APPLY") "yes")
@@ -81,6 +116,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
+                       :core (traceforge-test-core)
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
                        :path (traceforge-test-find-in-path)

@@ -2,11 +2,13 @@
 # code-mereology-leaf: scripts/sd-leaf-launch.md
 <#
 .SYNOPSIS
-量測三種設定各 20 次 Windows GUI 暖啟動，逐次檢查工作台並輸出統計。
+量測三種設定各 20 次 Windows GUI 啟動，逐次檢查工作台並輸出統計。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的安裝目錄。
+.PARAMETER FreshCache
+每次啟動前移開量測副本的位元組碼快取，量測首次編譯。
 #>
-param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'), [switch]$FreshCache)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
@@ -117,8 +119,47 @@ function Assert-LaunchView($View, [string]$Group) {
 
 . (Join-Path $PSScriptRoot 'read-launch-report.ps1')
 
+# 量測副本應僅有一個完整的鍵目錄，不留編譯暫存。
+function Get-LaunchCacheStamp([string]$Cache) {
+    $entries = @(Get-ChildItem -LiteralPath $Cache -Force)
+    if ($entries.Count -ne 1 -or !$entries[0].PSIsContainer -or $entries[0].Name -cnotmatch '^[a-f0-9]{64}$') {
+        throw "快取目錄不完整 $Cache"
+    }
+    $key = $entries[0].FullName
+    $path = Join-Path $key 'receipt'
+    $receipt = [IO.File]::ReadAllText($path)
+    if ($receipt -cnotmatch '^[a-f0-9]{64}$') { throw "摘要檔不符 $path" }
+    return @{ Key=$key; Receipt=$receipt; Time=[IO.File]::GetLastWriteTimeUtc($path) }
+}
+
+# 只移開本輪建立的量測快取，計時不含移動與核對。
+function Get-LaunchCacheBefore([string]$Cache, [bool]$Warmup) {
+    if (!$Warmup -and !$FreshCache) { return Get-LaunchCacheStamp $Cache }
+    if ($FreshCache -and !$Warmup) {
+        $path = [IO.Path]::GetFullPath($Cache)
+        $base = [IO.Path]::TrimEndingDirectorySeparator($temp) + '\'
+        if (!$path.StartsWith($base, 'OrdinalIgnoreCase')) { throw "量測目錄不符 $path" }
+        [IO.Directory]::Move($path, (Join-Path $temp ([guid]::NewGuid().ToString())))
+    }
+    if (Test-Path -LiteralPath $Cache) { throw "非空快取 $Cache" }
+}
+
+# 核對完整清單是否來自同一鍵，重用時不得重寫摘要。
+function Assert-LaunchCache([string]$Cache, $Before, $Files) {
+    $after = Get-LaunchCacheStamp $Cache
+    if ($Before -and ($after.Key -ne $Before.Key -or $after.Receipt -cne $Before.Receipt -or
+        $after.Time -ne $Before.Time)) { throw "快取曾變更 $Cache" }
+    $compiled = @(Get-ChildItem -LiteralPath $after.Key -File -Filter '*.elc')
+    if (!$Files -or $compiled.Count -ne $Files.Count) { throw "未載入整組位元組碼 $Cache" }
+    foreach ($file in $Files) {
+        if ([IO.Path]::GetFullPath($file) -notin $compiled.FullName) { throw "位元組碼來源不符 $file" }
+    }
+}
+
 # 以報告原子改名為就緒訊號，取樣記憶體後才讓 Emacs 自行離開。
-function Measure-LaunchSample([string]$Group) {
+function Measure-LaunchSample([string]$Group, [bool]$Warmup = $false) {
+    $cache = Join-Path $temp "$Group/TraceForge/cache/byte-code"
+    $before = Get-LaunchCacheBefore $cache $Warmup
     $report = Join-Path $temp ([guid]::NewGuid().ToString() + '.json')
     $info = New-LaunchProcessInfo $Group $report
     $session = $null
@@ -139,6 +180,7 @@ function Measure-LaunchSample([string]$Group) {
         if (!$session.WaitForExit(5000) -or $session.ExitCode) { throw 'Emacs 未正常退出' }
         $timer.Stop()
         Assert-LaunchView $view $Group
+        Assert-LaunchCache $cache $before $view.core
         return [pscustomobject]@{Group=$Group; ReadyMs=$ready; CycleMs=$timer.Elapsed.TotalMilliseconds; PeakBytes=$peak}
     } finally {
         $launcher.Dispose()
@@ -159,7 +201,7 @@ function Get-LaunchSummary($Samples) {
         MaxMs=$times[-1]
         PerMinute=$rate
         PeakMiB=$peak / 1MB
-        Passed=($times[18] -le 3000 -and $rate -ge 20 -and $peak -le 400MB)
+        Passed=($times[18] -le 3000 -and ($FreshCache -or $rate -ge 20) -and $peak -le 400MB)
     }
 }
 
@@ -168,12 +210,12 @@ $temp = [IO.Directory]::CreateTempSubdirectory('TraceForge-benchmark-').FullName
 $sample = Join-Path $temp 'project/sample.txt'
 Initialize-LaunchBenchmark
 $groups = @('default', 'custom', 'plugin')
-foreach ($group in $groups) { $null = Measure-LaunchSample $group }
+foreach ($group in $groups) { $null = Measure-LaunchSample $group $true }
 $all = foreach ($index in 1..20) {
     foreach ($group in $groups) { Measure-LaunchSample $group }
 }
 if ($commit -ne (Get-LaunchRevision)) { throw '受測版本有變動' }
-$summary = [ordered]@{Commit=$commit; Samples=$all}
+$summary = [ordered]@{Commit=$commit; Mode=($FreshCache ? 'first-build' : 'cached'); Samples=$all}
 foreach ($group in $groups) {
     $summary[$group] = Get-LaunchSummary ($all | Where-Object Group -EQ $group)
 }

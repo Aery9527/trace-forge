@@ -44,6 +44,118 @@
                 (message "外掛  %s" (mapconcat (lambda (pair) (concat (car pair) "  " (cdr pair)))
                                               issues "、"))) 95)))
 
+(defconst traceforge-launch--modules
+  '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
+    "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-settings.el"
+    "traceforge-find.el" "traceforge-symbols.el" "traceforge-text-search.el"
+    "traceforge-popup.el" "traceforge-search.el" "traceforge-text-preview.el"
+    "traceforge-find-in-path.el")
+  "核心原始碼檔名，依相依順序編譯與載入。")
+
+(defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
+(defvar native-comp-jit-compilation)
+
+(defun traceforge-launch--bytes (file)
+  "逐位元組讀取 FILE，保留編碼與換行。"
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(defun traceforge-launch--snapshot (directory suffix)
+  "從 DIRECTORY 依序讀取加上 SUFFIX 的核心檔名與內容。"
+  (mapcar (lambda (module)
+            (let ((name (concat module suffix)))
+              (cons name (traceforge-launch--bytes (expand-file-name name directory)))))
+          traceforge-launch--modules))
+
+(defun traceforge-launch--digest (context files)
+  "用 CONTEXT、FILES 的檔名、長度與內容摘要，計算整組 SHA-256。"
+  (let ((print-length nil) (print-level nil)
+        (entries (mapcar (lambda (pair)
+                           (list (car pair) (length (cdr pair)) (secure-hash 'sha256 (cdr pair))))
+                         files)))
+    (secure-hash 'sha256 (encode-coding-string (prin1-to-string (cons context entries)) 'utf-8-unix))))
+
+(defun traceforge-launch--receipt (directory target)
+  "以 TARGET 的鍵名及 DIRECTORY 的全部編譯結果計算總摘要。"
+  (traceforge-launch--digest (file-name-nondirectory target)
+                             (traceforge-launch--snapshot directory "c")))
+
+(defun traceforge-launch--compile (directory)
+  "只在 DIRECTORY 內執行這套 Emacs 的批次編譯，出錯或逾時即報錯。"
+  (with-temp-buffer
+    (let* ((default-directory (file-name-as-directory directory))
+           (program (expand-file-name invocation-name invocation-directory))
+           (command (append (list program "-Q" "--batch" "--init-directory" "." "-L" "."
+                                  "-f" "batch-byte-compile")
+                            traceforge-launch--modules))
+           (limit (+ (float-time) traceforge-launch--timeout))
+           (child (make-process :name "TraceForge byte compiler" :buffer (current-buffer)
+                                :command command :connection-type 'pipe :noquery t :sentinel #'ignore)))
+      (unwind-protect
+          (progn
+            (while (and (process-live-p child) (< (float-time) limit))
+              (accept-process-output child 0.05))
+            (when (process-live-p child) (error "核心編譯逾時"))
+            (unless (and (eq (process-status child) 'exit) (zerop (process-exit-status child)))
+              (error "核心編譯失敗  %s" (string-trim (buffer-string)))))
+        (when (process-live-p child) (delete-process child))))))
+
+(defun traceforge-launch--publish (target sources)
+  "將 SOURCES 的同一份內容在 TARGET 旁編譯，整組完成後才發布。"
+  (let ((stage (make-temp-file (expand-file-name ".build-" (file-name-directory target)) t))
+        (coding-system-for-write 'no-conversion))
+    (unwind-protect
+        (progn
+          (dolist (pair sources)
+            (write-region (cdr pair) nil (expand-file-name (car pair) stage) nil 'silent))
+          (traceforge-launch--compile stage)
+          (let ((receipt (traceforge-launch--receipt stage target)))
+            (write-region receipt nil (expand-file-name "receipt" stage) nil 'silent))
+          ;; 同鍵由另一行程先發布時，交給呼叫端驗證勝方。
+          (condition-case failure
+              (progn (rename-file stage target) (setq stage nil))
+            (file-error (unless (file-directory-p target) (signal (car failure) (cdr failure))))))
+      (when stage (delete-directory stage t)))))
+
+(defun traceforge-launch--cache (source)
+  "選擇與 SOURCE 完全對應的快取目錄，無法使用時回傳 nil。"
+  (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))) target)
+    (condition-case failure
+        (let* ((files (traceforge-launch--snapshot source ""))
+               (key (traceforge-launch--digest (list 1 emacs-version system-configuration) files))
+               (cache (traceforge-runtime-directory "cache/byte-code")))
+          (setq target (expand-file-name key cache))
+          (unless (file-exists-p target) (traceforge-launch--publish target files))
+          (unless (equal (traceforge-launch--bytes (expand-file-name "receipt" target))
+                         (traceforge-launch--receipt target target))
+            (error "總摘要不符"))
+          target)
+      (error
+       (message "核心快取無法使用，整組改用原始碼。%s%s" (error-message-string failure)
+                (if (and target (file-exists-p target))
+                    (format "。請關閉所有工作階段後清除 %s" target)
+                  ""))
+       nil))))
+
+(defun traceforge-launch--load-core (source)
+  "依固定順序載入 SOURCE 對應的整組模組並啟用各項功能。"
+  (let* ((cache (traceforge-launch--cache source))
+         (directory (or cache source)))
+    (dolist (name traceforge-launch--modules)
+      (let ((native-comp-jit-compilation nil))
+        (load (expand-file-name (if cache (concat name "c") name) directory) nil t t))
+      (pcase name
+        ("traceforge-settings.el"
+         (traceforge-appearance-apply (traceforge-appearance-defaults))
+         (traceforge-actions-mode 1)
+         (traceforge-editing-mode 1)
+         (traceforge-open-workspace))
+        ("traceforge-find.el" (traceforge-find-mode 1))
+        ("traceforge-search.el" (traceforge-search-mode 1))
+        ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))))))
+
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
       enable-local-variables nil
@@ -56,24 +168,7 @@
       (setq traceforge-project-root
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
-      (let ((modules (expand-file-name "../lisp/" (file-name-directory load-file-name))))
-        (dolist (module '("traceforge-appearance.el" "traceforge-actions.el" "traceforge-editing.el"
-                          "traceforge-plugins.el" "traceforge-workbench.el" "traceforge-settings.el"))
-          (load (expand-file-name module modules) nil t t)))
-      (traceforge-appearance-apply (traceforge-appearance-defaults))
-      (traceforge-actions-mode 1)
-      (traceforge-editing-mode 1)
-      (traceforge-open-workspace)
-      (load (expand-file-name "../lisp/traceforge-find.el" (file-name-directory load-file-name)) nil t t)
-      (traceforge-find-mode 1)
-      (load (expand-file-name "../lisp/traceforge-symbols.el" (file-name-directory load-file-name)) nil t t)
-      (load (expand-file-name "../lisp/traceforge-text-search.el" (file-name-directory load-file-name)) nil t t)
-      (load (expand-file-name "../lisp/traceforge-popup.el" (file-name-directory load-file-name)) nil t t)
-      (load (expand-file-name "../lisp/traceforge-search.el" (file-name-directory load-file-name)) nil t t)
-      (traceforge-search-mode 1)
-      (load (expand-file-name "../lisp/traceforge-text-preview.el" (file-name-directory load-file-name)) nil t t)
-      (load (expand-file-name "../lisp/traceforge-find-in-path.el" (file-name-directory load-file-name)) nil t t)
-      (traceforge-find-in-path-mode 1)
+      (traceforge-launch--load-core (expand-file-name "../lisp/" (file-name-directory load-file-name)))
       (traceforge-settings-enable)
       (traceforge-launch-plugins))
   (error

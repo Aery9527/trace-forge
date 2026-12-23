@@ -420,7 +420,9 @@ TraceForge 不應要求使用者熟悉大量 Emacs 指令才能完成基本操�
 | 操作 | Windows 基準 | IDEA 與 GoLand 的 Windows copy |
 | --- | --- | --- |
 | Search Everywhere | 連按兩次 Shift | 同預設 |
+| Go to Class | Ctrl+N | 同預設 |
 | Go to File | Ctrl+Shift+N | 同預設 |
+| Go to Symbol | Ctrl+Alt+Shift+N | 同預設 |
 | Find Action | Ctrl+Shift+A | 同預設 |
 | Recent Files | Ctrl+E | 同預設 |
 | Settings | Ctrl+Alt+S | 同預設 |
@@ -517,16 +519,20 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 ### 全域導覽與最近檔案
 
-要搜尋專案檔名，請下載 [ripgrep 的 Windows x64 版](https://github.com/BurntSushi/ripgrep/releases)，解壓後把含 `rg.exe` 的目錄加入 PATH。在新開的 PowerShell 執行 `rg --version` 確認，再啟動工作台。列舉包含隱藏檔，遵守忽略規則並排除 `.git`。缺少 rg 時仍可搜尋動作和瀏覽最近檔案。
+要搜尋專案檔名，請下載 [ripgrep 的 Windows x64 版](https://github.com/BurntSushi/ripgrep/releases)，解壓後把含 `rg.exe` 的目錄加入 PATH。在新開的 PowerShell 執行 `rg --version` 確認，再啟動工作台。列舉包含隱藏檔，遵守忽略規則並排除 `.git`。缺少 rg 時仍可搜尋已開啟檔案的符號、搜尋動作和瀏覽最近檔案。
 
-- 點右上角放大鏡開啟 Search Everywhere。All 預設列出目前檔案以外的最近檔案，輸入後搜尋檔案和動作。
+- 點右上角放大鏡開啟 Search Everywhere。All 預設列出目前檔案以外的最近檔案，輸入後搜尋檔案、已開啟文件的符號和動作。同級結果先列類別，再列其他符號和檔案，動作在最後。
+- 按 `Ctrl+N` 開啟 Classes。例如已開啟的 Java 文件含有 `public class Hello`，輸入 `hel` 後按 Enter 會跳到 `Hello` 的開頭。Classes 支援 Java 和 Python 的類別。
 - 按 `Ctrl+Shift+N` 開啟 Files。可用檔名或相對路徑，例如輸入 `中文` 找到 `src/中文搜尋.txt`。
+- 按 `Ctrl+Alt+Shift+N` 開啟 Symbols。輸入函式、方法或類別的名稱，例如 `greet`。符號只比對名稱，不支援 `Hello.main` 形式的限定名稱。
 - 按 `Ctrl+Shift+A` 開啟 Actions。搜尋 `Find` 可查看目前快捷鍵。在原窗格無法執行的動作會標示為停用。
 - 用 Tab、Shift+Tab 或點擊切換分頁，保留輸入。重新開啟時會全選該分頁上次的查詢。
 - 按 `Ctrl+E` 開啟 Recent Files。再按一次或點 Show edited only，只顯示本次編輯過的檔案。用左右鍵切換左側工具視窗與右側最近檔案。
 - 在清單用上下鍵循環選取，按 Enter 或點擊開啟。按 Esc 取消並回到原窗格。查詢及最近檔案紀錄只保留在本次工作階段。
 
-在版本 `b708d77` 的[五萬檔案量測](lisp/sd-leaf-search-perf.md)中，輸入 `u` 命中所有檔案時，首次完整結果 P95 為 808 毫秒，清空後再次輸入為 132 毫秒。畫面尚無選取時，請等結果出現再按 Enter。連按兩次 Shift、Classes、Symbols、Text、跨檔搜尋與取代，以及 Recent Files 即時篩選尚未提供。
+Classes 與 Symbols 的 Open Files 範圍只包含工作台已開啟的檔案，包含專案外分頁和未存內容。跳轉以分頁內容為準，不會自動載入磁碟上的新版本。確認前若分頁內容已變更，請在更新後的清單重新選擇。切換分頁途中若內容又變更，請重新搜尋。符號來自 Emacs 的 imenu，可能漏列或誤判。不支援的文件與索引失敗會分別顯示數量。尚未支援全專案與 JDK 符號、All Places 或 Go 語法。
+
+在版本 `b708d77` 的[五萬檔案量測](lisp/sd-leaf-search-perf.md)中，輸入 `u` 命中所有檔案時，首次完整結果 P95 為 808 毫秒，清空後再次輸入為 132 毫秒。畫面尚無選取時，請等結果出現再按 Enter。連按兩次 Shift、Text、跨檔搜尋與取代，以及 Recent Files 即時篩選尚未提供。
 
 ### 在目前檔案尋找與取代
 
@@ -551,7 +557,7 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 
 設定保存在 `%LOCALAPPDATA%\TraceForge\settings.json`。載入失敗會顯示原因，保留原檔並使用原有鍵位和外觀。若載入失敗或其他工作階段改過設定，下一次保存前會先在同目錄建立 `settings.json.*.bak`。備份失敗時不寫入。多個工作階段的設定不會自動合併。保存時使用 Emacs 檔案鎖。若其他行程仍占用鎖，會提示位置並保留編輯。持鎖行程結束後可重試。
 
-若舊方案已把 `Ctrl+F`、`Ctrl+E`、`Ctrl+Shift+N` 或 `Ctrl+Shift+A` 等按鍵指派給同情境的其他動作，啟動會顯示衝突動作與按鍵，保留原設定檔，使用預設方案並略過外掛。請先關閉 TraceForge 並備份設定檔，再移除或改綁衝突的覆寫後重開。也可從預設方案重新設定，保存會取代原有偏好。
+若舊方案已把 `Ctrl+F`、`Ctrl+E`、`Ctrl+N`、`Ctrl+Shift+N`、`Ctrl+Alt+Shift+N` 或 `Ctrl+Shift+A` 等按鍵指派給同情境的其他動作，啟動會顯示衝突動作與按鍵，保留原設定檔，使用預設方案並略過外掛。請先關閉 TraceForge 並備份設定檔，再移除或改綁衝突的覆寫後重開。也可從預設方案重新設定，保存會取代原有偏好。
 
 ### 管理本機外掛
 
@@ -760,10 +766,10 @@ C:\Users\User\Documents\程式專案\
 
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
-| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 41 個啟動案例。版本 `10fedbd` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 介於 1,560 至 1,720 毫秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
-| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、37 個動作與 21 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
+| 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 44 個啟動案例。版本 `10fedbd` 的[小型專案暖啟動](scripts/sd-leaf-launch-perf.md)三組 P95 介於 1,560 至 1,720 毫秒，含一個已啟用外掛。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
+| 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 11 個 GUI 外觀、39 個動作與 21 個文字編輯測試。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的事件，未確認 Windows 實體輸入。Ctrl+[、連按 Shift、完整鍵位與視覺比對尚未完成 |
 | 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 54 個工作台、36 個設定與 21 個本機擴充測試。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
-| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 57 個全域導覽測試和 50 個檔內尋找與取代測試。已在 Files 實測注音組字、候選窗、取消和確認。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
+| 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 已通過 72 個全域導覽、21 個文件符號和 50 個檔內尋找與取代測試。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
 | 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 待實作 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |

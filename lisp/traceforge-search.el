@@ -4,15 +4,20 @@
 (require 'traceforge-editing)
 (require 'traceforge-plugins)
 (require 'traceforge-workbench)
+(require 'traceforge-symbols)
 
 (defconst traceforge-search--commands
-  '(("SearchEverywhere" all) ("GotoFile" files "C-S-n")
+  '(("SearchEverywhere" all) ("GotoClass" classes "C-n")
+    ("GotoFile" files "C-S-n") ("GotoSymbol" symbols "C-M-S-n")
     ("GotoAction" actions "C-S-a") ("RecentFiles" recent "C-e"))
   "各入口的識別碼、分頁與 Windows 預設鍵。")
 (defvar traceforge-search--installed nil "本次已登記的動作識別碼。")
 
 (defvar traceforge-search-mode)
-(defvar traceforge-search--items nil "目前的檔案與動作清單。")
+(defvar traceforge-search--unsupported 0 "本次缺少 imenu 的文件數。")
+(defvar traceforge-search--errors 0 "本次索引失敗的文件數。")
+
+(defvar traceforge-search--items nil "目前的檔案、符號與動作清單。")
 (defvar traceforge-search--tab nil "目前的分頁。")
 (defvar traceforge-search--header nil "分頁或最近檔案標頭。")
 (defvar traceforge-search--results nil "目前的結果緩衝區。")
@@ -20,7 +25,7 @@
 (defvar traceforge-search--process nil "目前的列舉行程。")
 
 (defvar traceforge-search--pinned nil "使用者手動移到的項目。")
-(defvar traceforge-search--index 0 "檔案與動作清單的目前位置。")
+(defvar traceforge-search--index 0 "結果清單的目前位置。")
 (defvar traceforge-search--edited nil "最近清單是否只顯示編輯過的檔案。")
 
 (defvar traceforge-search--tools nil "目前可用的工具視窗名稱與動作。")
@@ -83,6 +88,7 @@
   (let* ((item (traceforge-search--selected))
          (label (pcase (car item)
                   ('file (cdr item))
+                  ('symbol (traceforge-symbol-file (cdr item)))
                   ((or 'tool 'action) (traceforge-actions-name (cdr item)))
                   (_ ""))))
     (setq-local mode-line-format
@@ -176,6 +182,41 @@
           traceforge-search--index (if (and (cdr history) (equal (car history) current)) 1 0)))
   (traceforge-search--draw-recent))
 
+(defun traceforge-search--target (item)
+  "在 ITEM 所在行依完整名稱定位，查無時保留原索引位置。"
+  (let ((case-fold-search nil)
+        (name (regexp-quote (traceforge-symbol-name item)))
+        (pos (traceforge-symbol-position item)))
+    (save-restriction
+      (widen)
+      (save-excursion
+        (goto-char pos)
+        (beginning-of-line)
+        (if (re-search-forward (concat "\\_<" name "\\_>") (line-end-position) t)
+            (match-beginning 0)
+          pos)))))
+
+(defun traceforge-search--jump (item)
+  "跳轉至已開啟文件的 ITEM，舊結果先更新再讓使用者重新選擇。"
+  (unless (and (traceforge-symbols-valid-p item)
+               (memq (traceforge-symbol-buffer item) (traceforge-workbench-tabs)))
+    (traceforge-search--changed)
+    (user-error "文件已變更，請重新選擇符號"))
+  (let ((path (traceforge-symbol-file item)))
+    (unless (and (file-regular-p path) (file-readable-p path))
+      (user-error "無法開啟檔案 %s" path))
+    (traceforge-search-close)
+    ;; 符號來自開啟中的分頁，保留磁碟變更提示與日後存檔時的版本檢查。
+    (let ((query-about-changed-file nil) (revert-without-query nil))
+      (traceforge-workbench-open path)))
+  (unless (and (eq (current-buffer) (traceforge-symbol-buffer item))
+               (traceforge-symbols-valid-p item))
+    (user-error "文件已變更，請重新搜尋"))
+  (let ((pos (traceforge-search--target item)))
+    (unless (<= (point-min) pos (point-max)) (widen))
+    (goto-char pos)
+    (deactivate-mark)))
+
 (defun traceforge-search--confirm ()
   "開啟目前的選取項目。"
   (interactive)
@@ -183,6 +224,7 @@
     (unless item (user-error "沒有可開啟的項目"))
     (pcase (car item)
       ('action (traceforge-search--execute path))
+      ('symbol (traceforge-search--jump path))
       ('tool
        (traceforge-search-close)
        (traceforge-workbench-focus)
@@ -224,7 +266,8 @@
 (defvar traceforge-search--scale 1.0 "目前螢幕的縮放比例。")
 (defvar-local traceforge-search--field nil "目前是否為單行搜尋欄。")
 
-(defconst traceforge-search--tabs '((all . "All") (files . "Files") (actions . "Actions"))
+(defconst traceforge-search--tabs
+  '((all . "All") (classes . "Classes") (files . "Files") (symbols . "Symbols") (actions . "Actions"))
   "搜尋分頁順序與標籤。")
 
 (defun traceforge-search--previous-files ()
@@ -347,12 +390,23 @@
       (add-face-text-property 0 end 'shadow t text)
       (concat (substring text end) "    " (substring text 0 (1- end))))))
 
+(defun traceforge-search--symbol-label (item query)
+  "繪製 ITEM 的名稱、已知容器和檔案位置，僅在名稱標示 QUERY。"
+  (let ((container (traceforge-symbol-container item))
+        (name (copy-sequence (traceforge-symbol-name item))))
+    (concat (propertize (if (eq (traceforge-symbol-kind item) 'class) "Ⓒ  " "ⓢ  ") 'face 'font-lock-type-face)
+            (traceforge-search--emphasize name query)
+            (when container (propertize (concat " of " container) 'face 'shadow))
+            (propertize (format "     %s:%d" (file-name-nondirectory (traceforge-symbol-file item))
+                               (traceforge-symbol-line item)) 'face 'shadow))))
+
 (defun traceforge-search--label (kind value)
   "依 KIND 繪製 VALUE，標示符合的區段。"
   (let ((query (traceforge-search--text)))
-    (if (eq kind 'action)
-        (traceforge-search--emphasize (traceforge-search--action-label value) query)
-      (traceforge-search--file-label value query))))
+    (pcase kind
+      ('action (traceforge-search--emphasize (traceforge-search--action-label value) query))
+      ('symbol (traceforge-search--symbol-label value query))
+      (_ (traceforge-search--file-label value query)))))
 
 (defconst traceforge-search--input-height 44 "查詢區的邏輯高度。")
 (defvar traceforge-search--folded nil "搜尋結果區是否收合。")
@@ -386,12 +440,25 @@
     (when (> total (+ start rows))
       (insert (propertize (format "    %d more…" (- total start rows)) 'face 'shadow)))))
 
+(defun traceforge-search--diagnostics ()
+  "只在文件符號分頁列出不支援索引與索引失敗的檔案數。"
+  (when (and (traceforge-search--symbol-tab-p)
+             (> (+ traceforge-search--unsupported traceforge-search--errors) 0))
+    (let ((unsupported (when (> traceforge-search--unsupported 0)
+                         (format "%d 個已開啟檔案不支援符號" traceforge-search--unsupported)))
+          (failed (when (> traceforge-search--errors 0)
+                    (format "%d 個已開啟檔案索引失敗" traceforge-search--errors))))
+      (insert (propertize (concat "    " (string-join (delq nil (list unsupported failed)) "    "))
+                          'face 'warning)
+              "\n"))))
+
 (defun traceforge-search--draw ()
   "繪製目前查詢的結果。"
   (with-current-buffer traceforge-search--results
     (let ((inhibit-read-only t))
       (erase-buffer)
-      (cond ((and traceforge-search--failure (not (eq traceforge-search--tab 'actions))
+      (traceforge-search--diagnostics)
+      (cond ((and traceforge-search--failure (memq traceforge-search--tab '(all files))
                   (not (string-empty-p (traceforge-search--text))))
              (insert (propertize traceforge-search--failure 'face 'warning) "\n"))
             ((and (not traceforge-search--items) (not (string-empty-p (traceforge-search--text))))
@@ -420,7 +487,8 @@
 
 (defun traceforge-search--changed (&rest _change)
   "輸入改變時不沿用舊選取。"
-  (setq traceforge-search--pinned nil traceforge-search--items nil
+  (setq traceforge-search--unsupported 0 traceforge-search--errors 0
+        traceforge-search--pinned nil traceforge-search--items nil
         traceforge-search--index 0)
   (traceforge-search--update))
 
@@ -450,32 +518,103 @@
                    (item (cons 'file (concat root path))))
               (aset groups rank (cons item (aref groups rank)))))
           (nreverse paths))
-    (apply #'nconc (append groups nil))))
+    groups))
 
-(defun traceforge-search--files (query)
-  "以相對路徑比對 QUERY，回傳工作台可使用的完整路徑。"
+(defun traceforge-search--symbol-tab-p ()
+  "目前分頁是否只查文件符號。"
+  (memq traceforge-search--tab '(classes symbols)))
+
+(defun traceforge-search--needs-symbols (query)
+  "目前分頁是否需要為 QUERY 取得符號。"
+  (and (not (string-empty-p query))
+       (or (eq traceforge-search--tab 'all) (traceforge-search--symbol-tab-p))))
+
+(defun traceforge-search--documents ()
+  "收集各文件當下的符號，以單一文件為可沿用的單位。"
+  (let (items (unsupported 0) (errors 0))
+    (dolist (buffer (traceforge-workbench-tabs))
+      (let ((result (traceforge-symbols-read buffer)))
+        (pcase (plist-get result :problem)
+          ('unsupported (cl-incf unsupported))
+          ('failed (cl-incf errors))
+          (_ (push (plist-get result :items) items))))
+      (when (input-pending-p) (throw 'traceforge-search-pending t)))
+    (setq traceforge-search--unsupported unsupported
+          traceforge-search--errors errors)
+    items))
+
+(defun traceforge-search--file-groups (query)
+  "以 QUERY 的相對路徑分級比對，絕對路徑只接受精確命中。"
   (let ((value (subst-char-in-string ?\\ ?/ query)))
     (if (string-match-p "\\`[a-zA-Z]:/" value)
-        (when (file-regular-p value) (list (cons 'file (expand-file-name value))))
+        (vector (when (file-regular-p value) (list (cons 'file (expand-file-name value))))
+                nil nil nil nil)
       (traceforge-search--ordered value (traceforge-workbench-root)))))
+
+(defun traceforge-search--symbol-before-p (a b)
+  "同級候選 A 與 B 依名稱、路徑及位置排列。"
+  (let ((x (cdr a)) (y (cdr b)))
+    (cond ((not (equal (traceforge-symbol-name x) (traceforge-symbol-name y)))
+           (string< (traceforge-symbol-name x) (traceforge-symbol-name y)))
+          ((not (equal (traceforge-symbol-file x) (traceforge-symbol-file y)))
+           (string< (traceforge-symbol-file x) (traceforge-symbol-file y)))
+          (t (< (traceforge-symbol-position x) (traceforge-symbol-position y))))))
+
+(defun traceforge-search--symbol-rank (name query literal)
+  "以 QUERY 和等值的純文字樣式 LITERAL 比對 NAME，符號不參與路徑分級。"
+  (let ((start (string-match-p literal name)))
+    (cond ((eq start 0) (if (= (length query) (length name)) 0 1))
+          (start 2)
+          ((if (fboundp 'completion--flex-cost-gotoh)
+               (completion--flex-cost-gotoh query name)
+             (let ((completion-styles '(flex)))
+               (completion-all-completions query (list name) nil (length query))))
+           4))))
+
+(defun traceforge-search--symbol-groups (query)
+  "比對文件符號的名稱，每個層級分開保留類別與一般符號。"
+  (let ((groups (make-vector 10 nil)) (literal (regexp-quote query))
+        (case-fold-search t) (completion-ignore-case t)
+        (classes (eq traceforge-search--tab 'classes)))
+    (dolist (document (traceforge-search--documents))
+      (cl-loop for item in document
+               for type = (eq (traceforge-symbol-kind item) 'class)
+               for rank = (and (or type (not classes))
+                               (traceforge-search--symbol-rank (traceforge-symbol-name item) query literal))
+               when rank do (push (cons 'symbol item) (aref groups (+ (* 2 rank) (if type 0 1))))))
+    (dotimes (i (length groups))
+      (aset groups i (sort (aref groups i) #'traceforge-search--symbol-before-p)))
+    groups))
 
 (defun traceforge-search--matches (query)
   "依目前的分頁取得 QUERY 的候選項目。"
-  (if (string-empty-p query)
-      (when (eq traceforge-search--tab 'all) (traceforge-search--previous-files))
-    (append (unless (eq traceforge-search--tab 'actions) (traceforge-search--files query))
-            (unless (eq traceforge-search--tab 'files) (traceforge-search--actions query)))))
+  (cond ((string-empty-p query)
+         (when (eq traceforge-search--tab 'all) (traceforge-search--previous-files)))
+        ((eq traceforge-search--tab 'actions) (traceforge-search--actions query))
+        ((eq traceforge-search--tab 'files)
+         (apply #'nconc (append (traceforge-search--file-groups query) nil)))
+        (t
+         (let* ((all (eq traceforge-search--tab 'all))
+                (symbols (traceforge-search--symbol-groups query))
+                (files (and all (traceforge-search--file-groups query))))
+           (nconc (cl-loop for i below 5
+                           nconc (aref symbols (* i 2))
+                           nconc (aref symbols (1+ (* i 2)))
+                           when all nconc (aref files i))
+                  (when all (traceforge-search--actions query)))))))
 
 (defconst traceforge-search--batch-memory (* 32 1024 1024)
   "大量結果篩選期間的垃圾回收門檻下限，單位為位元組。")
 
 (defun traceforge-search--filter (query)
-  "篩選 QUERY。大量檔案遇到新輸入時中斷，等下一次重繪再讀取最新文字。"
-  (if (or (eq traceforge-search--tab 'actions) (string-empty-p query)
-          (not (traceforge-search--large-p)))
+  "篩選 QUERY。讀取文件或大量檔案遇到新輸入時中斷，等下一次重繪重試。"
+  (if (not (or (traceforge-search--needs-symbols query)
+               (and (eq traceforge-search--tab 'files) (not (string-empty-p query))
+                    (traceforge-search--large-p))))
       (traceforge-search--matches query)
     (let* ((gc-cons-threshold (max gc-cons-threshold traceforge-search--batch-memory))
-           (result (while-no-input (list (traceforge-search--matches query)))))
+           (result (catch 'traceforge-search-pending
+                     (while-no-input (list (traceforge-search--matches query))))))
       (if (consp result)
           (car result)
         (traceforge-search--schedule)
@@ -499,16 +638,22 @@
                                 (string-empty-p (traceforge-search--text))))
   (unless traceforge-search--folded (traceforge-search--draw)))
 
-(defconst traceforge-search--accent "#3576ec" "作用中分頁與搜尋框的藍色。")
+(defconst traceforge-search--accent "#3576ec" "搜尋框的藍色。")
 
 (defun traceforge-search--tab-label (tab label)
   "提供能切換到 TAB 的 LABEL。"
-  (let* ((active (eq tab traceforge-search--tab))
-         (style (if active (list :weight 'semi-bold :underline
-                                 (list :color traceforge-search--accent :position t))
+  (let* ((frame traceforge-search--frame)
+         (box (face-attribute 'tab-line-tab-current :box frame))
+         (active (eq tab traceforge-search--tab))
+         ;; 兩側使用固定像素留白，讓描邊不改變標籤座標。
+         (padding (traceforge-search--space 10 1))
+         (style (if active
+                    (list :background (face-background 'tab-line-tab-current frame)
+                          :box (list :line-width (- (traceforge-search--px 1))
+                                     :color (plist-get box :color)))
                   'default)))
     (traceforge-search--button
-     (propertize (concat "   " label "   ") 'face style)
+     (propertize (concat padding label padding) 'face style)
      (lambda ()
        (interactive)
        (traceforge-search--switch tab)
@@ -521,10 +666,13 @@
       (erase-buffer)
       (insert (traceforge-search--space 7 33))
       (dolist (pair traceforge-search--tabs)
-        (insert (traceforge-search--tab-label (car pair) (cdr pair))))
-      (when (eq traceforge-search--tab 'files)
+        (insert (traceforge-search--tab-label (car pair) (cdr pair))
+                (traceforge-search--space 2 1)))
+      (when-let* ((scope (pcase traceforge-search--tab
+                           ('files "Project Files")
+                           ((or 'classes 'symbols) "Open Files"))))
         (insert (propertize " " 'display '(space :align-to (- right 17)))
-                (propertize "Project Files" 'face 'shadow)))
+                (propertize scope 'face 'shadow)))
       (goto-char (point-min)))))
 
 (defun traceforge-search--switch (tab)
@@ -783,7 +931,9 @@
   (if (eq tab 'recent)
       (traceforge-search--recent)
     (traceforge-search--draw-tabs)
-    (traceforge-search--update))
+    (if (traceforge-search--needs-symbols (traceforge-search--text))
+        (traceforge-search--schedule)
+      (traceforge-search--update)))
   (add-hook 'pre-command-hook #'traceforge-search--outside)
   (add-hook 'window-size-change-functions #'traceforge-search--resize)
   (make-frame-visible traceforge-search--frame)
@@ -806,7 +956,8 @@
     (when (frame-live-p frame) (delete-frame frame t))
     (dolist (buffer (list traceforge-search--header traceforge-search--query traceforge-search--results))
       (when (buffer-live-p buffer) (kill-buffer buffer)))
-    (setq traceforge-search--failure nil traceforge-search--folded nil
+    (setq traceforge-search--unsupported 0 traceforge-search--errors 0
+          traceforge-search--failure nil traceforge-search--folded nil
           traceforge-search--tools nil traceforge-search--tool-index nil
           traceforge-search--index 0 traceforge-search--edited nil
           traceforge-search--tab nil traceforge-search--query nil traceforge-search--results nil
@@ -817,7 +968,7 @@
       (setq deactivate-mark nil))))
 
 (defun traceforge-search-open (tab)
-  "開啟 TAB，支援 all、files、actions 和 recent。"
+  "開啟 TAB，支援 all、classes、files、symbols、actions 和 recent。"
   (unless (and traceforge-search-mode (traceforge-workbench-editor-window))
     (user-error "請先啟用全域導覽"))
   (unless (assq tab (mapcar #'cdr traceforge-search--commands))

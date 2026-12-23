@@ -231,24 +231,24 @@ Test-LaunchCase '啟動時還原個人鍵位與外觀' {
 Test-LaunchCase '缺少 rg 時檔案與專案樹都能使用導覽快捷鍵' {
     foreach ($options in @(@{ args = $fromFile }, @{ args = @() })) {
         $view = Read-LaunchWindow $options.args
-        if (!$view.navigation.defaults -or $view.navigation.hasRg -or $view.diagnostic) {
+        if (!$view.navigation.defaults -or !$view.navigation.symbols -or $view.navigation.hasRg -or $view.diagnostic) {
             throw '無 rg 的預設導覽動作錯誤'
         }
     }
 }
 Test-LaunchCase '還原個人導覽快捷鍵與解除綁定' {
-    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["GotoFile","C-k C-u"],["RecentFiles"]]]]]}'
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["GotoFile","C-k C-u"],["RecentFiles"],["GotoClass","C-k C-l"],["GotoSymbol"]]]]]}'
     try {
         [IO.File]::WriteAllText($settings, $data)
         $view = Read-LaunchWindow $fromFile
-        if (!$view.navigation.custom -or $view.navigation.defaults -or $view.diagnostic) {
+        if (!$view.navigation.custom -or $view.navigation.defaults -or $view.navigation.symbols -or $view.diagnostic) {
             throw '導覽鍵位未還原'
         }
     } finally {
         [IO.File]::Delete($settings)
     }
 }
-$navigationKeys = [ordered]@{ GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e' }
+$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e' }
 foreach ($entry in $navigationKeys.GetEnumerator()) {
     Test-LaunchCase "舊設定占用 $($entry.Key) 鍵位時提示衝突並保留原檔" {
         $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","KEY"]]]]]}'.Replace('KEY', $entry.Value)
@@ -256,6 +256,7 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
             [IO.File]::WriteAllText($settings, $data)
             $view = Read-LaunchWindow $fromFile
             if (!$view.settings -or !$view.navigation.defaults -or !$view.skip -or $view.windows -ne 4 -or
+                ($entry.Key -in 'GotoClass', 'GotoSymbol' -and !$view.navigation.symbols) -or
                 $view.appearance.theme -ne 'Islands Dark' -or [IO.File]::ReadAllText($settings) -cne $data -or
                 $view.diagnostic -notmatch $entry.Key -or $view.diagnostic -notmatch 'ShowSettings' -or
                 $view.diagnostic -notmatch $entry.Value) { throw "導覽衝突處理失敗 $($view.diagnostic)" }

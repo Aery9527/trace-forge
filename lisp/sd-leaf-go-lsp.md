@@ -1,0 +1,51 @@
+# Go 語言服務
+
+- `parts`:
+- `depends`:
+    - [工作台](sd-leaf-workbench.md): 辨認目前專案已開啟的文件分頁。
+    - [專案信任提示](sd-leaf-trust-ui.md): 識別本視窗內連續信任的期間。
+    - [Go 模組目錄檢查](sd-leaf-go-workspace.md): 取得可用的模組位置和兩個工具，取消未完成的檢查。
+- `tags`:
+
+## 職責與邊界
+
+管理工作台內 Go 程式碼的 Eglot 連線、接管狀態與診斷。只啟動本機的 gopls，不安裝工具、不調整系統設定。呼叫端決定何時要求連線及何時撤銷。模組不負責詢問是否信任專案。
+
+## 資料流
+
+```mermaid
+flowchart LR
+    Source[Go 分頁] --> Check[檢查工作區與工具]
+    Check -->|拒絕| Explain[保留原因]
+    Check -->|通過| Bind[核對分頁及信任]
+    Bind -->|同一模組已有連線| Share[等候或加入連線]
+    Bind -->|需要新連線| Start[以專用環境啟動 gopls]
+    Start --> Share
+    Share --> Eglot[由 Eglot 管理文件]
+    Eglot --> Diag[將診斷送到對應文件]
+    Cancel[停止要求] --> Clear[取消檢查、停止服務並清除診斷]
+    Eglot -->|意外結束| Explain
+```
+
+## 介面與資料
+
+- [Go 語言服務](traceforge-go-lsp.el) 提供目前分頁的連線與狀態查詢，也能一次停止所有自有的 Go 服務。
+- `traceforge-go-lsp-start` 對目前工作台中的 Go 分頁請求工作區檢查。在非同步結果有效且分頁與信任識別子仍相符時才加入服務。不呼叫互動式連線或延後到下一次操作才決定範圍。
+- `traceforge-go-lsp-status` 回傳目前文件的狀態。沒有結果時為 nil，包含檢查尚未回報的期間。握手期間為 `starting`，完成連線後為 `ready`，拒絕或連線失敗時為原因字串。完成握手不保證模組可成功載入。
+- `traceforge-go-lsp-stop` 取消所有由此模組管理的檢查並停止所有自有服務。可以重複呼叫。信任變動與工作台切換由呼叫端通知。
+- 同一信任期間、同一模組目錄的文件共用一個行程。每份文件都要個別檢查，只有核准的文件可以在 Eglot 查詢時取得該 project 身份。關閉最後一份文件仍保留行程。重新載入同一 Go 文件保留歸屬，切換到其他主模式後失去歸屬。已歸屬的文件改名時先停止該模組的服務，避免直接送出新檔名。
+- 使用 Emacs 內建 Eglot 的公開連線介面與一次性啟動參數。只以 `go-mode` 接管，不修改預設的語言對應。另開文件加入已建立的連線時需使用內部函式 `eglot--maybe-activate-editing-mode`，更換 Emacs 版本須重驗。呼叫啟動介面後在本工作台停用 Eglot 自動重連、同步等候連線、自動關閉和對跳轉檔案的擴展接管。
+- 本階段只使用定義查詢及診斷。只轉交屬於本服務文件的診斷，比對 Windows 路徑時忽略大小寫。停用 Eglot 用戶端動態檔案監看，拒絕伺服器要求套用編輯、開啟文件或顯示互動式詢問。關閉本服務的 JSON 事件內容記錄。使用 gopls 的實驗性 `fsnotify` 監看外部異動。
+
+## 執行環境
+
+- 啟動 gopls 時使用模組目錄和工作區檢查提供的完整路徑，PATH 只包含 Go 的 bin 目錄。僅保留必要的 Windows 目錄與使用者位置，設定 `PATHEXT=.EXE` 及 `NoDefaultCurrentDirectoryInExePath=1`，避免 Go 從工作目錄選取同名程式。Windows 及 Emacs 可另行補入變數。
+- 將子行程的 APPDATA 及 LOCALAPPDATA 指向工作台資料目錄下的 `cache/go/`。啟動前在該處的 `go/telemetry/mode` 建立 [off 設定](https://go.dev/doc/telemetry)。已有檔案時只接受去除前後空白後完全等於 `off` 的內容。無法確認時不啟動。
+- 使用 [Go 環境設定](https://pkg.go.dev/cmd/go#hdr-Environment_variables) `GOENV=off`、`GOFLAGS=-buildvcs=false`、`CGO_ENABLED=0` 與 `GOPACKAGESDRIVER=off`。不沿用使用者的 `go env -w` 設定。預設 GOPATH 由使用者目錄決定。依賴 cgo 或自訂快取位置的專案可能無法完整分析。
+- 設定 [GOTOOLCHAIN=local](https://go.dev/doc/toolchain)，不自動切換工具鏈。需要較新版本的模組可能無法載入。使用 [Go 模組設定](https://go.dev/ref/mod#environment-variables) `GOWORK=off`、`GOPROXY=off`、`GOSUMDB=off` 與 `GOVCS=*:off`，只處理單一模組，阻止自動下載相依模組及查詢遠端校驗資料庫。
+
+## 限制與錯誤
+
+- 驗證目標為 Windows x64、Emacs 31.1 內建 Eglot、Go 1.27.3 及 gopls v0.22.0。工具缺失、啟動失敗、逾時或異常離開不妨礙編輯。沒有自動重試。
+- 停止時撤回歸屬，直接結束此服務的行程，清除連線緩衝區及診斷，保留已編輯文字。同步查詢中服務意外離開，仍會保留失敗原因並清理。主動停止多個模組時，即使其中一個連線跳回查詢端，仍會停止其他連線。未控制 gopls 建立的所有後代行程。
+- 這些限制不提供沙箱或網路隔離。信任專案即允許工具讀取其他原始檔、連結指向的內容、專案外的 `replace` 相依套件與本機快取。工具與專案檔案在檢查後仍可被更動。

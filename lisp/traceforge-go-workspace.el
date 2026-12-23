@@ -103,19 +103,52 @@
     ("path" . "無效的專案或來源檔路徑"))
   "Windows 路徑檢查回報的拒絕原因。")
 
+(defconst traceforge-go-workspace--tool-errors
+  '(("path" . "路徑或檔名不符")
+    ("project" . "工具不可位於開啟的專案內")
+    ("missing" . "找不到工具")
+    ("type" . "檔案類型或發行目錄結構不符")
+    ("drive" . "需要直接對應本機固定磁碟的路徑")
+    ("link" . "工具路徑含接合點或符號連結")
+    ("short" . "請使用完整長檔名")
+    ("layout" . "缺少 Windows x64 發行目錄的原始碼或編譯器")
+    ("scoop" . "Scoop 的 current 未指向同目錄下的版本接合目標")
+    ("query" . "查詢工具位置失敗"))
+  "工具選取錯誤的原因。")
+
+(defun traceforge-go-workspace--reason (code)
+  "將已知的拒絕 CODE 譯成操作提示。"
+  (or (cdr (assoc code traceforge-go-workspace--failures))
+      (when (stringp code)
+        (pcase-let* ((`(,tool ,kind . ,more) (split-string code "-"))
+                     (hint (cdr (assoc kind traceforge-go-workspace--tool-errors))))
+          (when (and (null more) hint (member tool '("go" "gopls")))
+            (format "%s.exe 無法使用。%s。請以 TRACEFORGE_%s 指定完整路徑"
+                    tool hint (upcase tool)))))))
+
+(defun traceforge-go-workspace--tool-p (root name suffix)
+  "核對回報的 NAME 是位於 ROOT 外符合 SUFFIX 的完整本機路徑。"
+  (and (stringp name) (string-suffix-p suffix name t)
+       (not (string-match-p "[;\\\\]" name))
+       (not (string-prefix-p root name t))
+       (condition-case nil (traceforge-trust-directory name) (user-error nil))))
+
 (defun traceforge-go-workspace--decode (job)
   "解析 JOB 的唯一一筆回報。"
   (let* ((report (condition-case nil
                      (json-parse-string (traceforge-go-check-output job) :array-type 'array)
                    (error nil)))
          (reason (and (vectorp report) (= (length report) 1)
-                      (cdr (assoc (aref report 0) traceforge-go-workspace--failures)))))
+                      (traceforge-go-workspace--reason (aref report 0)))))
     (when reason (user-error "%s" reason))
-    (unless (and (vectorp report) (= (length report) 3) (equal (aref report 0) "ok")
+    (unless (and (vectorp report) (= (length report) 5) (equal (aref report 0) "ok")
                  (natnump (aref report 1)) (vectorp (aref report 2))
-                 (> (length (aref report 2)) 0))
+                 (> (length (aref report 2)) 0)
+                 (traceforge-go-workspace--tool-p (traceforge-go-check-root job) (aref report 3) "/gopls.exe")
+                 (traceforge-go-workspace--tool-p (traceforge-go-check-root job) (aref report 4) "/bin/go.exe"))
       (user-error "%s" traceforge-go-workspace--format-error))
-    (traceforge-go-workspace--module job (aref report 1) (aref report 2))))
+    (list (traceforge-go-workspace--module job (aref report 1) (aref report 2))
+          (aref report 3) (aref report 4))))
 
 (defconst traceforge-go-workspace--payload-limit 30000 "環境變數中編碼後的長度上限。")
 (defconst traceforge-go-workspace--limit (* 128 1024) "查詢回報的位元組上限。")
@@ -137,8 +170,8 @@
     (set-process-sentinel child #'ignore)
     (when (process-live-p child) (delete-process child))))
 
-(defun traceforge-go-workspace--cancel ()
-  "捨棄目前文件的檢查。"
+(defun traceforge-go-workspace-cancel ()
+  "取消目前文件的檢查，不送出回呼。沒有進行中的檢查時不做任何事。"
   (when-let* ((job traceforge-go-workspace--current))
     (setq traceforge-go-workspace--current nil)
     (traceforge-go-workspace--stop job)))
@@ -199,16 +232,17 @@
             (setf (traceforge-go-check-timer job)
                   (run-at-time traceforge-go-workspace--timeout nil
                                #'traceforge-go-workspace--finish job "Windows 路徑查詢逾時"))
-            (add-hook 'kill-buffer-hook #'traceforge-go-workspace--cancel nil t)
-            (add-hook 'change-major-mode-hook #'traceforge-go-workspace--cancel nil t)
+            (add-hook 'kill-buffer-hook #'traceforge-go-workspace-cancel nil t)
+            (add-hook 'change-major-mode-hook #'traceforge-go-workspace-cancel nil t)
             (setq traceforge-go-workspace--current job started t))
         (unless started (traceforge-go-workspace--stop job))))))
 
 (defun traceforge-go-workspace-check (callback)
-  "檢查目前 Go 來源檔，用模組目錄和失敗原因呼叫 CALLBACK。
+  "檢查目前 Go 來源檔，用結果和失敗原因呼叫 CALLBACK。
+結果依序包含模組目錄、gopls 與 Go 完整路徑。
 兩者僅有一項非 nil。有效要求至多回呼一次，失效的要求不通知。"
   (unless (functionp callback) (user-error "請提供接收查詢結果的函式"))
-  (traceforge-go-workspace--cancel)
+  (traceforge-go-workspace-cancel)
   (let ((failure (condition-case err
                      (progn
                        (traceforge-go-workspace--start

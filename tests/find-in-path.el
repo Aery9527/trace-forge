@@ -543,6 +543,92 @@
     (should (= 4 (tf-path-preview-line)))
     (should-not (get-file-buffer file))))
 
+(defmacro tf-path-relabel (expected &rest body)
+  "執行 BODY，核對只產生 EXPECTED 所列的結果列。"
+  (declare (indent 1))
+  `(let ((original-label (symbol-function 'traceforge-find-in-path--row-label)) rendered)
+     (cl-letf (((symbol-function 'traceforge-find-in-path--row-label)
+                (lambda (row index)
+                  (push index rendered)
+                  (funcall original-label row index))))
+       ,@body)
+     (should (equal (sort rendered #'<) ,expected))))
+
+(defun tf-path-check-selection (index)
+  "核對選取 INDEX 的可見位置，整份文字與樣式應和完整重畫一致。"
+  (tf-path-wait)
+  (tf-path-focused 'query)
+  (let* ((buffer (tf-path-buffer 'results)) (window (get-buffer-window buffer t))
+         (pos (window-point window)) (actual (with-current-buffer buffer (buffer-string))))
+    (should (pos-visible-in-window-p pos window))
+    (should (eq (get-text-property pos 'traceforge-row buffer) index))
+    (should (memq 'highlight (ensure-list (get-text-property pos 'face buffer))))
+    (traceforge-find-in-path--draw)
+    (should (equal-including-properties actual (with-current-buffer buffer (buffer-string))))))
+
+(ert-deftest tf-find-in-path-move-two ()
+  "選取下一列時只產生兩列，舊列保留命中與檔名樣式，其餘列不變。"
+  (tf-path
+    (tf-path-search)
+    (let ((last (with-current-buffer (tf-path-buffer 'results)
+                  (save-excursion (goto-char (point-max)) (buffer-substring (line-beginning-position) (point))))))
+      (tf-path-relabel '(0 1) (tf-path-key tf-path-down))
+      (with-current-buffer (tf-path-buffer 'results)
+        (save-excursion
+          (goto-char (point-min))
+          (should-not (get-text-property (point) 'face))
+          (search-forward tf-path-word)
+          (should (get-text-property (1- (point)) 'face))
+          (search-forward tf-path-filename)
+          (should (eq 'shadow (get-text-property (1- (point)) 'face)))
+          (goto-char (point-max))
+          (should (equal-including-properties last (buffer-substring (line-beginning-position) (point)))))))
+    (tf-path-check-selection 1)
+    (should (= 3 (tf-path-preview-line)))))
+
+(ert-deftest tf-find-in-path-move-edges ()
+  "首尾超出範圍不改寫清單，跳到畫面外的列後可見且能回到開頭。"
+  (tf-path
+    (let ((text (mapconcat (lambda (n) (format "%s %02d" tf-path-word n)) (number-sequence 1 60) "\n")))
+      (tf-path-create file text))
+    (tf-path-search)
+    (tf-path-relabel nil (tf-path-key "<up>"))
+    (tf-path-relabel '(0 59) (tf-path-result (concat tf-path-word " 60")))
+    (tf-path-check-selection 59)
+    (should (= 60 (tf-path-preview-line)))
+    (tf-path-relabel nil (tf-path-key tf-path-down))
+    (tf-path-relabel '(0 59) (tf-path-result (concat tf-path-word " 01")))
+    (tf-path-check-selection 0)
+    (should (= 1 (tf-path-preview-line)))))
+
+(ert-deftest tf-find-in-path-move-only ()
+  "只有一筆時不改寫清單，仍可重新預覽。"
+  (tf-path
+    (tf-path-create file tf-path-word)
+    (tf-path-search)
+    (let ((tick (buffer-chars-modified-tick (tf-path-buffer 'results))))
+      (tf-path-create file (concat tf-path-word "\n重新載入"))
+      (tf-path-relabel nil (tf-path-key tf-path-down))
+      (tf-path-wait)
+      (should (= tick (buffer-chars-modified-tick (tf-path-buffer 'results))))
+      (tf-path-has 'preview "重新載入")
+      (tf-path-check-selection 0))))
+
+(ert-deftest tf-find-in-path-move-resize ()
+  "視窗寬度改變後再移動，截短片段與檔名欄位置仍和完整重畫相同。"
+  (tf-path
+    (let ((width (frame-width home)) (height (frame-height home)))
+      (unwind-protect
+          (progn
+            (tf-path-create file (concat tf-path-text tf-path-word (make-string 150 ?a)))
+            (tf-path-search)
+            (let ((before traceforge-find-in-path--width))
+              (set-frame-size home (traceforge-popup-px 560) (traceforge-popup-px 500) t)
+              (tf-path-wait-for (lambda () (and traceforge-find-in-path--width (< traceforge-find-in-path--width before)))))
+            (tf-path-relabel '(0 3) (tf-path-result (concat tf-path-word "aaa")))
+            (tf-path-check-selection 3))
+        (set-frame-size home width height)))))
+
 (ert-deftest tf-find-in-path-limit ()
   "剛好一百筆無加號，多一筆時兩個數字都標示截斷，末筆可捲動到。"
   (tf-path

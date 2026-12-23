@@ -579,6 +579,15 @@
                 (concat (propertize " " 'display (list 'space :height (list top) :width '(1))) "\n"))
               (mapconcat (lambda (line) (traceforge-find-in-path--center window line)) lines "\n")))))
 
+(defun traceforge-find-in-path--position (window start)
+  "定位結果列，讓 WINDOW 儘量保留原先的捲動位置 START。"
+  (with-current-buffer (traceforge-find-in-path--buffer 'results)
+    (goto-char (point-min))
+    (forward-line traceforge-find-in-path--index)
+    (unless traceforge-find-in-path--history-index
+      (set-window-point window (point))
+      (set-window-start window (min start (point)) t))))
+
 (defun traceforge-find-in-path--draw ()
   "更新命中清單並讓選取行保持可見。"
   (let* ((window (traceforge-find-in-path--window (if traceforge-find-in-path--history-index 'history 'results)))
@@ -588,18 +597,30 @@
      (if traceforge-find-in-path--message (traceforge-find-in-path--status window)
        (string-join (cl-loop for row in traceforge-find-in-path--rows for index from 0
                              collect (traceforge-find-in-path--row-label row index)) "\n")))
+    (traceforge-find-in-path--position window start)))
+
+(defun traceforge-find-in-path--relabel (index)
+  "按目前選取狀態重新產生結果清單的第 INDEX 列。"
+  (let ((text (traceforge-find-in-path--row-label (nth index traceforge-find-in-path--rows) index))
+        (inhibit-read-only t))
     (with-current-buffer (traceforge-find-in-path--buffer 'results)
-      (forward-line traceforge-find-in-path--index)
-      (unless traceforge-find-in-path--history-index
-        (set-window-point window (point))
-        (set-window-start window (min start (point)) t)))))
+      (goto-char (point-min))
+      (forward-line index)
+      (delete-region (point) (line-end-position))
+      (insert text))))
 
 (defun traceforge-find-in-path--select (index)
   "選取 INDEX，快速移動時只預覽最後一筆。"
   (when (and (not traceforge-find-in-path--ticket) traceforge-find-in-path--rows)
-    (setq traceforge-find-in-path--index (min (1- (length traceforge-find-in-path--rows)) (max 0 index)))
     (traceforge-find-in-path--cancel-preview)
-    (traceforge-find-in-path--draw)
+    (let* ((window (traceforge-find-in-path--window (if traceforge-find-in-path--history-index 'history 'results)))
+           (start (window-start window))
+           (old traceforge-find-in-path--index))
+      (setq traceforge-find-in-path--index (min (1- (length traceforge-find-in-path--rows)) (max 0 index)))
+      (unless (= old traceforge-find-in-path--index)
+        (traceforge-find-in-path--relabel old)
+        (traceforge-find-in-path--relabel traceforge-find-in-path--index))
+      (traceforge-find-in-path--position window start))
     (traceforge-find-in-path--footer)
     (setq traceforge-find-in-path--preview-timer
           (run-at-time 0.06 nil #'traceforge-find-in-path--preview

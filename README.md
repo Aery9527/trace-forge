@@ -526,7 +526,7 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 - 按 `Ctrl+E` 開啟 Recent Files。再按一次或點 Show edited only，只顯示本次編輯過的檔案。用左右鍵切換左側工具視窗與右側最近檔案。
 - 在清單用上下鍵循環選取，按 Enter 或點擊開啟。按 Esc 取消並回到原窗格。查詢及最近檔案紀錄只保留在本次工作階段。
 
-[五萬檔案量測](lisp/sd-leaf-search-perf.md)中，輸入 `u` 命中所有檔案時，首次完整結果 P95 為 10.06 秒，未達 2 秒目標。畫面尚無選取時，請等結果出現再按 Enter。連按兩次 Shift、Classes、Symbols、Text、跨檔搜尋與取代，以及 Recent Files 即時篩選尚未提供。
+在版本 `b708d77` 的[五萬檔案量測](lisp/sd-leaf-search-perf.md)中，輸入 `u` 命中所有檔案時，首次完整結果 P95 為 808 毫秒，清空後再次輸入為 132 毫秒。畫面尚無選取時，請等結果出現再按 Enter。連按兩次 Shift、Classes、Symbols、Text、跨檔搜尋與取代，以及 Recent Files 即時篩選尚未提供。
 
 ### 在目前檔案尋找與取代
 

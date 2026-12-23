@@ -394,9 +394,17 @@
 
 (defvar traceforge-go-lsp--sequence 0 "避免不同連線共用 Eglot 的內部緩衝區名稱。")
 
+(defun traceforge-go-lsp--conflict-p ()
+  "可能已有外部服務時，才讓 Eglot 查詢目前文件的歸屬。"
+  (and (or eglot--cached-server eglot-extend-to-xref
+           (cl-loop for key being the hash-keys of eglot--servers-by-project
+                    using (hash-values servers)
+                    thereis (and servers (not (eq (car-safe key) 'traceforge-go)))))
+       (eglot-current-server)))
+
 (defun traceforge-go-lsp--join (tools session)
   "依 TOOLS 為目前文件選擇 SESSION 中的連線。"
-  (when (eglot-current-server) (user-error "目前文件已有其他語言服務"))
+  (when (traceforge-go-lsp--conflict-p) (user-error "目前文件已有其他語言服務"))
   (let* ((root (car tools))
          (link (seq-find
                 (lambda (item)

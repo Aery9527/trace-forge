@@ -889,6 +889,105 @@
           (should (eglot-managed-p))
           (should (eq server (eglot-current-server))))))))
 
+(defconst tf-gl-conflict "目前文件已有其他語言服務" "文件已有服務時的拒絕原因。")
+
+(defun tf-gl-conflicting (kind)
+  "模擬另一分頁的服務經 KIND 途徑比對到新分頁。"
+  (let ((server (tf-gl-ready)))
+    (tf-gl-open tf-gl-other)
+    (let* ((tf-gl-reply 'delay)
+           (vc (and (eq kind 'vc) (list 'vc 'Git default-directory)))
+           (eglot--servers-by-project (make-hash-table :test #'equal))
+           (eglot--servers-by-xrefed-file (make-hash-table :test #'equal))
+           (eglot--cached-server (and (eq kind 'cached) server))
+           (eglot-extend-to-xref nil)
+           (project-find-functions (list (lambda (_) vc))))
+      (traceforge-go-lsp-start)
+      (pcase kind
+        ('xref
+         (setq eglot-extend-to-xref t)
+         (puthash (expand-file-name buffer-file-name) server eglot--servers-by-xrefed-file))
+        ('vc (puthash vc (list server) eglot--servers-by-project))
+        ('transient (puthash (cons 'transient (expand-file-name default-directory))
+                             (list server) eglot--servers-by-project)))
+      (funcall (car tf-gl-requests) (list tf-gl-folder tf-gl-program tf-gl-driver) nil)
+      (should (equal (traceforge-go-lsp-status) tf-gl-conflict))
+      (should (eq eglot--cached-server server))
+      (should-not (eglot-managed-p))
+      (should (jsonrpc-running-p server))
+      (should (= (length tf-gl-calls) 1)))))
+
+(ert-deftest tf-gl-guard-vc ()
+  "保留以版本控制專案註冊的服務。"
+  (tf-gl (tf-gl-conflicting 'vc)))
+
+(ert-deftest tf-gl-guard-transient ()
+  "保留以暫時專案註冊的服務。"
+  (tf-gl (tf-gl-conflicting 'transient)))
+
+(ert-deftest tf-gl-guard-cached ()
+  "保留新分頁已快取的服務。"
+  (tf-gl (tf-gl-conflicting 'cached)))
+
+(ert-deftest tf-gl-guard-xref ()
+  "檢查期間重新啟用跳轉檔案接管時，保留已指定的服務。"
+  (tf-gl (tf-gl-conflicting 'xref)))
+
+(defun tf-gl-guard-count ()
+  "只計算新文件尚未歸屬時，收到工作區結果後的版本控制查詢次數。"
+  (let ((count 0)
+        (tf-gl-reply 'delay)
+        (probe (symbol-function 'project-try-vc)))
+    (traceforge-go-lsp-start)
+    (let ((project-find-functions '(traceforge-go-lsp--project project-try-vc)))
+      (cl-letf (((symbol-function 'project-try-vc)
+                 (lambda (dir)
+                   (unless (traceforge-go-lsp--owner) (cl-incf count))
+                   (funcall probe dir))))
+        (funcall (car tf-gl-requests) (list tf-gl-folder tf-gl-program tf-gl-driver) nil)))
+    (tf-gl-wait (lambda () (and (eq (traceforge-go-lsp-status) 'ready) (eglot-managed-p))))
+    count))
+
+(ert-deftest tf-gl-guard-unrelated ()
+  "其他專案有外部服務時仍查詢歸屬，但不阻止目前文件連線。"
+  (tf-gl
+    (let* ((server (tf-gl-ready))
+           (key (cons 'transient root)))
+      (setq tf-gl-folder (expand-file-name tf-gl-child root))
+      (tf-gl-open tf-gl-other)
+      (unwind-protect
+          (progn
+            (puthash key (list server) eglot--servers-by-project)
+            (should (= 1 (tf-gl-guard-count)))
+            (should (jsonrpc-running-p server))
+            (should (= 2 (length tf-gl-children))))
+        (remhash key eglot--servers-by-project)))))
+
+(ert-deftest tf-gl-guard-none ()
+  "服務表為空時直接連線。"
+  (tf-gl
+    (let ((eglot--servers-by-project (make-hash-table :test #'equal)))
+      (should (= 0 (tf-gl-guard-count)))
+      (should (= 1 (length tf-gl-children))))))
+
+(ert-deftest tf-gl-guard-own ()
+  "只有自有服務時直接連到第二個模組。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (setq tf-gl-folder (expand-file-name tf-gl-child root))
+      (tf-gl-open tf-gl-other)
+      (should (= 0 (tf-gl-guard-count)))
+      (should (jsonrpc-running-p server))
+      (should (= 2 (length tf-gl-children))))))
+
+(ert-deftest tf-gl-guard-empty ()
+  "外部服務結束後留下的空鍵不觸發查詢。"
+  (tf-gl
+    (let ((eglot--servers-by-project (make-hash-table :test #'equal)))
+      (puthash (cons 'transient root) nil eglot--servers-by-project)
+      (should (= 0 (tf-gl-guard-count)))
+      (should (= 1 (length tf-gl-children))))))
+
 (defun tf-gl-run ()
   "以 Windows 原生視窗驗證 Go 語言服務生命週期。"
   (prefer-coding-system 'utf-8)

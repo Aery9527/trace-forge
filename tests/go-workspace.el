@@ -242,6 +242,122 @@
     (let ((traceforge-go-workspace-script nil))
       (tf-gw-local "腳本"))))
 
+(defconst tf-gw-coding-hint "字碼頁" "無法在 Windows 參數中表示指定位置的提示。")
+(defconst tf-gw-script-name "啟動 [A] 檢查.ps1" "包含繁體中文、方括號與空白的腳本名稱。")
+(defconst tf-gw-unavailable "😀" "繁體中文系統字碼頁無法表示的字元。")
+(defconst tf-gw-unknown-page 987654 "Emacs 未定義的字碼頁。")
+
+(defconst tf-gw-utf8-page 65001 "Windows UTF-8 字碼頁。")
+
+(defun tf-gw-page ()
+  "優先使用本機字碼頁測試無法表示的路徑，全 Unicode 平台則模擬 950。"
+  (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
+    (if (and (coding-system-p coding)
+             (not (equal tf-gw-unavailable
+                         (decode-coding-string (encode-coding-string tf-gw-unavailable coding) coding))))
+        w32-ansi-code-page
+      950)))
+
+(defun tf-gw-argument-coding ()
+  "取得查詢行程的編碼參數，不實際執行模擬路徑。"
+  (let (coding)
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args)
+                 (setq coding (plist-get args :coding))
+                 (error "只核對命令"))))
+      (tf-gw-result))
+    coding))
+
+(defun tf-gw-no-process ()
+  "應拒絕執行且只通知一次，即使測試失敗也不執行無法表示的命令。"
+  (let (attempted)
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _)
+                 (setq attempted t)
+                 (error "不應建立行程"))))
+      (tf-gw-local tf-gw-coding-hint)
+      (should-not attempted))))
+
+(ert-deftest tf-gw-encoding-script ()
+  "以系統字碼頁傳遞中文腳本位置，與 Emacs 選用的 UTF-8 無關。"
+  (tf-gw
+    (let ((locale-coding-system 'utf-8-unix)
+          (traceforge-go-workspace-script (expand-file-name tf-gw-script-name base)))
+      (copy-file tf-gw-script traceforge-go-workspace-script)
+      (tf-gw-write (expand-file-name tf-gw-mod root))
+      (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
+        (if (and (coding-system-p coding)
+                 (equal tf-gw-script-name
+                        (decode-coding-string (encode-coding-string tf-gw-script-name coding) coding)))
+            (progn
+              (should (equal (tf-gw-result) (list (list root server driver) nil)))
+              (should (eq (car (process-coding-system (car tf-gw-children))) 'binary)))
+          (tf-gw-no-process))))))
+
+(ert-deftest tf-gw-encoding-script-refusal ()
+  "腳本位置無法往返時不執行，恢復原設定後仍可查詢。"
+  (tf-gw
+    (let ((w32-ansi-code-page (tf-gw-page))
+          (traceforge-go-workspace-script
+           (expand-file-name (concat tf-gw-unavailable ".ps1") base)))
+      (copy-file tf-gw-script traceforge-go-workspace-script)
+      (tf-gw-no-process))
+    (setq tf-gw-events nil)
+    (tf-gw-write (expand-file-name tf-gw-mod root))
+    (should (equal (tf-gw-result) (list (list root server driver) nil)))))
+
+(ert-deftest tf-gw-encoding-directory-refusal ()
+  "查詢工作目錄無法往返時不執行。"
+  (tf-gw
+    (let ((w32-ansi-code-page (tf-gw-page))
+          (user-emacs-directory (file-name-as-directory (expand-file-name tf-gw-unavailable base))))
+      (make-directory user-emacs-directory)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (tf-gw-no-process))))
+
+(ert-deftest tf-gw-encoding-shell-refusal ()
+  "PowerShell 所在路徑無法往返時不執行。"
+  (tf-gw
+    (let ((w32-ansi-code-page (tf-gw-page))
+          (shell (tf-gw-program (expand-file-name tf-gw-unavailable base) "pwsh.exe"))
+          (read-env (symbol-function 'getenv)))
+      (cl-letf (((symbol-function 'getenv)
+                 (lambda (name &rest args)
+                   (if (equal name tf-gw-shell) shell (apply read-env name args)))))
+        (tf-gw-no-process)))))
+
+(ert-deftest tf-gw-encoding-unknown ()
+  "沒有對應編碼時，只能傳遞純 ASCII 的路徑。"
+  (tf-gw
+    (let ((w32-ansi-code-page tf-gw-unknown-page)
+          (user-emacs-directory "C:/Data/")
+          (traceforge-go-workspace-script "C:/Scripts/check.ps1")
+          (records (traceforge-trust-locations)))
+      (setenv tf-gw-shell "C:/PowerShell/pwsh.exe")
+      (cl-letf (((symbol-function 'traceforge-trust-locations) (lambda () records))
+                ((symbol-function 'file-regular-p) (lambda (_) t)))
+        (should (tf-gw-argument-coding))
+        (setq tf-gw-events nil traceforge-go-workspace-script "C:/Scripts/啟動.ps1")
+        (tf-gw-no-process)))))
+
+(ert-deftest tf-gw-encoding-utf8 ()
+  "系統字碼頁為 65001 時，命令參數可表示補充平面字元。"
+  (tf-gw
+    (let ((w32-ansi-code-page tf-gw-utf8-page)
+          (traceforge-go-workspace-script
+           (expand-file-name (concat tf-gw-unavailable ".ps1") base)))
+      (copy-file tf-gw-script traceforge-go-workspace-script)
+      (pcase-let ((`(,read . ,write) (tf-gw-argument-coding)))
+        (should (eq read 'binary))
+        (should (eq (coding-system-base write) 'utf-8))))))
+
+(ert-deftest tf-gw-encoding-project ()
+  "專案路徑以 Base64 傳送，不要求系統字碼頁可表示。"
+  (let ((tf-gw-name (concat tf-gw-unavailable "/")))
+    (tf-gw
+      (tf-gw-write (expand-file-name tf-gw-mod root))
+      (should (equal (tf-gw-result) (list (list root server driver) nil))))))
+
 (ert-deftest tf-gw-callback ()
   "呼叫端須提供可接收結果的函式。"
   (tf-gw

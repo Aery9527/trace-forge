@@ -212,9 +212,20 @@
      job (unless (and (eq (process-status child) 'exit) (zerop (process-exit-status child)))
            "Windows 路徑查詢失敗"))))
 
+(defun traceforge-go-workspace--coding (command directory)
+  "核對 COMMAND 和工作目錄 DIRECTORY，選取不改變路徑的 Windows 參數編碼。"
+  (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
+    (dolist (path (cons directory command))
+      (unless (if (coding-system-p coding)
+                  (equal path (decode-coding-string (encode-coding-string path coding) coding))
+                (string-match-p (rx bos (* ascii) eos) path))
+        (user-error "Windows 系統字碼頁無法表示查詢路徑 %s" path)))
+    (cons 'binary (if (coding-system-p coding) coding 'us-ascii))))
+
 (defun traceforge-go-workspace--start (job command)
   "以固定 COMMAND 和隔離的路徑參數啟動 JOB。"
   (let* ((default-directory user-emacs-directory)
+         (coding (traceforge-go-workspace--coding command default-directory))
          (process-environment (copy-sequence process-environment))
          (file (subst-char-in-string ?\\ ?/ (traceforge-go-check-file job)))
          (data (json-serialize (vector (traceforge-go-check-root job) file)))
@@ -223,7 +234,7 @@
     (setenv "TRACEFORGE_GO_PATHS" payload)
     (setf (traceforge-go-check-process job)
           (make-process :name "TraceForge Go workspace" :command command :noquery t
-                        :connection-type 'pipe :coding 'binary :buffer nil
+                        :connection-type 'pipe :coding coding :buffer nil
                         :filter (lambda (_ text) (traceforge-go-workspace--receive job text))
                         :sentinel (lambda (child _) (traceforge-go-workspace--exit job child))))
     (let (started)

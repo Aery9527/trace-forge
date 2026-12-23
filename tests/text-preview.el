@@ -1,0 +1,350 @@
+;;; code-mereology-leaf: lisp/sd-leaf-text-preview.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-text-preview)
+
+(defconst tf-pv-first "one two one" "第一行有兩個命中。")
+(defconst tf-pv-last "last hit" "末行沒有換行。")
+(defconst tf-pv-text (concat tf-pv-first "\n" tf-pv-last) "預覽應顯示的純文字。")
+(defconst tf-pv-size (* 4 1024 1024) "完整預覽的檔案大小上限。")
+(defconst tf-pv-limit 16384 "完整預覽的單行上限。")
+(defconst tf-pv-tag '(:background "#f7d46b" :foreground "#191b1c") "預設命中樣式。")
+(defconst tf-pv-header '("保留標頭") "由呼叫端提供的預覽標頭。")
+
+(defun tf-pv-write (file text &optional coding)
+  "用 CODING 或 UTF-8 將 TEXT 寫到 FILE。"
+  (let ((coding-system-for-write (or coding 'utf-8-unix)))
+    (with-temp-file file (insert text)))
+  file)
+
+(defun tf-pv-row (file text &optional line)
+  "建立 FILE 第 LINE 行的 TEXT，預設第一行命中前三個字元。"
+  (make-traceforge-text-row :file file :text text :line (or line 1) :ranges '((0 . 3))))
+
+(defmacro tf-pv (&rest body)
+  "準備兩個檔案、兩個獨立預覽及預設命中，執行 BODY。"
+  (declare (indent 0))
+  `(let* ((root (file-name-as-directory (make-temp-file "tf-預覽 " t)))
+          (file (expand-file-name "預覽 1.txt" root))
+          (other (expand-file-name "preview 2.txt" root))
+          (top (make-traceforge-text-row :file file :text tf-pv-first :line 1 :ranges '((0 . 3) (8 . 11))))
+          (bottom (make-traceforge-text-row :file file :text tf-pv-last :line 2 :ranges '((5 . 8))))
+          (left (generate-new-buffer " tf-pv-left"))
+          (right (generate-new-buffer " tf-pv-right"))
+          (create-lockfiles nil) (make-backup-files nil) (transient-mark-mode t))
+     (unwind-protect
+         (progn
+           (tf-pv-write file (concat tf-pv-first "\r\n" tf-pv-last))
+           (tf-pv-write other "two")
+           (dolist (pane (list left right))
+             (with-current-buffer pane
+               (special-mode)
+               (setq-local header-line-format tf-pv-header display-line-numbers nil)))
+           ,@body)
+       (dolist (buf (list left right (get-file-buffer file) (get-file-buffer other)))
+         (when (buffer-live-p buf)
+           (with-current-buffer buf (set-buffer-modified-p nil))
+           (kill-buffer buf)))
+       (delete-directory root t))))
+
+(defmacro tf-pv-workbench (&rest body)
+  "在原生工作台開啟第二個檔案，執行 BODY。"
+  (declare (indent 0))
+  `(tf-pv
+     (let ((original (traceforge-actions-snapshot)))
+       (unwind-protect
+           (progn
+             (traceforge-appearance-apply (traceforge-appearance-defaults))
+             (traceforge-actions-mode 1)
+             (traceforge-workbench-start root (find-file-noselect other))
+             ,@body)
+         (traceforge-workbench-stop)
+         (traceforge-actions-restore original)
+         (traceforge-actions-mode -1)))))
+
+(defmacro tf-pv-count (&rest body)
+  "在 BODY 內以 READS 記錄目標檔案的實際讀取次數。"
+  (declare (indent 0))
+  `(let ((reads 0) (original-read (symbol-function 'insert-file-contents-literally)))
+     (cl-letf (((symbol-function 'insert-file-contents-literally)
+                (lambda (path &rest options)
+                  (when (equal file path) (cl-incf reads))
+                  (apply original-read path options))))
+       ,@body)))
+
+(ert-deftest tf-preview-excerpt ()
+  "以首個命中附近的文字作為摘要，雙側省略，保留定位符原文。"
+  (tf-pv
+    (let* ((text "0123456789ABC\tDEF0123456789")
+           (row (make-traceforge-text-row :file file :line 1 :text text :ranges '((10 . 13) (14 . 17))))
+           (part (traceforge-text-preview-excerpt row 12)))
+      (should (equal part "…6789ABC DEF0…"))
+      (should (equal (get-text-property 5 'face part) tf-pv-tag))
+      (should-not (get-text-property 8 'face part))
+      (should (equal (get-text-property 9 'face part) tf-pv-tag))
+      (should (eq (get-text-property 0 'face (traceforge-text-preview-excerpt top 20 'success)) 'success))
+      (should-not (text-properties-at 10 text))
+      (should (= ?\t (aref text 13))))))
+
+(ert-deftest tf-preview-render ()
+  "首行與無換行的末行切換時清除舊樣式，標頭與行號維持原狀。"
+  (tf-pv
+    (with-current-buffer left
+      (traceforge-text-preview-render top nil)
+      (should (equal (buffer-string) tf-pv-text))
+      (should (equal (get-text-property 1 'face) tf-pv-tag))
+      (should (eq (get-text-property 6 'face) 'hl-line))
+      (should (equal (get-text-property 9 'face) tf-pv-tag))
+      (traceforge-text-preview-render bottom nil 'success)
+      (should-not (get-text-property 1 'face))
+      (should-not (get-text-property 6 'face))
+      (should (eq (get-text-property (1- (point-max)) 'face) 'success))
+      (should (equal header-line-format tf-pv-header))
+      (should-not display-line-numbers)
+      (should buffer-read-only)
+      (should-not (get-file-buffer file)))))
+
+(ert-deftest tf-preview-cache ()
+  "重用同一檔案，大小或時間單獨變化都會重讀，換檔後不殘留舊內容。"
+  (tf-pv
+    (with-current-buffer left
+      (tf-pv-count
+        (traceforge-text-preview-render top nil)
+        (traceforge-text-preview-render bottom nil)
+        (should (= reads 1))
+        (let ((time (file-attribute-modification-time (file-attributes file))))
+          (tf-pv-write file (concat tf-pv-text "\nextra"))
+          (set-file-times file time)
+          (traceforge-text-preview-render top nil)
+          (should (string-suffix-p "extra" (buffer-string)))
+          (should (= reads 2))
+          (set-file-times file (time-subtract time 60))
+          (traceforge-text-preview-render top nil)
+          (should (= reads 3)))
+        (traceforge-text-preview-render (tf-pv-row other "two") nil)
+        (should (equal (buffer-string) "two"))
+        (traceforge-text-preview-render bottom nil)
+        (should (= reads 4))))))
+
+(ert-deftest tf-preview-independent ()
+  "兩份預覽獨立讀取，清除一份後必須重讀，另一份仍有自己的原文和標記。"
+  (tf-pv
+    (tf-pv-count
+      (with-current-buffer left (traceforge-text-preview-render top nil))
+      (with-current-buffer right (traceforge-text-preview-render bottom nil))
+      (should (= reads 2))
+      (with-current-buffer left
+        (traceforge-text-preview-clear)
+        (should (zerop (buffer-size)))
+        (should (equal header-line-format tf-pv-header)))
+      (with-current-buffer right
+        (should (equal (buffer-string) tf-pv-text))
+        (should (equal (get-text-property (1- (point-max)) 'face) tf-pv-tag))
+        (traceforge-text-preview-render top nil)
+        (should (= reads 2)))
+      (with-current-buffer left
+        (traceforge-text-preview-render top nil)
+        (should (= reads 3))))))
+
+(ert-deftest tf-preview-limit-size ()
+  "剛好 4 MiB 可顯示，超過時改用摘要，仍可核對檔尾命中。"
+  (tf-pv
+    (let* ((unit (concat (make-string 1023 ?a) "\n"))
+           (count (/ tf-pv-size (length unit)))
+           (text (mapconcat (lambda (_) unit) (number-sequence 1 count) ""))
+           (row (tf-pv-row file tf-pv-last (1+ count))))
+      (tf-pv-write file text)
+      (with-current-buffer left
+        (traceforge-text-preview-render (tf-pv-row file (substring unit 0 -1)) nil)
+        (should (= (buffer-size) tf-pv-size))
+        (tf-pv-write file (concat text tf-pv-last))
+        (traceforge-text-preview-render row nil)
+        (should (string-search "超過 4 MiB" (buffer-string)))
+        (should (string-suffix-p tf-pv-last (buffer-string)))
+        (should (eq t (traceforge-text-preview-verify row)))))))
+
+(ert-deftest tf-preview-limit-line ()
+  "單行達到上限仍可顯示，超過一字時只顯示摘要，不重用完整內容。"
+  (tf-pv
+    (with-current-buffer left
+      (let ((text (concat tf-pv-first "\n" (make-string tf-pv-limit ?x))))
+        (tf-pv-write file text)
+        (traceforge-text-preview-render top nil)
+        (should (equal text (buffer-string)))
+        (tf-pv-write file (concat text "X"))
+        (tf-pv-count
+          (dotimes (_ 2) (traceforge-text-preview-render top nil 'success))
+          (should (= reads 2)))
+        (should (string-search "單行過長" (buffer-string)))
+        (should (string-suffix-p tf-pv-first (buffer-string)))
+        (should (eq (get-text-property (1- (point-max)) 'face) 'success))))))
+
+(ert-deftest tf-preview-retry ()
+  "過期時清除原文與快取，呼叫端寫入錯誤後可以重新載入同一份檔案。"
+  (tf-pv
+    (with-current-buffer left
+      (tf-pv-count
+        (traceforge-text-preview-render top nil)
+        (should-error (traceforge-text-preview-render (tf-pv-row file "old") nil) :type 'user-error)
+        (should (zerop (buffer-size)))
+        (let ((inhibit-read-only t)) (insert "錯誤訊息"))
+        (traceforge-text-preview-render bottom nil)
+        (should (= reads 2))
+        (should (equal (buffer-string) tf-pv-text))
+        (should (equal (get-text-property (1- (point-max)) 'face) tf-pv-tag))))))
+
+(ert-deftest tf-preview-encoding ()
+  "含 BOM 檔案在代理對和換行附近切批，預覽和核對均符合原文字元位置。"
+  (tf-pv
+    (dolist (coding '(utf-8-with-signature-unix utf-16le-with-signature-unix utf-16be-with-signature-unix))
+      (let* ((traceforge-text-preview--chunk-bytes 16)
+             (line "上😀 hit")
+             (row (make-traceforge-text-row :file file :text line :line 2 :ranges '((3 . 6)))))
+        (tf-pv-write file (concat "上一行\r\n" line "\r\n") coding)
+        (should (eq t (traceforge-text-preview-verify row)))
+        (with-current-buffer left
+          (traceforge-text-preview-clear)
+          (traceforge-text-preview-render row nil)
+          (should (equal (buffer-string) (concat "上一行\n" line "\n")))
+          (should (looking-at-p "hit"))
+          (should (equal (get-text-property (point) 'face) tf-pv-tag)))))))
+
+(ert-deftest tf-preview-verify-disk ()
+  "核對磁碟時不開分頁，也不移動視窗或游標，檔案異動和刪除時拒絕。"
+  (tf-pv
+    (let ((before (current-window-configuration)) (origin (point)))
+      (should (eq t (traceforge-text-preview-verify bottom)))
+      (tf-pv-write file "different")
+      (should-error (traceforge-text-preview-verify top) :type 'user-error)
+      (should-error (traceforge-text-preview-verify bottom) :type 'user-error)
+      (delete-file file)
+      (should-error (traceforge-text-preview-verify top) :type 'user-error)
+      (should-not (get-file-buffer file))
+      (should (compare-window-configurations before (current-window-configuration)))
+      (should (= origin (point))))))
+
+(ert-deftest tf-preview-verify-unsaved ()
+  "核對已開啟文件以未儲存內容為準，不因核對解除縮限。"
+  (tf-pv
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (point-min))
+      (insert "new ")
+      (narrow-to-region (point) (point-max))
+      (let ((start (point-min)))
+        (should-error (traceforge-text-preview-verify top) :type 'user-error)
+        (should (eq t (traceforge-text-preview-verify (tf-pv-row file (concat "new " tf-pv-first)))))
+        (should (= start (point-min) (point)))
+        (should (buffer-modified-p))))))
+
+(ert-deftest tf-preview-visit ()
+  "由工作台開啟核對過的命中，既有分頁跳轉時解除必要的縮限並保留修改。"
+  (tf-pv-workbench
+    (should (traceforge-text-preview-verify bottom))
+    (traceforge-text-preview-visit bottom)
+    (should (eq (selected-window) (traceforge-workbench-editor-window)))
+    (should (equal file buffer-file-name))
+    (should (looking-at-p "hit"))
+    (goto-char (point-max))
+    (insert "!")
+    (narrow-to-region (line-beginning-position) (point-max))
+    (set-mark (point-min))
+    (activate-mark)
+    (should (traceforge-text-preview-verify top))
+    (traceforge-text-preview-visit top)
+    (should-not (buffer-narrowed-p))
+    (should-not mark-active)
+    (should (= 1 (point)))
+    (should (string-suffix-p "!" (buffer-string)))
+    (should (buffer-modified-p))))
+
+(ert-deftest tf-preview-visit-stale ()
+  "核對後才變更時保留已開啟分頁，游標不跳到過期位置。"
+  (tf-pv-workbench
+    (should (traceforge-text-preview-verify bottom))
+    (tf-pv-write file (concat tf-pv-first "\nlast new"))
+    (should-error (traceforge-text-preview-visit bottom) :type 'user-error)
+    (should (equal buffer-file-name file))
+    (should (memq (current-buffer) (traceforge-workbench-tabs)))
+    (should (bolp))
+    (should (bobp))))
+
+(ert-deftest tf-preview-zero ()
+  "零寬範圍不加命中樣式或字元，但仍會捲動預覽並跳到目標。"
+  (tf-pv-workbench
+    (let* ((prefix (make-string 200 ?\n))
+           (row (make-traceforge-text-row :file file :line 201 :text tf-pv-last :ranges '((5 . 5)))))
+      (tf-pv-write file (concat prefix tf-pv-last))
+      (should (equal-including-properties (traceforge-text-preview-excerpt row 20) tf-pv-last))
+      (save-window-excursion
+        (switch-to-buffer left)
+        (traceforge-text-preview-render row (selected-window))
+        (redisplay t)
+        (should (pos-visible-in-window-p))
+        (should (looking-at-p "hit"))
+        (should (eq (get-text-property (point) 'face) 'hl-line))
+        (should (> (window-start) 1)))
+      (should (traceforge-text-preview-verify row))
+      (traceforge-text-preview-visit row)
+      (should (= (line-number-at-pos) 201))
+      (should (looking-at-p "hit")))))
+
+(ert-deftest tf-preview-invalid-rows ()
+  "四個入口拒絕無效的命中資料，預覽在錯誤後必須重新讀取。"
+  (tf-pv
+    (with-current-buffer left
+      (dolist (bad (list nil (tf-pv-row "partial.txt" "abc") (tf-pv-row file "abc" 0)
+                         (tf-pv-row file nil) (tf-pv-row file "ab")
+                         (make-traceforge-text-row :file file :line 1 :text tf-pv-first)
+                         (make-traceforge-text-row :file file :line 1 :text tf-pv-first :ranges '((0 . 2) (5 . 3)))
+                         (make-traceforge-text-row :file file :line 1 :text tf-pv-first :ranges '((-1 . 2)))))
+        (should-error (traceforge-text-preview-excerpt bad 20) :type 'user-error)
+        (should-error (traceforge-text-preview-verify bad) :type 'user-error)
+        (should-error (traceforge-text-preview-visit bad) :type 'user-error)
+        (traceforge-text-preview-render top nil)
+        (should-error (traceforge-text-preview-render bad nil) :type 'user-error)
+        (should (zerop (buffer-size)))
+        (tf-pv-count
+          (traceforge-text-preview-render bottom nil)
+          (should (= reads 1)))))))
+
+(ert-deftest tf-preview-invalid-target ()
+  "拒絕一般緩衝區、可寫面板或檔案緩衝區，不變更內容及修改狀態。"
+  (tf-pv
+    (with-temp-buffer
+      (insert "retain")
+      (dolist (mode '(plain writable file))
+        (pcase mode
+          ('plain (setq buffer-read-only t))
+          ('writable (special-mode) (setq buffer-read-only nil))
+          ('file (special-mode) (setq buffer-file-name file)))
+        (set-buffer-modified-p (eq mode 'writable))
+        (let ((modified (buffer-modified-p)))
+          (should-error (traceforge-text-preview-render top nil) :type 'user-error)
+          (should-error (traceforge-text-preview-clear) :type 'user-error)
+          (should (equal (buffer-string) "retain"))
+          (should (eq modified (buffer-modified-p))))))))
+
+(ert-deftest tf-preview-invalid-options ()
+  "寬度須為正整數，樣式須合法，窗格必須顯示目標緩衝區。"
+  (tf-pv
+    (with-current-buffer left
+      (dolist (width '(0 -1 nil 1.5))
+        (should-error (traceforge-text-preview-excerpt top width) :type 'user-error))
+      (dolist (face '(9 tf-preview-unknown-face (:foreground)))
+        (should-error (traceforge-text-preview-excerpt top 20 face) :type 'user-error)
+        (should-error (traceforge-text-preview-render top nil face) :type 'user-error))
+      (should-error (traceforge-text-preview-render top (selected-window)) :type 'user-error)
+      (should-error (traceforge-text-preview-render top t) :type 'user-error))))
+
+(defun tf-preview-run ()
+  "在 Windows 原生圖形視窗執行命中預覽測試並輸出記錄。"
+  (prefer-coding-system 'utf-8)
+  (set-frame-size nil 160 40)
+  (let ((stats (ert-run-tests-batch "^tf-preview-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-preview-run 95)

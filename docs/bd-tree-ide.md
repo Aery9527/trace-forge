@@ -11,6 +11,7 @@
     - [檔內尋找](../lisp/sd-leaf-find.md): 在目前編輯器尋找、選取與取代文字。
     - [文件符號](../lisp/sd-leaf-symbols.md): 取得已開啟文件的符號並核對跳轉位置。
     - [文字搜尋](../lisp/sd-leaf-text-search.md): 定位 ripgrep，依搜尋條件取得磁碟檔案的文字命中與診斷。
+    - [命中預覽](../lisp/sd-leaf-text-preview.md): 顯示文字搜尋的命中內容，核對原文並跳到對應位置。
     - [共用彈窗](../lisp/sd-leaf-popup.md): 管理暫時子視窗、位置、焦點與背景動作攔截。
     - [全域導覽](../lisp/sd-leaf-search.md): 依檔名、類別、符號、最近開啟紀錄與動作定位目標。
     - [跨檔搜尋](../lisp/sd-leaf-find-in-path.md): 在指定範圍搜尋文字，預覽並選擇跨檔取代項目。

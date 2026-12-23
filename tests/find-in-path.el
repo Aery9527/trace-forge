@@ -560,6 +560,31 @@
       (tf-path-has 'results "orbit 100")
       (tf-path-focused 'query))))
 
+(ert-deftest tf-find-in-path-preview-missing ()
+  "檔案消失時標頭仍顯示所選檔名與目錄，檔案恢復後再次選取可預覽。"
+  (tf-path
+    (tf-path-create file (concat tf-path-word " A"))
+    (tf-path-create (expand-file-name "other.txt" root) (concat tf-path-word " B"))
+    (tf-path-search)
+    (should (= 2 (length traceforge-find-in-path--rows)))
+    (let* ((row (cadr traceforge-find-in-path--rows))
+           (path (traceforge-text-row-file row))
+           (text (traceforge-text-row-text row)))
+      (delete-file path)
+      (tf-path-key tf-path-down)
+      (tf-path-wait)
+      (tf-path-has 'preview "無法開啟檔案")
+      (with-current-buffer (tf-path-buffer 'preview)
+        (let ((header (format-mode-line header-line-format nil (get-buffer-window (current-buffer) t))))
+          (should (string-search (file-name-nondirectory path) header))
+          (should (string-search (file-name-directory path) header))))
+      (tf-path-create path text)
+      (tf-path-key "<up>")
+      (tf-path-wait)
+      (tf-path-key tf-path-down)
+      (tf-path-wait)
+      (should (equal text (tf-path-text 'preview))))))
+
 (ert-deftest tf-find-in-path-preview-cache ()
   "同檔移動重用預覽，大小改變後重讀，過期行不顯示先前高亮。"
   (tf-path
@@ -670,7 +695,7 @@
     (dolist (line '(1 2))
       (tf-path
         ;; UTF-16 兩例的首批都在高代理後切開，首行案例還會切開 CRLF。
-        (let* ((traceforge-find-in-path--chunk-bytes (if (= line 1) 6 16))
+        (let* ((traceforge-text-preview--chunk-bytes (if (= line 1) 6 16))
                (prefix "上😀 ")
                (hit (concat prefix tf-path-word))
                (text (concat (when (= line 2) "上一行\r\n") hit "\r\n尾行\n")))

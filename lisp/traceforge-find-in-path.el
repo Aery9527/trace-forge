@@ -4,6 +4,7 @@
 (require 'traceforge-editing)
 (require 'traceforge-workbench)
 (require 'traceforge-text-search)
+(require 'traceforge-text-preview)
 (require 'traceforge-popup)
 
 (defvar traceforge-find-in-path--frame nil "目前的搜尋子視窗。")
@@ -21,9 +22,6 @@
 (defvar traceforge-find-in-path--history-index nil "歷史清單選取索引，未顯示時為 nil。")
 (defconst traceforge-find-in-path--history-limit 30 "本工作階段最多保留的查詢數量。")
 (defvar traceforge-find-in-path--options nil "本次啟用的選項。")
-(defconst traceforge-find-in-path--max-bytes (* 4 1024 1024) "允許完整預覽的檔案大小。")
-;; UTF-16 每個碼元佔兩個位元組，核對區塊須為至少四個位元組的偶數。
-(defvar traceforge-find-in-path--chunk-bytes (* 4 1024 1024) "開檔前每批讀取的位元組數。")
 (defvar traceforge-find-in-path--active nil "上次顯示焦點框的欄位。")
 (defvar traceforge-find-in-path--width nil "子視窗內容區的實體寬度。")
 (defvar traceforge-find-in-path--height nil "子視窗內容區的實體高度。")
@@ -32,7 +30,6 @@
 (defvar traceforge-find-in-path--index 0 "選取列的索引，從零起算。")
 (defvar traceforge-find-in-path--summary nil "標題列中的命中與檔案數。")
 (defvar traceforge-find-in-path--message nil "清單空白時應顯示的訊息。")
-(defvar traceforge-find-in-path--cache nil "預覽檔案的路徑、大小及最後修改時間。")
 (defvar traceforge-find-in-path--notice nil "搜尋結果附帶的常駐提示。")
 (defvar traceforge-find-in-path--ready nil "全部欄位是否已建立並可使用。")
 (defconst traceforge-find-in-path--accent "#3576ec" "焦點框使用的藍色。")
@@ -249,8 +246,7 @@
 (defun traceforge-find-in-path--cleanup ()
   "保留完整建立的條件並釋放彈窗內容。"
   (traceforge-find-in-path--cancel)
-  (setq traceforge-find-in-path--frame nil traceforge-find-in-path--message nil traceforge-find-in-path--cache nil
-        traceforge-find-in-path--clicked nil)
+  (setq traceforge-find-in-path--frame nil traceforge-find-in-path--message nil traceforge-find-in-path--clicked nil)
   (when traceforge-find-in-path--ready (traceforge-find-in-path--remember))
   (setq traceforge-find-in-path--ready nil traceforge-find-in-path--active nil traceforge-find-in-path--history-index nil)
   (dolist (item traceforge-find-in-path--buffers)
@@ -487,87 +483,13 @@
                     (when (> skipped 0) (format "略過 %d 行" skipped))
                     (when (> dirty 0) (format "%d 個未儲存檔案，結果以磁碟內容為準" dirty))))))
 
-(defvar-local traceforge-find-in-path--marked nil "預覽先前套用臨時配色的範圍。")
-(defconst traceforge-find-in-path--line-limit 16384 "預覽中單行最多顯示的字元數。")
-(defconst traceforge-find-in-path--match-face '(:background "#f7d46b" :foreground "#191b1c")
-  "命中時使用的底色和文字顏色。")
-
-(defun traceforge-find-in-path--mark (row start end)
-  "在目前緩衝區 START 至 END 的原文中標示 ROW 的命中。"
-  (put-text-property start end 'face 'hl-line)
-  (cl-loop for (left . right) in (traceforge-text-row-ranges row)
-           for from = (+ start left) for to = (+ start right)
-           when (< from to) do (put-text-property from to 'face traceforge-find-in-path--match-face)))
-
-(defun traceforge-find-in-path--excerpt (row width)
-  "取得以 ROW 首筆命中為中心、最多約 WIDTH 欄的文字片段。"
-  (let* ((text (traceforge-text-row-text row)) (at (caar (traceforge-text-row-ranges row)))
-         (left (max 0 (min (- (length text) width) (- at (/ width 3)))))
-         (right (min (length text) (+ left width)))
-         (part (subst-char-in-string ?\t ?\s (substring text left right)))
-         (shown (truncate-string-to-width part width nil nil "…")))
-    (cl-loop for (from . to) in (traceforge-text-row-ranges row)
-             for begin = (max 0 (- from left))
-             for end = (min (length shown) (- to left))
-             when (< begin end) do (put-text-property begin end 'face traceforge-find-in-path--match-face shown))
-    (concat (when (> left 0) "…") shown (when (< right (length text)) "…"))))
-
-(defun traceforge-find-in-path--summary-view (reason row)
-  "只顯示 REASON 與 ROW 中的命中摘要。"
-  (setq traceforge-find-in-path--cache nil)
-  (traceforge-find-in-path--set 'preview (concat "  " reason "\n\n  " (traceforge-find-in-path--excerpt row 100))))
-
-(defun traceforge-find-in-path--long-p ()
-  "檢查預覽中是否包含超長行。"
-  (goto-char (point-min))
-  (while (and (not (eobp)) (<= (- (line-end-position) (point)) traceforge-find-in-path--line-limit))
-    (forward-line 1))
-  (not (eobp)))
-
-(defun traceforge-find-in-path--load (file)
-  "只以原始位元組讀取 FILE，限制讀取量，不載入檔案模式及區域變數。"
-  (let ((bytes (with-temp-buffer
-                 (set-buffer-multibyte nil)
-                 (insert-file-contents-literally file nil 0 (1+ traceforge-find-in-path--max-bytes))
-                 (buffer-string))))
-    (when (> (length bytes) traceforge-find-in-path--max-bytes) (user-error "檔案已變更，超過 4 MiB"))
-    (traceforge-find-in-path--set 'preview (string-replace "\r\n" "\n" (traceforge-find-in-path--decode bytes)))))
-
-(defun traceforge-find-in-path--reveal (row window)
-  "在 WINDOW 置中 ROW 所在行，顯示目前命中。"
-  (let* ((pos (traceforge-find-in-path--target row)) (inhibit-read-only t))
-    (when traceforge-find-in-path--marked
-      (remove-text-properties (car traceforge-find-in-path--marked) (cdr traceforge-find-in-path--marked) '(face nil)))
-    (goto-char pos)
-    (setq traceforge-find-in-path--marked (cons (line-beginning-position) (line-end-position)))
-    (traceforge-find-in-path--mark row (car traceforge-find-in-path--marked) (cdr traceforge-find-in-path--marked))
-    (when (window-live-p window)
-      (set-window-point window pos)
-      (set-window-hscroll window (max 0 (- (current-column) (/ (window-body-width window) 3))))
-      (forward-line (- (/ (window-body-height window) 2)))
-      (set-window-start window (point) t)
-      (goto-char pos))))
-
-(defun traceforge-find-in-path--read-row (row)
-  "核對 ROW 的檔案狀態，需要時讀入磁碟原文。"
-  (let* ((file (traceforge-text-row-file row))
-         (attrs (file-attributes file)) (size (file-attribute-size attrs))
-         (key (list file size (file-attribute-modification-time attrs))))
-    (traceforge-find-in-path--check-file file)
-    (setq-local header-line-format
-                (list (traceforge-find-in-path--space 14 29)
-                      (propertize (replace-regexp-in-string "%" "%%" (file-name-nondirectory file)) 'face 'bold)
-                      "    " (propertize (replace-regexp-in-string "%" "%%" (file-name-directory file))
-                                         'face 'shadow)))
-    (if (> size traceforge-find-in-path--max-bytes)
-        (traceforge-find-in-path--summary-view "超過 4 MiB，僅顯示命中摘要" row)
-      (unless (equal key traceforge-find-in-path--cache)
-        (setq traceforge-find-in-path--cache nil traceforge-find-in-path--marked nil)
-        (traceforge-find-in-path--load file)
-        (unless (traceforge-find-in-path--long-p) (setq traceforge-find-in-path--cache key)))
-      (if traceforge-find-in-path--cache
-          (traceforge-find-in-path--reveal row (traceforge-find-in-path--window 'preview))
-        (traceforge-find-in-path--summary-view "單行過長，僅顯示命中摘要" row)))))
+(defun traceforge-find-in-path--preview-header (file)
+  "在預覽標頭內顯示 FILE 的檔名與目錄。"
+  (setq-local header-line-format
+              (list (traceforge-find-in-path--space 14 29)
+                    (propertize (replace-regexp-in-string "%" "%%" (file-name-nondirectory file)) 'face 'bold)
+                    "    " (propertize (replace-regexp-in-string "%" "%%" (file-name-directory file))
+                                       'face 'shadow))))
 
 (defun traceforge-find-in-path--preview (row)
   "若 ROW 仍為選取項目，顯示唯讀預覽或錯誤提示。"
@@ -575,17 +497,16 @@
     (setq traceforge-find-in-path--preview-timer nil)
     (with-current-buffer (traceforge-find-in-path--buffer 'preview)
       (setq-local display-line-numbers t)
+      (traceforge-find-in-path--preview-header (traceforge-text-row-file row))
       (condition-case err
-          (traceforge-find-in-path--read-row row)
-        (error (setq traceforge-find-in-path--cache nil)
-               (traceforge-find-in-path--set 'preview (error-message-string err)))))))
+          (traceforge-text-preview-render row (traceforge-find-in-path--window 'preview))
+        (error (traceforge-find-in-path--set 'preview (error-message-string err)))))))
 
 (defun traceforge-find-in-path--clear-preview ()
   "移除預覽標頭、原文及位置標記。"
-  (setq traceforge-find-in-path--cache nil)
   (with-current-buffer (traceforge-find-in-path--buffer 'preview)
-    (setq traceforge-find-in-path--marked nil header-line-format nil display-line-numbers nil)
-    (traceforge-find-in-path--set 'preview "")))
+    (setq header-line-format nil display-line-numbers nil)
+    (traceforge-text-preview-clear)))
 
 (defconst traceforge-find-in-path--row-height 24 "結果列的邏輯高度。")
 
@@ -604,7 +525,7 @@
                                (max 1 (traceforge-popup-px 1)))))
          (width (/ (- traceforge-find-in-path--width (traceforge-popup-px (+ 40 space))) (traceforge-popup-px 8)))
          (cell (concat (traceforge-find-in-path--space 10 traceforge-find-in-path--row-height)
-                       (traceforge-find-in-path--excerpt row (max 10 width))
+                       (traceforge-text-preview-excerpt row (max 10 width))
                        (traceforge-find-in-path--align space) (propertize suffix 'face 'shadow)
                        (traceforge-find-in-path--align 6))))
     (when (= index traceforge-find-in-path--index) (add-face-text-property 0 (length cell) 'highlight t cell))
@@ -872,113 +793,12 @@
    ((eq name 'clear) (traceforge-find-in-path--focus 'query) (erase-buffer))
    (t (traceforge-find-in-path--toggle name))))
 
-(defconst traceforge-find-in-path--stale "檔案已變更，請重新搜尋" "命中位置過期的提示。")
-
-(defun traceforge-find-in-path--check-file (path)
-  "確認 PATH 仍為本機可讀的一般檔案。"
-  (unless (and (not (file-remote-p path)) (file-regular-p path) (file-readable-p path))
-    (user-error "無法開啟檔案 %s" path)))
-
-(defun traceforge-find-in-path--target (row)
-  "核對目前緩衝區中 ROW 的行號與全文，回傳第一個命中的位置。"
-  (save-restriction
-    (widen)
-    (save-excursion
-      (goto-char (point-min))
-      (unless (and (zerop (forward-line (1- (traceforge-text-row-line row)))) (bolp))
-        (user-error "%s" traceforge-find-in-path--stale))
-      (let ((text (buffer-substring-no-properties (point) (line-end-position))))
-        (unless (equal (string-remove-suffix "\r" text) (traceforge-text-row-text row))
-          (user-error "%s" traceforge-find-in-path--stale)))
-      (+ (point) (caar (traceforge-text-row-ranges row))))))
-
-(defun traceforge-find-in-path--utf16 (bytes)
-  "由檔首 BYTES 判斷帶 BOM 的 UTF-16 編碼，其餘回傳 nil。"
-  (cond ((string-prefix-p (unibyte-string #xff #xfe) bytes) 'utf-16le-unix)
-        ((string-prefix-p (unibyte-string #xfe #xff) bytes) 'utf-16be-unix)))
-
-(defun traceforge-find-in-path--decode (bytes)
-  "解碼含檔首的 BYTES，去除 BOM 並保留實際行尾。"
-  (decode-coding-string bytes
-                        (pcase (traceforge-find-in-path--utf16 bytes)
-                          ('utf-16le-unix 'utf-16le-with-signature-unix)
-                          ('utf-16be-unix 'utf-16be-with-signature-unix)
-                          (_ 'utf-8-with-signature-unix))))
-
-(defun traceforge-find-in-path--skip-lines (remaining)
-  "捨棄本批中目標行以前的內容，回傳尚需跳過的 REMAINING 行數。"
-  (goto-char (point-min))
-  (setq remaining (forward-line remaining))
-  ;; 半行可直接捨棄，下一批仍須跳過該行的結尾。
-  (unless (bolp) (cl-incf remaining))
-  (delete-region (point-min) (point))
-  remaining)
-
-(defun traceforge-find-in-path--chunk (path offset)
-  "從 PATH 的 OFFSET 位元組開始讀取一批原始資料。"
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally path nil offset (+ offset traceforge-find-in-path--chunk-bytes))
-    (buffer-string)))
-
-(defun traceforge-find-in-path--append-chunk (bytes coding first)
-  "將 BYTES 附加到核對區。CODING 指定 UTF-16 端序，FIRST 指定首批。"
-  (goto-char (point-max))
-  (let* ((count (length bytes))
-         (high (if (eq coding 'utf-16le-unix) 1 2)))
-    ;; 若最後一個碼元是高代理，將它留給下批和低代理一起解碼。
-    (when (and coding (= count traceforge-find-in-path--chunk-bytes)
-               (<= #xd8 (aref bytes (- count high)) #xdb))
-      (setq bytes (substring bytes 0 -2)))
-    (insert (cond ((not coding) bytes)
-                  (first (traceforge-find-in-path--decode bytes))
-                  (t (decode-coding-string bytes coding))))
-    (length bytes)))
-
-(defun traceforge-find-in-path--disk-line (row)
-  "分段讀到 ROW 的指定行，UTF-16 解碼後才以換行字元定位。"
-  (let ((path (traceforge-text-row-file row)) (offset 0) coding done
-        (remaining (1- (traceforge-text-row-line row))))
-    (with-temp-buffer
-      (while (not done)
-        (let ((bytes (traceforge-find-in-path--chunk path offset)))
-          (when (zerop offset)
-            (setq coding (traceforge-find-in-path--utf16 bytes))
-            (set-buffer-multibyte (and coding t)))
-          (setq done (< (length bytes) traceforge-find-in-path--chunk-bytes))
-          (cl-incf offset (traceforge-find-in-path--append-chunk bytes coding (zerop offset)))
-          (setq remaining (traceforge-find-in-path--skip-lines remaining))
-          (setq done (or done (search-forward "\n" nil t)))
-          (when (and (not done) (> (buffer-size) traceforge-find-in-path--max-bytes))
-            (user-error "%s" traceforge-find-in-path--stale))))
-      (unless (zerop remaining) (user-error "%s" traceforge-find-in-path--stale))
-      (goto-char (point-min))
-      (let ((line (buffer-substring-no-properties (point-min) (line-end-position))))
-        (cond (coding line)
-              ((= (traceforge-text-row-line row) 1) (traceforge-find-in-path--decode line))
-              (t (decode-coding-string line 'utf-8-unix)))))))
-
-(defun traceforge-find-in-path--verify (row)
-  "以已開啟的文件優先核對 ROW，其餘檔案重新核對磁碟。"
-  (let ((file (traceforge-text-row-file row)))
-    (traceforge-find-in-path--check-file file)
-    (if-let* ((buffer (find-buffer-visiting file)))
-        (with-current-buffer buffer (traceforge-find-in-path--target row))
-      (unless (equal (string-remove-suffix "\r" (traceforge-find-in-path--disk-line row)) (traceforge-text-row-text row))
-        (user-error "%s" traceforge-find-in-path--stale)))
-    t))
-
 (defun traceforge-find-in-path--jump (row)
-  "驗證成功後由工作台開啟 ROW，保留既有分頁的未儲存編輯。"
-  (when (condition-case err (traceforge-find-in-path--verify row)
+  "核對成功後關閉彈窗，在工作台開啟 ROW。"
+  (when (condition-case err (traceforge-text-preview-verify row)
           (error (traceforge-find-in-path--footer (error-message-string err)) nil))
     (traceforge-find-in-path-close)
-    (let ((query-about-changed-file nil) (revert-without-query nil))
-      (traceforge-workbench-open (traceforge-text-row-file row)))
-    (let ((target (traceforge-find-in-path--target row)))
-      (unless (<= (point-min) target (point-max)) (widen))
-      (goto-char target)
-      (deactivate-mark))))
+    (traceforge-text-preview-visit row)))
 
 (defun traceforge-find-in-path--confirm ()
   "確認目前選取，更新中不允許跳轉。"

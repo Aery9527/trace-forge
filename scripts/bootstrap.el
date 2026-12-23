@@ -71,6 +71,7 @@
       (load (expand-file-name "../lisp/traceforge-popup.el" (file-name-directory load-file-name)) nil t t)
       (load (expand-file-name "../lisp/traceforge-search.el" (file-name-directory load-file-name)) nil t t)
       (traceforge-search-mode 1)
+      (load (expand-file-name "../lisp/traceforge-text-preview.el" (file-name-directory load-file-name)) nil t t)
       (load (expand-file-name "../lisp/traceforge-find-in-path.el" (file-name-directory load-file-name)) nil t t)
       (traceforge-find-in-path-mode 1)
       (traceforge-settings-enable)

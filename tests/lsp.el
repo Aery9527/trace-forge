@@ -958,9 +958,10 @@
   "Python 停止被取消不會漏掉 Go。"
   (tf-la-stop-both tf-la-python tf-la-go))
 
-(ert-deftest tf-la-zz-python-integration ()
-  "由自動啟動、實際 Python 路徑檢查及 Node 測試伺服器取得中文診斷。"
-  (tf-la-project tf-la-python
+(defmacro tf-la-with-python (&rest body)
+  "收到實際 Python 測試診斷後執行 BODY。"
+  (declare (indent 0))
+  `(tf-la-project tf-la-python
     (setq traceforge-lsp-directory (expand-file-name "lisp/" tf-la-root))
     (let* ((traceforge-python-workspace-script
             (expand-file-name "scripts/check-python-workspace.ps1" tf-la-root))
@@ -976,10 +977,38 @@
       (tf-la-until (lambda () (and (featurep 'traceforge-python-lsp) (eglot-managed-p)
                                    (flymake-diagnostics))))
       (should (string-search "Python 測試診斷" (flymake-diagnostic-text (car (flymake-diagnostics)))))
-      (let ((server (traceforge-lsp-server)))
-        (should (jsonrpc-running-p server))
-        (tf-la-trust root 'preview)
-        (should-not (jsonrpc-running-p server))))))
+      ,@body)))
+
+(ert-deftest tf-la-zz-python-integration ()
+  "由自動啟動、實際 Python 路徑檢查及 Node 測試伺服器取得中文診斷。"
+  (tf-la-with-python
+    (let ((server (traceforge-lsp-server)))
+      (should (jsonrpc-running-p server))
+      (tf-la-trust root 'preview)
+      (should-not (jsonrpc-running-p server)))))
+
+(defun tf-la-python-stopped (reason)
+  "確認 Eglot 放開分頁後只顯示 REASON，先前診斷已清除。"
+  (tf-la-until (lambda () (not (eglot-managed-p))))
+  (should (equal (traceforge-lsp-server) reason))
+  (should-not (flymake-diagnostics))
+  (should (equal (traceforge-code--problem-state) reason)))
+
+(ert-deftest tf-la-zz-python-problem-revoked ()
+  "撤銷信任時不再等待 Python 診斷。"
+  (tf-la-with-python
+    (require 'traceforge-code)
+    (should (eq (traceforge-code--problem-state) 'reported))
+    (tf-la-trust root 'preview)
+    (tf-la-python-stopped "工作台尚未信任此專案")))
+
+(ert-deftest tf-la-zz-python-problem-exit ()
+  "語言服務意外結束時顯示實際原因。"
+  (tf-la-with-python
+    (require 'traceforge-code)
+    (should (eq (traceforge-code--problem-state) 'reported))
+    (jsonrpc-notify (traceforge-lsp-server) :traceforge/testExit nil)
+    (tf-la-python-stopped "basedpyright 行程意外結束")))
 
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"

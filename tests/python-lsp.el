@@ -116,6 +116,40 @@
       (should-not (jsonrpc-running-p server))
       (should (stringp (traceforge-python-lsp-server))))))
 
+(ert-deftest tf-pl-backend-reload ()
+  "同名重載時主模式重新加入內建檢查，接管及停止後都不再使用它。"
+  (tf-pl
+    (let ((server (tf-pl-ready)) registered)
+      (let ((python-mode-hook
+             (cons (lambda () (setq registered (memq 'python-flymake flymake-diagnostic-functions)))
+                   python-mode-hook)))
+        (revert-buffer t t))
+      (should registered)
+      (tf-pl-until (lambda () (and (eglot-managed-p) (flymake-diagnostics))))
+      (should (eq server (traceforge-python-lsp-server)))
+      (should-not (memq 'python-flymake flymake-diagnostic-functions))
+      (traceforge-python-lsp-stop)
+      (should-not (memq 'python-flymake flymake-diagnostic-functions)))))
+
+(ert-deftest tf-pl-backend-others ()
+  "接管與停止不移除其他本地後端，也不改全域值。"
+  (tf-pl
+    (let ((global (copy-tree (default-value 'flymake-diagnostic-functions)))
+          (other (lambda (report &rest _) (funcall report nil))))
+      (add-hook 'flymake-diagnostic-functions other nil t)
+      (should (memq 'python-flymake flymake-diagnostic-functions))
+      (traceforge-python-lsp-start)
+      ;; 連線已歸屬，Eglot 尚未暫時換掉整份清單。
+      (should (memq other flymake-diagnostic-functions))
+      (should (equal global (default-value 'flymake-diagnostic-functions)))
+      (should-not (memq 'python-flymake flymake-diagnostic-functions))
+      (tf-pl-until (lambda () (eglot-managed-p)))
+      (should (equal global (default-value 'flymake-diagnostic-functions)))
+      (traceforge-python-lsp-stop)
+      (should (memq other flymake-diagnostic-functions))
+      (should (equal global (default-value 'flymake-diagnostic-functions)))
+      (should-not (memq 'python-flymake flymake-diagnostic-functions)))))
+
 (ert-deftest tf-pl-rejected ()
   "工具缺失時保留具體原因，通知接收端並允許再次嘗試。"
   (tf-pl

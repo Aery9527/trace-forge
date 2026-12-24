@@ -9,8 +9,9 @@
       (load (expand-file-name "traceforge-workspace.el" (file-name-directory file)) nil t t))))
 
 (cl-defstruct traceforge-profile
-  "語言連線規格。每欄必填，逾時、失敗原因與掛鉤只保留變數名稱。"
-  label mode accepts language tool class check cancel command environment timeout problem hook)
+  "語言連線規格。EXCLUDED-BACKEND 可省略，預設不排除診斷後端。
+其餘欄位必填，逾時、失敗原因與掛鉤只保留變數名稱。"
+  label mode accepts language tool class check cancel command environment timeout problem hook excluded-backend)
 
 (cl-defstruct traceforge-link
   "同一語言與工作區在本次信任期間的連線及已通過檢查的文件。"
@@ -143,6 +144,11 @@
               ((eq (eglot-current-server) (traceforge-link-server link))))
     (eglot--signal-textDocument/didClose)))
 
+(defun traceforge-service--exclude-backend (link)
+  "在 Eglot 保存診斷設定前，移除 LINK 指定的本地後端。"
+  (when-let* ((backend (traceforge-profile-excluded-backend (traceforge-link-profile link))))
+    (remove-hook 'flymake-diagnostic-functions backend t)))
+
 (defun traceforge-service--rebind ()
   "還原同名分頁的局部設定，主模式或名稱改變時撤銷歸屬。"
   (let ((link (traceforge-service-owner)))
@@ -154,6 +160,7 @@
       (unless (traceforge-service--reverting-p)
         (traceforge-service--leave)))
      (t
+      (traceforge-service--exclude-backend link)
       (setq-local eglot-ignored-server-capabilities traceforge-service--ignore)
       (add-hook 'change-major-mode-hook #'traceforge-service--close-mode -90 t)
       (add-hook 'after-set-visited-file-name-hook #'traceforge-service--rename -90 t)

@@ -33,6 +33,7 @@ flowchart LR
 - 子行程的 PATH 只含直譯器和 Node.js 所在目錄。沿用系統目錄、暫存位置及 `USERPROFILE`，將 `APPDATA` 和 `LOCALAPPDATA` 指向專用的 `cache/python`。設定 `PATHEXT=.EXE` 和 `NoDefaultCurrentDirectoryInExePath=1`。將 `PYTHONSAFEPATH`、`PYTHONDONTWRITEBYTECODE` 和 `PYTHONNOUSERSITE` 設為 1，不繼承 `NODE_OPTIONS`、`NODE_PATH` 或 `PYTHONPATH`。
 - 只用該服務已核准的資料回應 `workspace/configuration`。明確提供 `python.pythonPath`，以 `basedpyright.analysis` 指定 `openFilesOnly`、`standard` 和自動匯入，找到可用的套件目錄時以 `extraPaths` 傳遞。未知區段回傳空值。由服務提供的額外匯入與識別字在同一次接受候選時套用，一次復原應同時撤回兩者。
 - 沿用工作台的手動與自動補全、定義、用法、實作、型別宣告、Problems、錯誤導覽與提示。連線完成不等同首份診斷已送達。
+- 核准的文件歸屬連線後，排除主模式登記的本地 `python-flymake`。服務停止後不會自動改用它。若沒有其他後端或診斷，撤銷信任或服務意外結束後，Problems 與 F2 顯示原因。
 
 ## 限制與錯誤
 

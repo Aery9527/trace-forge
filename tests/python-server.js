@@ -1,5 +1,5 @@
 // code-mereology-leaf: lisp/sd-leaf-python-lsp.md
-// 隔離測試專用。只回覆初始化、索取工作區設定與回報開啟文件的診斷。
+// 隔離測試專用。回覆初始化、索取工作區設定、回報診斷及模擬服務異常退出。
 'use strict'
 const fs = require('node:fs')
 let pending = Buffer.alloc(0)
@@ -13,6 +13,8 @@ function send(data) {
 // 只記錄要核對的欄位，不寫出行程環境或原文。
 function receive(message) {
     switch (message.method) {
+        case 'traceforge/testExit':
+            process.exit(1)
         case 'initialize':
             send({id: message.id, result: {capabilities: {textDocumentSync: 1}}})
             break

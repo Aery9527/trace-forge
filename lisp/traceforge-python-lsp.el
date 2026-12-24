@@ -64,7 +64,7 @@
    :command (lambda (tools) (list (nth 1 tools) (nth 2 tools) "--stdio"))
    :environment #'traceforge-python-lsp--environment
    :timeout 'traceforge-python-lsp--timeout :problem 'traceforge-python-lsp--problem
-   :hook 'traceforge-python-lsp-state-hook)
+   :hook 'traceforge-python-lsp-state-hook :excluded-backend 'python-flymake)
   "工作台 Python 分頁的語言服務規格。")
 
 (defun traceforge-python-lsp-start ()

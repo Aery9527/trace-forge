@@ -22,8 +22,11 @@ static int shift_step(struct shift_sequence *sequence, enum shift_input input, u
         sequence->stage = 0;
         return 0;
     }
+    int expired = elapsed > 300;
+    if (sequence->stage == 2 && expired && input == PRESS)
+        sequence->stage = 0;
     if (input == INTERRUPT || (sequence->guarded && elapsed < 100)
-        || (sequence->stage && elapsed > 300)
+        || (sequence->stage && expired)
         || input != (sequence->stage % 2 ? RELEASE : PRESS)) {
         sequence->stage = 0;
         return 0;

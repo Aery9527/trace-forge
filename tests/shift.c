@@ -32,6 +32,8 @@ int main(void)
     failed += check("DUDU", (uint32_t[]){0,301,302,303}, 0);
     failed += check("DUDU", (uint32_t[]){0,1,302,303}, 0);
     failed += check("DUDU", (uint32_t[]){0,1,2,303}, 0);
+    failed += check("DUDUDU", (uint32_t[]){0,50,1000,1050,1120,1170}, 32);
+    failed += check("DUDUDU", (uint32_t[]){0,1,302,303,304,305}, 32);
     failed += check("DUDU", (uint32_t[]){UINT32_MAX-10,0,5,10}, 8);
     failed += check("KDUDU", (uint32_t[]){1,100,101,102,103}, 0);
     failed += check("KDUDU", (uint32_t[]){1,101,102,103,104}, 16);

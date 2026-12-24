@@ -6,7 +6,7 @@
 (declare-function traceforge-shift--detach "traceforge-shift.dll" ())
 
 (defconst traceforge-shift--digest
-  "D95EC6AD2C192549F7DD017E958E954AB06883D54DEDA7565D2CBB5FA73CDAC0"
+  "8C6E46A07BE6D53FA5C9039FB2DDA57D37EF47B66C2502E8B7CBA9DDF295E8A9"
   "指定組建的 SHA-256。")
 (defvar traceforge-shift--loaded nil "本行程已載入經核對的模組。")
 (defvar traceforge-shift--pipe nil "目前的通知管道。")

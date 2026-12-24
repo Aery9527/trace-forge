@@ -43,6 +43,7 @@
     - [程式碼補全](../lisp/sd-leaf-completion.md): 在受信任的編輯分頁取得、選擇及套用語言服務的候選項目。
     - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
     - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
+    - [編輯路徑檢查](../lisp/sd-leaf-edit-paths.md) (planned): 一次檢查所有編輯目標的本機路徑及信任範圍，攔下不合格的文件。
     - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
     - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對服務、文件版本及修改範圍，將有效的文字建議交給編輯器。
     - [符號重新命名](../lisp/sd-leaf-rename.md) (planned): 在游標處更改名稱，更新服務辨識的用法。
@@ -104,6 +105,8 @@ flowchart LR
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
     Service -->|預期回傳文字建議| Review["edit.#lt;validation#gt;"]
+    Review -->|預期在開檔與套用前核對| Paths["workspace.#lt;paths#gt;"]
+    Paths -->|回報不合格檔案| Review
     Review -->|全部通過| Batch["edit.#lt;batch#gt;"]
     Batch -->|整批結果| UI
     Action -->|依工作區分派| Build[Java 建置專案操作]

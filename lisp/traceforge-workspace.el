@@ -224,19 +224,40 @@
             (setq traceforge-workspace--current job started t))
         (unless started (traceforge-workspace--stop job))))))
 
+(defun traceforge-workspace--begin (plan callback)
+  "以 PLAN 及 CALLBACK 啟動已取得檢查機會的要求，失敗時回報原因。"
+  (condition-case err
+      (let ((job (traceforge-workspace--request plan callback)))
+        (traceforge-workspace--start job (traceforge-workspace--command plan))
+        job)
+    (error
+     (funcall callback nil (error-message-string err))
+     nil)))
+
 (defun traceforge-workspace-check (plan callback)
   "以 PLAN 的檢查規格查詢目前文件，透過 CALLBACK 交付結果或原因。"
   (unless (functionp callback) (user-error "請提供接收查詢結果的函式"))
   (traceforge-workspace-cancel)
-  (let ((failure (condition-case err
-                     (progn
-                       (traceforge-workspace--start
-                        (traceforge-workspace--request plan callback)
-                        (traceforge-workspace--command plan))
-                       nil)
-                   (error (error-message-string err)))))
-    (when failure (funcall callback nil failure)))
+  (traceforge-workspace--begin plan callback)
   nil)
+
+(defun traceforge-workspace-try-check (plan callback)
+  "若目前文件空閒，依 PLAN 啟動檢查並回傳專用識別物件。
+由 CALLBACK 接收結果或原因。忙碌或啟動失敗時立即回報並回傳 nil。"
+  (unless (functionp callback) (user-error "請提供接收查詢結果的函式"))
+  (if traceforge-workspace--current
+      (progn (funcall callback nil "文件檢查忙碌，請稍後再試") nil)
+    (traceforge-workspace--begin plan callback)))
+
+(defun traceforge-workspace-cancel-request (request)
+  "只在 REQUEST 仍是原文件的待辦要求時取消並回傳 t，其他情況回傳 nil。"
+  (when-let* (((traceforge-check-p request))
+              (buffer (traceforge-check-buffer request))
+              ((buffer-live-p buffer)))
+    (with-current-buffer buffer
+      (when (eq request traceforge-workspace--current)
+        (traceforge-workspace-cancel)
+        t))))
 
 (provide 'traceforge-workspace)
 ;;; traceforge-workspace.el ends here

@@ -647,6 +647,30 @@
       (execute-kbd-macro (vector click))
       (should (equal click tf-popup-pointer)))))
 
+(defun tf-popup-wheel (event expected)
+  "送出 EVENT，確認只收到 EXPECTED 次回應。"
+  (let ((tf-popup-answers nil))
+    (execute-kbd-macro (vector event))
+    (should (equal tf-popup-answers (make-list expected (selected-frame))))))
+
+(ert-deftest tf-popup-response-wheel ()
+  "只有子視窗內容區內明確綁定的垂直滾輪生效。"
+  (tf-popup-modal
+    (let ((inside (tf-popup-pos (selected-window))) (outside (tf-popup-pos origin))
+          (bar (list (selected-window) 'mode-line '(0 . 0) 0)))
+      (tf-popup-wheel (list 'wheel-up inside) 0)
+      (dolist (key '("<wheel-up>" "<wheel-down>" "<wheel-left>" "<wheel-right>"))
+        (keymap-set map key #'tf-popup-answer))
+      (dolist (kind '(wheel-left wheel-right double-wheel-down C-wheel-down))
+        (tf-popup-wheel (list kind inside) 0))
+      (dolist (pos (list (list outside) (list inside outside) (list outside inside) (list bar)))
+        (tf-popup-wheel (cons 'wheel-down pos) 0))
+      (keymap-set map "<double-wheel-down>" #'tf-popup-answer)
+      (dolist (kind '(wheel-up wheel-down double-wheel-down))
+        (tf-popup-wheel (list kind inside) 1))
+      (should (eq frame (selected-frame)))
+      (should (zerop calls)))))
+
 (ert-deftest tf-popup-response-minimize ()
   "最小化保留彈窗，還原時第一個回應有效。"
   (tf-popup-modal

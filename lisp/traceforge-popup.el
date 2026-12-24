@@ -181,9 +181,9 @@ ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"
          (not (posn-area position)))))
 
 (defun traceforge-popup--accept-p (event)
-  "僅接受 EVENT 為主視窗或彈窗的鍵盤輸入，或彈窗內的完整點擊。"
+  "僅接受 EVENT 為主視窗或彈窗的鍵盤輸入，或彈窗內的完整點擊與垂直滾輪。"
   (if (consp event)
-      (and (mouse-event-p event)
+      (and (or (mouse-event-p event) (memq (event-basic-type event) '(wheel-up wheel-down)))
            (not (seq-intersection '(down drag) (event-modifiers event)))
            (traceforge-popup--inside-p (event-start event))
            (traceforge-popup--inside-p (event-end event)))

@@ -149,7 +149,7 @@
       (should-not (tf-wb-navigate)))))
 
 (ert-deftest tf-workbench-error-menu ()
-  "前後錯誤在歷史和宣告之間，錯誤說明沒有主選單入口。"
+  "前後錯誤在歷史和宣告之間，錯誤說明不放在 Navigate。"
   (tf-workspace t
     (let ((state (traceforge-actions-snapshot))
           (ids '("GotoPreviousError" "GotoImplementation" "GotoTypeDeclaration"
@@ -1206,6 +1206,32 @@
 (defun tf-wb-view-item (label)
   "取得 View 選單中的 LABEL 命令。"
   (cdr (assoc label (cdr (assoc tf-wb-view (tf-wb-groups))))))
+
+(ert-deftest tf-workbench-error-view ()
+  "View 只在錯誤說明已登記時列出，位置在最近檔案之前，入口跟隨鍵位方案。"
+  (tf-workspace t
+    (let ((id "ShowErrorDescription") (label "Error Description")
+          (state (traceforge-actions-snapshot)) called)
+      (should-not (tf-wb-view-item label))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register tf-wb-recent-id #'ignore nil)
+            (traceforge-actions-register id (lambda () (interactive) (setq called t))
+                                         '(:context editor :keys ("C-<f1>")))
+            (let ((view (mapcar #'car (cdr (assoc tf-wb-view (tf-wb-groups))))))
+              (should (equal (cadr (member label view)) tf-wb-recent-label)))
+            (call-interactively (tf-wb-view-item label))
+            (should called)
+            (should (equal (tf-wb-hint (list tf-wb-view label)) "Ctrl+F1"))
+            (traceforge-actions-copy "錯誤說明")
+            (traceforge-actions-bind id '("C-<f8>"))
+            (should (equal (tf-wb-hint (list tf-wb-view label)) "Ctrl+F8"))
+            (traceforge-actions-bind id nil)
+            (should (string-empty-p (or (tf-wb-hint (list tf-wb-view label)) ""))))
+        (traceforge-actions-restore state)
+        (traceforge-actions-unregister id)
+        (traceforge-actions-unregister tf-wb-recent-id))
+      (should-not (tf-wb-view-item label)))))
 
 (ert-deftest tf-workbench-history-search-entry ()
   "搜尋動作註冊後才有頂欄和選單入口，兩者呼叫同一動作。"

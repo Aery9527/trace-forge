@@ -56,7 +56,7 @@ flowchart LR
 
 ## 錯誤導覽
 
-- 編輯區的 `GotoNextError` 預設 F2，`GotoPreviousError` 預設 Shift+F2，`ShowErrorDescription` 預設 Ctrl+F1。可用動作搜尋和鍵位設定。前兩者也可從 Navigate 進入。
+- 編輯區的 `GotoNextError` 預設 F2，`GotoPreviousError` 預設 Shift+F2，`ShowErrorDescription` 預設 Ctrl+F1。可用動作搜尋和鍵位設定。前兩者也可從 Navigate 進入，說明可從 View → Error Description 進入。
 - 直接使用 Flymake 已回報的診斷，不啟動檢查或語言服務。未啟用 Flymake 時顯示語言服務的不可用原因，若服務可用則提示未啟用錯誤檢查。檢查重新開始或後端停用時，仍可查看現有診斷。
 - 找不到目標時，只採信目前登記、執行中且已回報的後端。這時巡覽顯示 `No errors found in this file`，原地查看則顯示「游標位置沒有問題」。若只有尚未回報的可用後端，顯示 `Error analysis is in progress`。其餘情況顯示服務不可用的原因，沒有原因時顯示「沒有可用的錯誤檢查結果」。後端回報不代表伺服器已完成最新一輪分析。
 - 只巡覽目前文件可存取範圍內最高等級的問題。優先順序為錯誤、警告、提示。依起點前後移動，到邊界時環繞。問題範圍跨過縮限起點時，以縮限起點為可抵達的位置。例如第 2 行警告，第 4、8 行錯誤，從文件開頭依序按三次 F2、一次 Shift+F2，會到第 4、8、4、8 行。兩處錯誤都清除後才跳至第 2 行。

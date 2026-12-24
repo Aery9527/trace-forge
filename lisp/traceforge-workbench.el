@@ -925,14 +925,17 @@
   (when (seq-some #'identity items)
     (list 'menu-item label (traceforge-workbench--menu-map items))))
 
+(defun traceforge-workbench--action-item (id label)
+  "若 ID 已註冊，建立以 LABEL 顯示並透過動作表執行的項目。"
+  (when (assoc id (traceforge-actions-catalog))
+    (traceforge-workbench--menu-item
+     label (lambda () (interactive) (traceforge-actions-execute id)) id)))
+
 (defun traceforge-workbench--action-menu (title entries)
   "用 TITLE 和 ENTRIES 建立選單群組，只顯示已註冊的動作。"
-  (let ((catalog (traceforge-actions-catalog)) items)
-    (pcase-dolist (`(,id . ,label) entries)
-      (when (assoc id catalog)
-        (push (traceforge-workbench--menu-item
-               label (lambda () (interactive) (traceforge-actions-execute id)) id) items)))
-    (traceforge-workbench--submenu title (nreverse items))))
+  (traceforge-workbench--submenu
+   title (mapcar (lambda (entry) (traceforge-workbench--action-item (car entry) (cdr entry)))
+                 entries)))
 
 (defun traceforge-workbench--file-menu ()
   "建立檔案操作和設定入口。"
@@ -951,6 +954,7 @@
                 (when (traceforge-workbench--search-available-p)
                   (traceforge-workbench--menu-item traceforge-workbench--search-label #'traceforge-workbench--search
                                                    traceforge-workbench--search-id))
+                (traceforge-workbench--action-item "ShowErrorDescription" "Error Description")
                 (traceforge-workbench--menu-item (traceforge-workbench--recent-label) #'traceforge-workbench--recent
                                                  traceforge-workbench--recent-id)
                 (traceforge-workbench--menu-item "Keymap..." #'traceforge-actions-select)

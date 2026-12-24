@@ -11,10 +11,10 @@ $ErrorActionPreference = 'Stop'
 # 取得指定版本與摘要。
 function Get-JdtlsPlan {
     return @{
-        Directory = 'jdtls-1.63.0'
-        Url = 'https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz'
-        Hash = 'B1F2ABE0B3CCCB462CF64FB4A5587C7D09DF60CF8BE7748B152CBD89D018BDC4'
-        TreeHash = '75BD6E76F29CAB118FEB6E8823C3454E0DA21A58952615C67DE86E3C031EBA87'
+        Directory = 'jdtls-1.61.0'
+        Url = 'https://download.eclipse.org/jdtls/milestones/1.61.0/jdt-language-server-1.61.0-202609031315.tar.gz'
+        Hash = '338E7E73D61836651BA2453919A0D34FA763EB4E7C03342092309BFFB8934C64'
+        TreeHash = '4CD295141EF1E512215B4258EF16BFE20A6D67E74CFCCE5F412514113BFD6168'
         Limit = 64MB
         Timeout = 180
     }

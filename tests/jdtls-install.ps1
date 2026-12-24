@@ -3,8 +3,8 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../scripts/install-jdtls.ps1')
 $fixture = [IO.Directory]::CreateTempSubdirectory('TF-Java 安裝 [A] ').FullName
-$version = 'jdtls-1.63.0'
-$url = 'https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz'
+$version = 'jdtls-1.61.0'
+$url = 'https://download.eclipse.org/jdtls/milestones/1.61.0/jdt-language-server-1.61.0-202609031315.tar.gz'
 $failures = [Collections.Generic.List[string]]::new()
 
 # 模擬回應與逾時，保留 HttpClient 的限制檢查。
@@ -130,8 +130,8 @@ function Assert-JdtlsFailure([string]$Pattern, [switch]$Existing) {
 Test-Jdtls '官方版本、兩個摘要與限制' {
     $actual = Get-JdtlsPlan
     if ($actual.Directory -cne $version -or $actual.Url -cne $url) { throw '版本或網址不符' }
-    if ($actual.Hash -cne 'B1F2ABE0B3CCCB462CF64FB4A5587C7D09DF60CF8BE7748B152CBD89D018BDC4' -or
-        $actual.TreeHash -cne '75BD6E76F29CAB118FEB6E8823C3454E0DA21A58952615C67DE86E3C031EBA87') { throw '摘要不符' }
+    if ($actual.Hash -cne '338E7E73D61836651BA2453919A0D34FA763EB4E7C03342092309BFFB8934C64' -or
+        $actual.TreeHash -cne '4CD295141EF1E512215B4258EF16BFE20A6D67E74CFCCE5F412514113BFD6168') { throw '摘要不符' }
     if ($actual.Limit -ne 64MB -or $actual.Timeout -ne 180) { throw '下載限制不符' }
 }
 Test-Jdtls '中文目錄安裝，離線重跑保留原檔與空目錄' {

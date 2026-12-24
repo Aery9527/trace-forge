@@ -1,0 +1,154 @@
+﻿#requires -Version 7.6
+# code-mereology-leaf: lisp/sd-leaf-code.md
+<#
+.SYNOPSIS
+在隔離的 Windows 原生工作台以實際 gopls 量測 Ctrl+B。
+.PARAMETER EmacsHome
+含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
+#>
+param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+$ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+$EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
+$runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
+$rounds = 20
+
+# 核對受測的啟動與導覽程式，避免沿用未提交的變更。
+function Get-CodeRevision {
+    $rev = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE) { throw '無法取得受測版本' }
+    $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
+        scripts/check-go-workspace.ps1 'lisp/traceforge-*.el'
+    if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
+    return $rev
+}
+
+# 沿用工作台的啟動順序，探針只加到副本。
+function New-CodeWorkspace {
+    $scripts = "$temp/scripts"
+    $packages = "$data/TraceForge/packages"
+    foreach ($dir in $scripts, "$temp/lisp", $project, $packages) {
+        [void][IO.Directory]::CreateDirectory($dir)
+    }
+    Copy-Item -LiteralPath "$repo/scripts/start.ps1","$repo/scripts/check-go-workspace.ps1" -Destination $scripts
+    Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
+    Copy-Item -LiteralPath "$runtime/packages/go-mode-1.6.0" -Recurse -Destination $packages
+    $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
+    $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-code.el")
+    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$probe")
+    [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
+    [IO.File]::WriteAllText("$project/main.go", "package main`nfunc main() {`n    println(Good())`n    Mystery()`n}`n")
+    [IO.File]::WriteAllText("$project/second.go", "package main`nfunc Good() int {return 1}`n")
+    $name = $project.Replace('\','/') + '/'
+    $record = @(1, @(,@($name, 'trusted')))
+    [IO.File]::WriteAllText("$data/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
+}
+
+# 記錄各級祖先目錄的規模，報告不含路徑。
+function Get-CodeCounts {
+    $dir = [IO.DirectoryInfo]::new($project)
+    while ($dir) {
+        $dir.GetFileSystemInfos().Length
+        $dir = $dir.Parent
+    }
+}
+
+# 在子行程指定獨立資料目錄，保留使用者對 Go 工具的明確指定。
+function Start-CodeSession([string]$Report) {
+    $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME/pwsh.exe")
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WorkingDirectory = $temp
+    $info.Environment['LOCALAPPDATA'] = $data
+    $info.Environment['TF_CODE_REPORT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Report))
+    foreach ($arg in @('-NoProfile','-File',"$temp/scripts/start.ps1",'-EmacsHome',$EmacsHome,
+                       '-Project',$project,'-File','main.go','-NoPlugins')) {
+        $info.ArgumentList.Add($arg)
+    }
+    $launch = [Diagnostics.Process]::Start($info)
+    try {
+        if (!$launch.WaitForExit(30000) -or $launch.ExitCode) { throw '啟動工作台失敗' }
+    } finally {
+        $launch.Dispose()
+    }
+}
+
+# 先等待原生視窗回報行程編號，再等待退出後讀取完整報告。
+function Measure-CodeSession([int]$Index) {
+    $report = "$temp/round-$Index.json"
+    Start-CodeSession $report
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (![IO.File]::Exists("$report.pid")) {
+        if ($timer.Elapsed.TotalSeconds -gt 30) { throw '等待 Emacs 視窗逾時' }
+        Start-Sleep -Milliseconds 25
+    }
+    $id = [int][IO.File]::ReadAllText("$report.pid")
+    $code = $null
+    $session = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if ($session) {
+        try {
+            [void]$session.Handle
+            if ($session.ProcessName -ne 'emacs' -or !$session.WaitForExit(70000)) {
+                throw 'Emacs 行程不符或執行逾時'
+            }
+            $code = $session.ExitCode
+        } finally {
+            $session.Dispose()
+        }
+    }
+    $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
+    if ($view.failure) { throw $view.failure }
+    if ($code -or $view.samples.Count -ne 3 -or ($view.samples.group -join ',') -cne 'cross,again,sdk') {
+        throw '量測失敗或情境不完整'
+    }
+    foreach ($sample in $view.samples) {
+        foreach ($field in 'keyMs','waitMs','responseMs','collections','gcMs') {
+            if ($null -eq $sample.$field -or $sample.$field -lt 0) { throw "量測資料錯誤 $field" }
+        }
+    }
+    return $view
+}
+
+# 各段分別計算第十九筆，等待服務不設門檻。
+function Get-CodeSummary($Samples) {
+    if ($Samples.Count -ne $rounds) { throw '樣本數錯誤' }
+    $key = ($Samples.keyMs | Sort-Object)[18]
+    $response = ($Samples.responseMs | Sort-Object)[18]
+    return [ordered]@{
+        KeyP95Ms = $key
+        WaitP95Ms = ($Samples.waitMs | Sort-Object)[18]
+        ResponseP95Ms = $response
+        Passed = ($key -le 50 -and $response -le 150)
+    }
+}
+
+$commit = Get-CodeRevision
+$base = [IO.Directory]::CreateDirectory("$runtime/benchmark").FullName
+$leaf = "code-$([guid]::NewGuid())"
+$temp = Join-Path $base $leaf
+if (Test-Path -LiteralPath $temp) { throw '量測目錄已存在' }
+[void][IO.Directory]::CreateDirectory($temp)
+$data = "$temp/data"
+$project = Join-Path $temp '測試 專案'
+New-CodeWorkspace
+$warm = Measure-CodeSession 0
+$counts = @(Get-CodeCounts)
+$rows = foreach ($index in 1..$rounds) { (Measure-CodeSession $index).samples }
+if ($commit -ne (Get-CodeRevision)) { throw '受測版本有變動' }
+$summary = [ordered]@{
+    Commit = $commit
+    Go = $warm.go
+    Gopls = $warm.gopls
+    DirectoryCounts = $counts
+    Samples = $rows
+}
+foreach ($group in 'cross','again','sdk') {
+    $summary[$group] = Get-CodeSummary ($rows | Where-Object group -EQ $group)
+}
+$summary | ConvertTo-Json -Depth 6
+
+# 只清除本次成功完成且通過路徑核對的副本，失敗時留供查驗。
+$target = Get-Item -LiteralPath $temp
+if ($target.Parent.FullName -ne $base -or $target.Name -cne $leaf -or
+    ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '量測目錄不符' }
+Remove-Item -LiteralPath $target.FullName -Recurse -Force

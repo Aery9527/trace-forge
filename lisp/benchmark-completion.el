@@ -25,6 +25,7 @@
         (report (if failure (list :failure failure)
                   (list :go tf-bcp-go :gopls tf-bcp-gopls :samples (vconcat (reverse tf-bcp-samples))))))
     (write-region (json-serialize report) nil tf-bcp-report nil 'silent))
+  (unless failure (tf-benchmark-await-peak tf-bcp-report))
   (kill-emacs (if failure 1 0)))
 
 (defun tf-bcp-version (program expected)

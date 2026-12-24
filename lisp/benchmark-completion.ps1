@@ -21,6 +21,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'benchmark-product.ps1')
+. (Join-Path $PSScriptRoot 'benchmark-memory.ps1')
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 $runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
@@ -44,7 +45,7 @@ function Get-CompletionRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
-        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el 'lisp/benchmark-completion.*' lisp/benchmark-completion-input.el lisp/benchmark-product.ps1
+        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el 'lisp/benchmark-completion.*' lisp/benchmark-completion-input.el lisp/benchmark-product.ps1 'lisp/benchmark-memory.*'
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -63,8 +64,9 @@ function New-CompletionWorkspace {
     Copy-Item -LiteralPath "$product/native/traceforge-shift.el" -Destination "$temp/native"
     $boot = [IO.File]::ReadAllText("$product/scripts/bootstrap.el")
     $inputProbe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion-input.el")
+    $memory = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-memory.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion.el")
-    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$inputProbe`n$probe")
+    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$memory`n$inputProbe`n$probe")
     [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
     [IO.File]::WriteAllText("$project/main.go", @'
 package main
@@ -121,25 +123,14 @@ function Measure-CompletionSession([int]$Index, [string]$Kind) {
         Start-Sleep -Milliseconds 25
     }
     $id = [int][IO.File]::ReadAllText("$report.pid")
-    $session = Get-Process -Id $id -ErrorAction SilentlyContinue
-    if ($session) { Wait-CompletionExit $session }
+    $peak = Get-BenchmarkPeak $id $report
     $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($view.failure) { throw "量測失敗 $report $($view.failure)" }
     $expected = $Kind -ceq 'auto' ? 'firstAuto,auto' : 'firstManual,manual,down,up,pageDown,pageUp,type,cancel'
     if (($view.samples.group -join ',') -cne $expected) { throw "情境不完整 $report" }
     foreach ($sample in $view.samples) { Assert-CompletionSample $sample }
+    $view | Add-Member -NotePropertyName EmacsMiB -NotePropertyValue $peak
     return $view
-}
-
-# 等受測行程寫完結果後正常結束。
-function Wait-CompletionExit($Session) {
-    try {
-        [void]$Session.Handle
-        if ($Session.ProcessName -ne 'emacs') { throw 'Emacs 行程不符' }
-        if (!$Session.WaitForExit(70000)) { throw 'Emacs 行程執行逾時' }
-    } finally {
-        $Session.Dispose()
-    }
 }
 
 # 每組取第十九筆，服務等待已計入總時間。
@@ -167,11 +158,17 @@ $project = Join-Path $temp '測試 專案'
 New-CompletionWorkspace
 $kinds = $Kind -eq 'both' ? @('manual','auto') : @($Kind.ToLowerInvariant())
 $warm = foreach ($mode in $kinds) { Measure-CompletionSession 0 $mode }
-$rows = foreach ($index in 1..$rounds) {
-    foreach ($mode in $kinds) { (Measure-CompletionSession $index $mode).samples }
-}
+$sessions = @(foreach ($index in 1..$rounds) {
+    foreach ($mode in $kinds) { Measure-CompletionSession $index $mode }
+})
 if ($commit -ne (Get-CompletionRevision)) { throw '受測版本有變動' }
+$rows = @($sessions | ForEach-Object { $_.samples })
+$peaks = @($warm.EmacsMiB) + @($sessions.EmacsMiB)
+$highest = ($peaks | Measure-Object -Maximum).Maximum
+$withinLimit = $highest -le $benchmarkPeakLimitMiB
 $summary = [ordered]@{
+    Memory = [ordered]@{ EmacsMiB = $peaks; PeakEmacsMiB = $highest; Passed = $withinLimit }
+    Passed = $withinLimit
     Commit = $ProductCommit ? $ProductCommit : $commit
     ProbeCommit = $commit
     Go = $warm[0].go
@@ -186,5 +183,7 @@ $groups = switch ($Kind) {
 }
 foreach ($group in $groups) {
     $summary[$group] = Get-CompletionSummary ($rows | Where-Object group -CEQ $group) $limits[$group]
+    $summary.Passed = $summary.Passed -and $summary[$group].Passed
 }
 $summary | ConvertTo-Json -Depth 6
+if (!$summary.Passed) { exit 1 }

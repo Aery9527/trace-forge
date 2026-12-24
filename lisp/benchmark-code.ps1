@@ -17,6 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($FindUsages -and $QuickInfo) { throw 'FindUsages 與 QuickInfo 不能同時使用' }
+. (Join-Path $PSScriptRoot 'benchmark-memory.ps1')
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 $runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
@@ -30,7 +31,7 @@ function Get-CodeRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
-        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el'
+        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' 'lisp/benchmark-code.*' 'lisp/benchmark-memory.*' lisp/benchmark-info.el lisp/benchmark-usages.el
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -46,10 +47,11 @@ function New-CodeWorkspace {
     Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
     Copy-Item -LiteralPath "$runtime/packages/go-mode-1.6.0" -Recurse -Destination $packages
     $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
+    $memory = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-memory.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-code.el")
     if ($FindUsages) { $probe += "`n" + [IO.File]::ReadAllText("$PSScriptRoot/benchmark-usages.el") }
     if ($QuickInfo) { $probe += "`n" + [IO.File]::ReadAllText("$PSScriptRoot/benchmark-info.el") }
-    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$probe")
+    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$memory`n$probe")
     [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
     $main = "package main`nfunc main() {`n    println(Good())`n    Mystery()`n}`n"
     if ($QuickInfo) {
@@ -103,19 +105,6 @@ function Start-CodeSession([string]$Report) {
     }
 }
 
-# 等待核對完成的訊號，先取樣再允許受測視窗退出。提前退出時由呼叫端檢查錯誤報告。
-function Get-CodePeak($Session, $Report) {
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (![IO.File]::Exists("$Report.ready")) {
-        if ($Session.WaitForExit(20)) { return 0 }
-        if ($timer.Elapsed.TotalSeconds -gt 70) { throw '等待 Find 用法結果逾時' }
-    }
-    $Session.Refresh()
-    $peak = $Session.PeakWorkingSet64 / 1MB
-    [IO.File]::WriteAllText("$Report.ack", '')
-    return $peak
-}
-
 # 各情境皆含按鍵、等待、回應時間及回收資訊，再按操作檢查其餘欄位。
 function Assert-CodeSample($Sample) {
     $fields = @('keyMs','waitMs','responseMs','collections','gcMs')
@@ -130,7 +119,7 @@ function Assert-CodeSample($Sample) {
     }
 }
 
-# 先等待原生視窗回報行程編號，再等待退出後讀取完整報告。
+# 取得行程編號，等候工作集取樣與正常退出後再核對報告。
 function Measure-CodeSession([int]$Index) {
     $report = "$temp/round-$Index.json"
     Start-CodeSession $report
@@ -140,30 +129,18 @@ function Measure-CodeSession([int]$Index) {
         Start-Sleep -Milliseconds 25
     }
     $id = [int][IO.File]::ReadAllText("$report.pid")
-    $code = $null
-    $peak = 0
-    $session = Get-Process -Id $id -ErrorAction SilentlyContinue
-    if ($session) {
-        try {
-            [void]$session.Handle
-            if ($session.ProcessName -ne 'emacs') { throw 'Emacs 行程不符' }
-            if ($FindUsages) { $peak = Get-CodePeak $session $report }
-            if (!$session.WaitForExit(70000)) { throw 'Emacs 行程執行逾時' }
-            $code = $session.ExitCode
-        } finally {
-            $session.Dispose()
-        }
-    }
+    $peak = Get-BenchmarkPeak $id $report
     $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($view.failure) { throw $view.failure }
-    if ($code -or $view.samples.Count -ne $groups.Count -or ($view.samples.group -join ',') -cne ($groups -join ',')) {
+    if ($view.samples.Count -ne $groups.Count -or ($view.samples.group -join ',') -cne ($groups -join ',')) {
         throw '量測失敗或情境不完整'
     }
     if ($FindUsages) {
-        if (!$peak -or $view.samples[0].batches -lt 3) { throw '工作集或分批資料不完整' }
+        if ($view.samples[0].batches -lt 3) { throw '分批資料不完整' }
         $view.samples[0] | Add-Member -NotePropertyName peakMiB -NotePropertyValue $peak
     }
     foreach ($sample in $view.samples) { Assert-CodeSample $sample }
+    $view | Add-Member -NotePropertyName EmacsMiB -NotePropertyValue $peak
     return $view
 }
 
@@ -208,9 +185,15 @@ $project = Join-Path $temp '測試 專案'
 New-CodeWorkspace
 $warm = Measure-CodeSession 0
 $counts = @(Get-CodeCounts)
-$rows = foreach ($index in 1..$rounds) { (Measure-CodeSession $index).samples }
+$sessions = @(foreach ($index in 1..$rounds) { Measure-CodeSession $index })
 if ($commit -ne (Get-CodeRevision)) { throw '受測版本有變動' }
+$rows = @($sessions | ForEach-Object { $_.samples })
+$peaks = @($warm.EmacsMiB) + @($sessions.EmacsMiB)
+$highest = ($peaks | Measure-Object -Maximum).Maximum
+$withinLimit = $highest -le $benchmarkPeakLimitMiB
 $summary = [ordered]@{
+    Memory = [ordered]@{ EmacsMiB = $peaks; PeakEmacsMiB = $highest; Passed = $withinLimit }
+    Passed = $withinLimit
     Commit = $commit
     Go = $warm.go
     Gopls = $warm.gopls
@@ -220,8 +203,10 @@ $summary = [ordered]@{
 if ($QuickInfo) { $summary.Warmup = $warm.samples }
 foreach ($group in $groups) {
     $summary[$group] = Get-CodeSummary ($rows | Where-Object group -EQ $group)
+    $summary.Passed = $summary.Passed -and $summary[$group].Passed
 }
 $summary | ConvertTo-Json -Depth 6
+if (!$summary.Passed) { exit 1 }
 
 # 只清除本次成功完成且通過路徑核對的副本，失敗時留供查驗。
 $target = Get-Item -LiteralPath $temp

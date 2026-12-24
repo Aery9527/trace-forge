@@ -136,17 +136,7 @@
   (execute-kbd-macro [end])
   (tf-bu-row tf-bc-many 5001)
   (tf-bc-save)
-  (tf-bu-ack)
   (tf-bc-finish))
-
-(defun tf-bu-ack ()
-  "等主控端取得主行程的尖峰工作集，避免量測和退出競爭。"
-  (let ((deadline (+ (float-time) 10))
-        (ack (concat tf-bc-report ".ack")))
-    (write-region "" nil (concat tf-bc-report ".ready") nil 'silent)
-    (while (not (file-exists-p ack))
-      (when (> (float-time) deadline) (error "等待工作集取樣逾時"))
-      (sleep-for 0.02))))
 
 (defun tf-bu-step ()
   "啟動 Alt+F7 或等待首筆預覽出現後驗收。"

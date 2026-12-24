@@ -61,7 +61,8 @@
     "traceforge-search.el" "traceforge-text-preview.el"
     "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el"
     "traceforge-lsp.el" "traceforge-lsp-query.el" "traceforge-navigation.el"
-    "traceforge-locations.el" "traceforge-usages.el" "traceforge-code.el")
+    "traceforge-locations.el" "traceforge-usages.el" "traceforge-code.el"
+    "traceforge-maven.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
@@ -179,7 +180,8 @@
                (expand-file-name "check-python-workspace.ps1" (file-name-directory load-file-name))
                traceforge-go-workspace-script
                (expand-file-name "check-go-workspace.ps1" (file-name-directory load-file-name))))
-        ("traceforge-code.el" (traceforge-code-mode 1))))))
+        ("traceforge-code.el" (traceforge-code-mode 1))
+        ("traceforge-maven.el" (traceforge-maven-mode 1))))))
 
 (defun traceforge-launch--tool-directory-p (directory)
   "判斷 DIRECTORY 是否為完整的磁碟機或 UNC 目錄，不存取目標。"

@@ -34,6 +34,27 @@
                    (traceforge-test-action-key (car entry) (cadr entry))))
             entries))
 
+(defun traceforge-test-maven-reason (key)
+  "只在指定的拒絕案例使用 KEY 並讀取實際回應。"
+  (when (equal traceforge-test-lsp-case "maven-off")
+    (condition-case failure
+        (progn (call-interactively (key-binding (kbd key))) nil)
+      (user-error (error-message-string failure)))))
+
+(defun traceforge-test-maven ()
+  "核對三個 Maven 入口和目前分頁實際生效的鍵位。"
+  (when (bound-and-true-p traceforge-maven-mode)
+    (let* ((id "ExternalSystem.ProjectRefreshAction") (key "C-S-o")
+           (keys (traceforge-actions-keys id)) (catalog (traceforge-actions-catalog))
+           (blocked (eq (key-binding (kbd key)) #'ignore)))
+      (list :commands (and (assoc id catalog) (assoc "Maven.SyncIncrementally" catalog)
+                           (assoc "Maven.Reimport" catalog) t)
+            :defaults (traceforge-test-default-keys (list (list id key)))
+            :custom (and blocked (equal keys '("C-k C-o"))
+                         (traceforge-test-action-key id "C-k C-o"))
+            :unbound (and blocked (null keys))
+            :reason (traceforge-test-maven-reason key)))))
+
 (defun traceforge-test-code ()
   "在編輯區或專案樹核對程式導覽鍵位，並確認沒有等待中的要求。"
   (when (and (bound-and-true-p traceforge-code-mode)
@@ -116,7 +137,8 @@
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
     traceforge-find-in-path--buffer traceforge-lsp--tick traceforge-lsp-query-active-p
-    traceforge-navigation-jump traceforge-locations-show traceforge-usages-show traceforge-code-declaration)
+    traceforge-navigation-jump traceforge-locations-show traceforge-usages-show traceforge-code-declaration
+    traceforge-maven--sync)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -465,6 +487,7 @@
                        :message (current-message)
                        :code (traceforge-test-code) :codeOff (traceforge-test-code-off)
                        :positionOff (traceforge-test-position-reasons)
+                       :maven (traceforge-test-maven)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)
                        :skip (eq (bound-and-true-p traceforge-plugins--started) 'skipped)

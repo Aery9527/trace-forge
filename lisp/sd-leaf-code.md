@@ -45,6 +45,7 @@ flowchart LR
 
 ## 回覆與限制
 
+- 原始回覆向量多於一筆時，處理該回覆期間暫時將記憶體回收門檻提高至至少 8 MiB。離開回覆處理時還原，後續在清單按 Enter 不沿用這項調整。
 - 僅用法查詢依工作台根目錄過濾。位置清單模組限制處理筆數、略過無效位置、依範圍去重。全部無效時顯示解析錯誤。
 - 經截斷或含無效位置的回覆視為不完整。保留零筆時顯示 `Results are incomplete`，其餘顯示清單並說明限制。不會自動跳轉或改查用法。
 - 完整回覆沒有目標時，宣告及型別宣告顯示 `Cannot find declaration to go to`，實作顯示 `No implementations found`，用法顯示 `No usages found in Project Files`。

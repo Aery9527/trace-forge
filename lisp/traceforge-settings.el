@@ -1140,25 +1140,33 @@
     (traceforge-settings--input (string-trim (substring-no-properties text)))))
 
 (defun traceforge-settings--prompt-key (kind)
-  "擷取 KIND 所需的鍵盤或滑鼠事件，結束後回到鍵位頁。"
-  (let ((choice (if (eq kind 'mouse) 'mouse
-                  (traceforge-settings--menu
-                   (if (eq kind 'find) "Find Shortcut" "Keyboard Shortcut")
-                   '(("Shortcut" . single) ("Second stroke" . second)
-                     ("Mouse shortcut" . mouse))))))
-    (when choice
-      (unwind-protect
-          (progn
-            (traceforge-settings--draw traceforge-settings--pane
-              (insert (traceforge-settings--space 28 60)
-                      (pcase choice
-                        ('second "Press two successive shortcuts")
-                        ('mouse "Click here with any modifier keys")
-                        (_ "Press a shortcut"))
-                      "\n\n       Escape to cancel"))
-            (redisplay t)
-            (traceforge-settings--capture (eq choice 'second)))
-        (traceforge-settings--render)))))
+  "依 KIND 選擇手勢或擷取一般快捷鍵。"
+  (let* ((shift traceforge-actions-double-shift)
+         (choice (if (eq kind 'mouse) 'mouse
+                   (traceforge-settings--menu
+                    (if (eq kind 'find) "Find Shortcut" "Keyboard Shortcut")
+                    `(("Shortcut" . single) ("Second stroke" . second)
+                      (,(traceforge-actions-key-name shift) . shift)
+                      ("Mouse shortcut" . mouse))))))
+    (pcase choice
+      ('shift shift)
+      ('nil nil)
+      (_ (traceforge-settings--capture-prompt choice)))))
+
+(defun traceforge-settings--capture-prompt (choice)
+  "擷取 CHOICE 指定的按鍵或滑鼠事件，結束後回到鍵位頁。"
+  (unwind-protect
+      (progn
+        (traceforge-settings--draw traceforge-settings--pane
+          (insert (traceforge-settings--space 28 60)
+                  (pcase choice
+                    ('second "Press two successive shortcuts")
+                    ('mouse "Click here with any modifier keys")
+                    (_ "Press a shortcut"))
+                  "\n\n       Escape to cancel"))
+        (redisplay t)
+        (traceforge-settings--capture (eq choice 'second)))
+    (traceforge-settings--render)))
 
 (defun traceforge-settings--find-key ()
   "依使用者輸入的快捷鍵反查動作。"

@@ -8,7 +8,7 @@
 (require 'traceforge-popup)
 
 (defconst traceforge-search--commands
-  '(("SearchEverywhere" all) ("GotoClass" classes "C-n")
+  `(("SearchEverywhere" all ,traceforge-actions-double-shift) ("GotoClass" classes "C-n")
     ("GotoFile" files "C-S-n") ("GotoSymbol" symbols "C-M-S-n")
     ("GotoAction" actions "C-S-a") ("RecentFiles" recent "C-e"))
   "各入口的識別碼、分頁與 Windows 預設鍵。")

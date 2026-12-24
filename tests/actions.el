@@ -28,6 +28,36 @@
   (traceforge-actions-register tf-action-complete #'completion-at-point
                                (list :context 'editor :keys tf-action-standard)))
 
+(defconst tf-action-shift "<traceforge-double-shift>" "連按 Shift 事件。")
+
+(ert-deftest tf-actions-double-shift ()
+  "手勢顯示為單一命令，方案改綁、衝突、解除和還原共用動作表。"
+  (tf-with-actions
+    (should (equal (traceforge-actions-key-name tf-action-shift) "Double Shift"))
+    (traceforge-actions-register "All" #'forward-char (list :keys (list tf-action-shift)))
+    (traceforge-actions-register "Other" #'backward-char nil)
+    (traceforge-actions-copy tf-action-copy)
+    (should-error (traceforge-actions-bind "Other" (list tf-action-shift)) :type 'user-error)
+    (should (equal (traceforge-actions-find tf-action-shift) '("All")))
+    (traceforge-actions-bind "All" nil)
+    (should (eq (key-binding (kbd tf-action-shift)) #'ignore))
+    (traceforge-actions-bind "Other" (list tf-action-shift))
+    (should (eq (key-binding (kbd tf-action-shift)) #'backward-char))
+    (traceforge-actions-reset "Other")
+    (traceforge-actions-reset "All")
+    (should (eq (key-binding (kbd tf-action-shift)) #'forward-char))))
+
+(ert-deftest tf-actions-reject-mixed-shift ()
+  "手勢不得加修飾鍵，也不能當連續鍵的任何一段。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-copy tf-action-copy)
+    (dolist (key (list (concat "C-" tf-action-shift) (concat "M-S-" tf-action-shift)
+                       (concat "C-k " tf-action-shift) (concat tf-action-shift " C-j")))
+      (should-error (traceforge-actions-bind tf-action-complete (list key)) :type 'user-error)
+      (should-error (traceforge-actions-find key) :type 'user-error)
+      (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt)))))
+
 (defconst tf-action-next "第二份方案" "以個人方案為基礎的複製品。")
 (defconst tf-action-changed '("C-k") "個人補全按鍵。")
 

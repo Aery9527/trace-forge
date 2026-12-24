@@ -71,6 +71,14 @@
       (list :defaults
             (and (assoc "SearchEverywhere" (traceforge-actions-catalog))
                  (traceforge-test-default-keys defaults))
+            :shift (and (featurep 'traceforge-shift)
+                        (not (bound-and-true-p traceforge-shift--pipe))
+                        (traceforge-test-action-key "SearchEverywhere" "<traceforge-double-shift>")
+                        (equal (traceforge-actions-keys "SearchEverywhere") '("<traceforge-double-shift>"))
+                        (with-current-buffer "*Messages*"
+                          (save-excursion
+                            (goto-char (point-min))
+                            (and (search-forward "未安裝連按 Shift 模組" nil t) t))))
             :symbols (traceforge-test-default-keys symbols)
             :custom (and (equal (traceforge-actions-keys "GotoFile") '("C-k C-u"))
                          (not (traceforge-actions-keys "RecentFiles"))

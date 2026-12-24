@@ -333,6 +333,32 @@
       (should (equal expected (traceforge-appearance-current)))
       (should (equal tf-settings-keys (traceforge-actions-keys tf-settings-action))))))
 
+(ert-deftest tf-settings-double-shift ()
+  "鍵盤選單可直接加入及反查手勢，套用後可重新載入。"
+  (tf-settings
+    (traceforge-settings-open)
+    (tf-settings-press traceforge-settings--nav "Keymap")
+    (traceforge-actions-copy tf-settings-profile)
+    (let ((key "<traceforge-double-shift>") (label "Double Shift") choices)
+      (cl-letf (((symbol-function 'x-popup-menu)
+                 (lambda (_ items)
+                   (let* ((title (car items))
+                          (value (if (equal title "Edit Shortcuts") "Add Keyboard Shortcut" label)))
+                     (push title choices)
+                     (cdr (or (assoc value (cdadr items)) (ert-fail value))))))
+                ((symbol-function 'traceforge-settings--capture)
+                 (lambda (_) (ert-fail "不應進入按鍵擷取"))))
+        (traceforge-settings--edit-menu tf-settings-action)
+        (should (equal (traceforge-actions-keys tf-settings-action) (list "C-d" key)))
+        (traceforge-settings--find-key)
+        (should (equal traceforge-settings--shortcut key))
+        (should (traceforge-settings--matches-action tf-settings-action))
+        (should (equal choices '("Find Shortcut" "Keyboard Shortcut" "Edit Shortcuts"))))
+      (tf-settings-press traceforge-settings--footer "OK")
+      (traceforge-actions-restore original)
+      (traceforge-settings-load)
+      (should (equal (traceforge-actions-find key) (list tf-settings-action))))))
+
 (ert-deftest tf-settings-persist ()
   "OK 關閉後，可在乾淨狀態載入 UTF-8 設定的外觀與個人鍵位。"
   (tf-settings

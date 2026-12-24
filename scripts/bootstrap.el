@@ -182,6 +182,19 @@
                                           (seq "//" (+ (not (any "/?:"))) "/" (+ (not (any "/:"))))))
                               path)))))
 
+(defconst traceforge-launch--shift-file
+  (expand-file-name "../native/traceforge-shift.el" (file-name-directory load-file-name))
+  "隨啟動器提供的手勢適配程式完整路徑。")
+
+(defun traceforge-launch--shift ()
+  "在工作台主視窗啟用可選的手勢，失敗時保留其他啟動流程。"
+  (remove-hook 'window-setup-hook #'traceforge-launch--shift)
+  (condition-case failure
+      (progn
+        (load traceforge-launch--shift-file nil t t)
+        (traceforge-shift-start))
+    ((error quit) (message "無法啟用連按 Shift。%s" (error-message-string failure)))))
+
 (defun traceforge-launch--prompt ()
   "工作台完成初始配置後詢問一次，失敗時仍讓其他啟動診斷執行。"
   (remove-hook 'window-setup-hook #'traceforge-launch--prompt)
@@ -219,6 +232,7 @@
       (traceforge-launch--load-core (expand-file-name "../lisp/" (file-name-directory load-file-name)))
       (traceforge-settings-enable)
       (traceforge-launch-plugins)
+      (add-hook 'window-setup-hook #'traceforge-launch--shift 88)
       (add-hook 'window-setup-hook #'traceforge-launch--prompt 90)
       (add-hook 'window-setup-hook #'traceforge-launch--services 91))
   (error

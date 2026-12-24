@@ -28,6 +28,8 @@ function Initialize-LaunchFixture {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
+    [void][IO.Directory]::CreateDirectory("$temp/native")
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../native/traceforge-shift.el') -Destination "$temp/native"
     [void][IO.Directory]::CreateDirectory("$temp/lisp")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-appearance.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-actions.el') -Destination "$temp/lisp"
@@ -367,6 +369,9 @@ Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供
     $tree = Read-LaunchWindow $flags
     foreach ($item in 'nextError','previousError','describe') {
         if (!$editor.code.$item -or $tree.code.$item) { throw "錯誤導覽鍵位 $item 應只在編輯區生效" }
+    }
+    if (!$editor.navigation.shift -or !$tree.navigation.shift) {
+        throw '未安裝模組時應保留 Double Shift 預設鍵，且只留下未安裝訊息'
     }
     if ($editor.code.flymake -or $tree.code.flymake) { throw '啟動時不應載入 Flymake' }
     if (!$editor.code.usages -or $tree.code.usages) { throw 'Alt+F7 應只在編輯區生效' }

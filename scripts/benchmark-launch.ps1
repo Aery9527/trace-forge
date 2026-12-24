@@ -18,7 +18,7 @@ $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 function Get-LaunchRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
-    $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el 'lisp/*.el'
+    $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el native/traceforge-shift.el 'lisp/*.el'
     if ($LASTEXITCODE -or $changes) { throw "受測版本不明或程式已修改 $changes" }
     return $rev
 }
@@ -78,7 +78,7 @@ function Copy-BenchmarkGoMode([string]$Group) {
 
 # 只在獨立副本附加探針，不更動真實的啟動器及個人設定。
 function Initialize-LaunchBenchmark {
-    foreach ($dir in @('project', 'scripts', 'lisp', 'default/TraceForge', 'custom/TraceForge')) {
+    foreach ($dir in @('project', 'scripts', 'lisp', 'native', 'default/TraceForge', 'custom/TraceForge')) {
         [void][IO.Directory]::CreateDirectory("$temp/$dir")
     }
     [IO.File]::WriteAllText($sample, "TraceForge`n")
@@ -90,6 +90,7 @@ function Initialize-LaunchBenchmark {
         $record = @(1, @(,@($previewRoot, 'preview')))
         [IO.File]::WriteAllText("$temp/$group/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
     }
+    Copy-Item -LiteralPath "$repo/native/traceforge-shift.el" -Destination "$temp/native"
     Copy-Item -LiteralPath "$PSScriptRoot/start.ps1" -Destination "$temp/scripts"
     Get-ChildItem -LiteralPath "$repo/lisp" -File -Filter '*.el' | Copy-Item -Destination "$temp/lisp"
     $bootstrap = [IO.File]::ReadAllText("$PSScriptRoot/bootstrap.el")

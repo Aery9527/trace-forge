@@ -76,10 +76,16 @@
         (copy-sequence name)
       key)))
 
+(defconst traceforge-actions-double-shift "<traceforge-double-shift>"
+  "工作台連按 Shift 的單一鍵位名稱。")
+
 (defun traceforge-actions--validate-key (key)
   "檢查 KEY 的按鍵語法。"
   (unless (and (stringp key) (not (string-blank-p key)) (key-valid-p key))
-    (user-error "無效按鍵 %S" key)))
+    (user-error "無效按鍵 %S" key))
+  (when (and (string-search traceforge-actions-double-shift key)
+             (not (equal traceforge-actions-double-shift key)))
+    (user-error "Double Shift 只能單獨使用")))
 
 (defun traceforge-actions--key-text (stroke)
   "將單次 STROKE 換成 Windows 快捷鍵標籤。"
@@ -94,7 +100,8 @@
     (concat modifiers (traceforge-actions--base-label stroke))))
 
 (defconst traceforge-actions--special-keys
-  '(("<mouse-1>" . "Click") ("<mouse-2>" . "Middle-Click") ("<mouse-3>" . "Right Click")
+  `((,traceforge-actions-double-shift . "Double Shift")
+    ("<mouse-1>" . "Click") ("<mouse-2>" . "Middle-Click") ("<mouse-3>" . "Right Click")
     ("<mouse-4>" . "Button 4 Click") ("<mouse-5>" . "Button 5 Click")
     ("<return>" . "Enter") ("SPC" . "Space") ("<tab>" . "Tab") ("<escape>" . "Escape")
     ("<insert>" . "Insert") ("<delete>" . "Delete") ("<backspace>" . "Backspace")

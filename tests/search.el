@@ -8,6 +8,7 @@
 (require 'traceforge-symbols)
 (require 'traceforge-find)
 
+(defconst tf-search-shift "<traceforge-double-shift>" "連按 Shift 開啟 All。")
 (defconst tf-search-all "SearchEverywhere" "全域搜尋動作。")
 (defconst tf-search-files "C-S-n" "依檔名搜尋。")
 (defconst tf-search-actions "C-S-a" "搜尋動作。")
@@ -257,12 +258,34 @@
           (tf-search-key entry)
           (tf-search-expect-close home origin))))))
 
+(ert-deftest tf-search-double-shift ()
+  "所有內建方案由手勢進入 All，個人方案可移除、替換並還原手勢。"
+  (tf-search
+    (dolist (profile (traceforge-actions-profiles))
+      (traceforge-actions-select profile)
+      (should (equal (traceforge-actions-keys tf-search-all) (list tf-search-shift)))
+      (tf-search-key tf-search-shift)
+      (should (eq traceforge-search--tab 'all))
+      (tf-search-key tf-search-escape)
+      (should (eq home (selected-frame))))
+    (traceforge-actions-copy "測試 All")
+    (traceforge-actions-bind tf-search-all nil)
+    (tf-search-key tf-search-shift)
+    (should-not traceforge-search--frame)
+    (traceforge-actions-bind tf-search-all '("C-k C-j"))
+    (tf-search-key "C-k C-j")
+    (should (eq traceforge-search--tab 'all))
+    (tf-search-key tf-search-escape)
+    (traceforge-actions-reset tf-search-all)
+    (tf-search-key tf-search-shift)
+    (should (eq traceforge-search--tab 'all))))
+
 (ert-deftest tf-search-bindings ()
   "Windows 預設鍵只註冊一次，停用時撤回本模組的動作。"
   (tf-search
     (traceforge-search-mode 1)
     (should (assoc tf-search-all (traceforge-actions-catalog)))
-    (should-not (traceforge-actions-keys tf-search-all))
+    (should (equal (traceforge-actions-keys tf-search-all) (list tf-search-shift)))
     (dolist (pair `((,tf-search-class-id . ,tf-search-classes) (,tf-search-symbol-id . ,tf-search-symbols)
                     ("GotoFile" . ,tf-search-files) ("GotoAction" . ,tf-search-actions)
                     (,tf-search-recent-id . ,tf-search-recent)))

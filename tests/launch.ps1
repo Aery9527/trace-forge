@@ -28,6 +28,7 @@ function Initialize-LaunchFixture {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-python-workspace.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/workspace-paths.ps1') -Destination $suite
     [void][IO.Directory]::CreateDirectory("$temp/native")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../native/traceforge-shift.el') -Destination "$temp/native"
@@ -52,6 +53,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     foreach ($module in 'traceforge-lsp.el','traceforge-workspace.el','traceforge-service.el',
                           'traceforge-go-workspace.el','traceforge-go-lsp.el',
+                          'traceforge-python-workspace.el','traceforge-python-lsp.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
@@ -79,6 +81,7 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['TF_TRUST'] = $script:trustCase
     $info.Environment['TF_LSP_CASE'] = $script:lspCase
     $info.Environment['TRACEFORGE_GOPLS'] = Join-Path $temp 'missing/gopls.exe'
+    $info.Environment['TRACEFORGE_NODE'] = Join-Path $temp 'missing/node.exe'
     $info.Environment['TRACEFORGE_NO_LSP'] = if ($script:lspCase -eq 'check') { '1' } else { '0' }
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
@@ -979,6 +982,8 @@ $goText = "package main`nfunc main() {}`n"
 [IO.File]::WriteAllText($goFile, $goText)
 [IO.File]::WriteAllText("$workspace/tf-second.go", $goText)
 [IO.File]::WriteAllText("$workspace/go.mod", "module demo.invalid/test`n")
+$pythonFile = Join-Path $workspace 'demo.py'
+[IO.File]::WriteAllText($pythonFile, "pass`n")
 
 # 只在新案例延後收集狀態，讓真正的計時器與腳本有機會執行。
 function Read-LaunchLsp([string]$Case, [string[]]$Options = @('-File', $goFile)) {
@@ -1086,6 +1091,41 @@ Test-LaunchCache '首次詢問選擇信任後查詢一次並保留編輯' {
     $view = Read-LaunchLsp 'accept'
     Assert-LaunchMissing $view
     if (!$view.lsp.answered) { throw '未在首次詢問選擇信任' }
+}
+
+Test-LaunchCache '只開 Go 時不載入 Python 服務或啟動 Node' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'check'
+    Assert-LaunchMissing $view
+    $state = $view.lsp
+    if ($state.pythonServer -or $state.pythonWorkspace -or $state.pythonChecks.Count -or $state.node) {
+        throw "開啟 Go 觸發 Python $state"
+    }
+}
+
+Test-LaunchCache 'Python 未信任時保留編輯，設定腳本位置但不載入服務' {
+    $view = Read-LaunchLsp 'passive' @('-File',$pythonFile)
+    $state = $view.lsp
+    Assert-LaunchPassive $view
+    if ($view.mode -ne 'python-mode' -or !$view.save -or $state.pythonServer -or
+        $state.pythonWorkspace -or $state.pythonChecks.Count -or $state.node) {
+        throw "Python 安全模式狀態錯誤 $state"
+    }
+    Assert-SamePath $state.pythonScript (Join-Path $suite 'check-python-workspace.ps1')
+}
+
+Test-LaunchCache '載入 Python 及檢查腳本，不載入 Go 服務或增加核心快取' {
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'python' @('-NoPlugins','-File',$pythonFile)
+    $state = $view.lsp
+    if ($view.mode -ne 'python-mode' -or !$state.eglot -or $state.checks.Count -or
+        $state.workspace -or $state.server -or $state.node -or $state.pythonChecks.Count -ne 1 -or
+        $state.pythonProblem -notlike '*TRACEFORGE_NODE*' -or $view.core.files.Count -ne 23 -or
+        $view.core.compiled -ne 23) { throw "Python 自動檢查狀態錯誤 $state" }
+    Assert-SamePath $state.pythonChecks[0] (Join-Path $suite 'check-python-workspace.ps1')
+    Assert-SamePath $state.pythonServer (Join-Path $sourceDir 'traceforge-python-lsp.el')
+    Assert-SamePath $state.pythonWorkspace (Join-Path $sourceDir 'traceforge-python-workspace.el')
 }
 
 Test-LaunchCache 'NoLsp 只略過本次，下一次啟動忽略父行程的停用值' {

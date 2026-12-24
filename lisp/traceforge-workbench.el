@@ -99,7 +99,7 @@
 (defun traceforge-workbench--icon (path)
   "依 PATH 的副檔名提供短標記，其他檔案使用 Windows 文件圖示。"
   (let ((style (pcase (downcase (or (file-name-extension path) ""))
-                 ("java" '("J" "#e58a4b")) ("py" '("Py" "#6aa7dc"))
+                 ("java" '("J" "#e58a4b")) ((or "py" "pyi") '("Py" "#6aa7dc"))
                  ("go" '("Go" "#44b4cc")) ("md" '("M↓" "#599bdf"))
                  ("el" '("λ" "#bb8fe3")) ("sql" '("DB" "#b6ac71")))))
     (if style

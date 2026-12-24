@@ -174,7 +174,8 @@
   "禁止信任的目錄範圍。")
 (defconst traceforge-trust-ui--guide
   '("安全模式可以瀏覽、搜尋和編輯檔案。"
-    "信任後，開啟 Go 程式預設會自動啟動 gopls，可能讀取專案外的相依套件。啟動時加 -NoLsp 可略過本次連線。"
+    "信任後，開啟 Go 會自動啟動 gopls，開啟 Python 會以 Node.js 執行 basedpyright，並可能執行指定的 Python 直譯器。"
+    "服務可能採用專案上層設定、讀取專案外的相依套件與原始碼。啟動時加 -NoLsp 可略過本次連線。"
     "信任不是沙箱。已啟用的本機外掛另行管理，不受這項選擇限制。"
     "在 Settings → Appearance & Behavior → Trusted Locations 移除信任位置並套用。若上層仍受信任，專案會沿用該選擇。")
   "不連線的本機說明。")

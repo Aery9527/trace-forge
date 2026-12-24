@@ -4,6 +4,8 @@
 
 (defvar traceforge-go-workspace-script nil
   "啟動器隨附的 Go 工作區檢查腳本完整路徑。")
+(defvar traceforge-python-workspace-script nil
+  "啟動器隨附的 Python 工作區檢查腳本完整路徑。")
 (defvar traceforge-lsp-directory nil
   "延後載入語言服務模組的原始碼目錄。")
 
@@ -169,6 +171,8 @@
         ("traceforge-find-in-path.el" (traceforge-find-in-path-mode 1))
         ("traceforge-lsp.el"
          (setq traceforge-lsp-directory source
+               traceforge-python-workspace-script
+               (expand-file-name "check-python-workspace.ps1" (file-name-directory load-file-name))
                traceforge-go-workspace-script
                (expand-file-name "check-go-workspace.ps1" (file-name-directory load-file-name))))
         ("traceforge-code.el" (traceforge-code-mode 1))))))

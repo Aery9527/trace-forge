@@ -991,6 +991,26 @@
           (tf-nv-at src 0 1))
       (traceforge-find-window-mode -1))))
 
+(ert-deftest tf-nv-outside-py ()
+  "外部 py 來源首次跳轉時成為唯讀分頁。"
+  (tf-nv
+    (let ((path (tf-nv-write (expand-file-name "external.py" outside) tf-nv-text)))
+      (cl-letf (((symbol-function 'traceforge-lsp-source-p)
+                 (lambda (file) (equal path file))))
+        (tf-nv-jump path)
+        (should (equal buffer-file-name path))
+        (should buffer-read-only)))))
+
+(ert-deftest tf-nv-outside-pyi ()
+  "外部 PYI 來源首次跳轉時成為唯讀分頁。"
+  (tf-nv
+    (let ((path (tf-nv-write (expand-file-name "external.PYI" outside) tf-nv-text)))
+      (cl-letf (((symbol-function 'traceforge-lsp-source-p)
+                 (lambda (file) (equal path file))))
+        (tf-nv-jump path)
+        (should (equal buffer-file-name path))
+        (should buffer-read-only)))))
+
 (defun tf-nv-run ()
   "在原生視窗執行工作台導覽測試。"
   (prefer-coding-system 'utf-8)

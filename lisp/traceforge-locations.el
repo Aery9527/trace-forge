@@ -1,4 +1,5 @@
 ;;; traceforge-locations.el --- 位置清單 -*- lexical-binding: t; -*-
+(require 'traceforge-lsp)
 (require 'traceforge-lsp-query)
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
@@ -100,7 +101,7 @@
   "讀取 VIEW 中 ITEM 的第 LINE 行，無法預覽時不影響選取。"
   (let ((file (traceforge-location-file item)))
     (when (or (string-prefix-p (traceforge-locations--root view) file t)
-              (string-suffix-p ".go" file t))
+              (traceforge-lsp-source-p file))
       (condition-case nil
           (let* ((text (traceforge-text-preview-line file line))
                  (range (traceforge-locations-range item text))

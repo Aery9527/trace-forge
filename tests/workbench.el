@@ -2701,6 +2701,12 @@
         (dolist (item (list tf-wb-bottom-id id))
           (when (assoc item (traceforge-actions-catalog)) (traceforge-actions-unregister item)))))))
 
+(ert-deftest tf-workbench-python-icon ()
+  "Python 介面檔沿用 Python 原始碼的字樣與顏色。"
+  (let ((icon (traceforge-workbench--icon "types.PYI")))
+    (should (equal "Py" icon))
+    (should (equal-including-properties icon (traceforge-workbench--icon "module.py")))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

@@ -171,7 +171,7 @@
 
 (defun traceforge-code--auto-state ()
   "記下受管編輯區、文件、信任期間及其服務，避免在其他位置補全。"
-  (when-let* (((eq major-mode 'go-mode))
+  (when-let* (((memq major-mode '(go-mode python-mode)))
               (editor (traceforge-workbench-editor-window))
               ((eq editor (selected-window)))
               ((eq (window-buffer editor) (current-buffer)))

@@ -1288,6 +1288,17 @@
     (execute-kbd-macro [escape])
     (should-not (file-exists-p store))))
 
+(ert-deftest tf-trust-ui-guide-python ()
+  "決定信任前可得知可執行的程式與專案外讀取範圍。"
+  (tf-tu
+    (traceforge-trust-ui-mode 1)
+    (tf-tu-link tf-tu-read)
+    (let ((guide (replace-regexp-in-string "[[:space:]]" "" (buffer-string))))
+      (dolist (detail '("Node.js" "basedpyright" "執行指定的Python" "上層設定" "專案外" "原始碼"))
+        (should (string-search detail guide))))
+    (execute-kbd-macro [escape])
+    (should-not (file-exists-p store))))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

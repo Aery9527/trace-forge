@@ -1,5 +1,6 @@
 ;;; traceforge-navigation.el --- 文件跳轉 -*- lexical-binding: t; -*-
 (require 'cl-lib)
+(require 'traceforge-lsp)
 (require 'traceforge-trust)
 (require 'traceforge-workbench)
 
@@ -182,12 +183,12 @@
       (read-only-mode 1))))
 
 (defun traceforge-navigation--open (file)
-  "在中央開啟 FILE，專案外只接受 Go 檔，首次開啟時設為唯讀。"
+  "在中央開啟 FILE，專案外只接受支援的來源檔，首次開啟時設為唯讀。"
   (let* ((root (or (traceforge-workbench-root) (user-error "工作台尚未啟動")))
          (outside (not (string-prefix-p (traceforge-trust-directory root)
                                         (traceforge-trust-directory file) t))))
-    (when (and outside (not (string-suffix-p ".go" file t)))
-      (user-error "專案外只可跳到 Go 來源檔"))
+    (when (and outside (not (traceforge-lsp-source-p file)))
+      (user-error "專案外只可跳到支援的來源檔"))
     (traceforge-navigation--visit file outside)))
 
 (defun traceforge-navigation--target (position coding)

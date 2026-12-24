@@ -27,6 +27,8 @@
     - [Eglot 連線](../lisp/sd-leaf-service.md): 依語言和工作區管理已核准的文件、連線與診斷。
     - [Go 模組目錄檢查](../lisp/sd-leaf-go-workspace.md): 在信任範圍內核對 Go 檔案與模組目錄。
     - [Go 語言服務](../lisp/sd-leaf-go-lsp.md): 在已核對的模組中共用 Eglot 連線與接收診斷。
+    - [Python 工作區檢查](../lisp/sd-leaf-python-workspace.md): 在信任範圍內選取 Python 工作區，核對語言服務、直譯器及套件目錄。
+    - [Python 語言服務](../lisp/sd-leaf-python-lsp.md): 設定並啟動 basedpyright，讓同一工作區的 Python 文件共用 Eglot 連線。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作與型別宣告，撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。

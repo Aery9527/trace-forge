@@ -802,6 +802,185 @@
               (should-not delivered))
           (traceforge-lsp-query-cancel))))))
 
+(defconst tf-la-python "main.py" "Python 來源檔。")
+(defconst tf-la-stub "types.PYI" "大寫副檔名的介面檔。")
+(defconst tf-la-python-files '("traceforge-python-workspace.el" "traceforge-python-lsp.el")
+  "只有使用 Python 才應載入的模組。")
+(defconst tf-la-py-failed "Python 語言服務載入失敗" "本輪 Python 模組無法載入的提示。")
+(defvar tf-la-python-stops nil "Python 停止次數。")
+(defvar traceforge-python-workspace-script nil)
+(defvar traceforge-python-lsp-state-hook nil)
+
+(defmacro tf-la-mixed (initial &rest body)
+  "在 INITIAL 分頁啟動前準備兩種語言的公開介面替身。"
+  (declare (indent 1))
+  `(tf-la ,initial
+     (let ((tf-la-files tf-la-python-files))
+       (tf-la-fake traceforge-lsp-directory))
+     (let ((tf-la-python-stops 0))
+       (cl-letf (((symbol-function 'traceforge-python-lsp-start) #'tf-la-start)
+                 ((symbol-function 'traceforge-python-lsp-stop) (lambda () (cl-incf tf-la-python-stops)))
+                 ((symbol-function 'traceforge-python-lsp-server) (lambda () 'python-server)))
+         (unwind-protect (progn ,@body) (traceforge-lsp-mode -1))))))
+
+(ert-deftest tf-la-python-sources ()
+  "只依檔名辨認可預覽的來源，不依目前分頁、主模式或檔案是否存在。"
+  (cl-letf (((symbol-function 'file-exists-p) #'tf-la-unexpected))
+    (dolist (file (list tf-la-go "X.GO" tf-la-python "檔案.PY" tf-la-stub "x.pyi"))
+      (should (traceforge-lsp-source-p file)))
+    (dolist (file '(nil "" "x.pyw" "y.py.txt" "x.pyi.gz" "x.go/" "py"))
+      (should-not (traceforge-lsp-source-p file)))))
+
+(ert-deftest tf-la-python-only ()
+  "開啟 Python 不載入 Go，兩種 Python 來源只載入一次。"
+  (tf-la-mixed tf-la-python
+    (traceforge-lsp-mode 1)
+    (should (equal (traceforge-lsp-server) "Python 語言服務準備中"))
+    (should-not tf-la-loads)
+    (tf-la-step)
+    (should (eq (traceforge-lsp-server) 'python-server))
+    (tf-la-open root tf-la-stub)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-stub tf-la-python)))
+    (should (equal (reverse tf-la-loads)
+                   (mapcar (lambda (name) (list (expand-file-name name traceforge-lsp-directory) nil))
+                           tf-la-python-files)))
+    (traceforge-lsp-mode -1)
+    (should (zerop tf-la-stops))
+    (should (= tf-la-python-stops 1))))
+
+(ert-deftest tf-la-python-trust ()
+  "預覽時不載入，信任後啟動，撤銷後立即停止。"
+  (tf-la-mixed tf-la-python
+    (tf-la-trust root 'preview)
+    (tf-la-enable)
+    (should-not (or tf-la-loads tf-la-starts))
+    (should (equal (traceforge-lsp-server) "工作台尚未信任此專案"))
+    (tf-la-trust root 'trusted)
+    (tf-la-step)
+    (should (equal tf-la-starts (list tf-la-python)))
+    (let ((before tf-la-python-stops))
+      (tf-la-trust root 'preview)
+      (should (> tf-la-python-stops before)))))
+
+(ert-deftest tf-la-python-disabled ()
+  "停用自動啟動時保留 Python 編輯，不載入或提出服務要求。"
+  (tf-la-mixed tf-la-python
+    (let ((traceforge-lsp-auto-start nil))
+      (tf-la-enable)
+      (should (equal (traceforge-lsp-server) "語言服務自動啟動已停用"))
+      (should-not (or tf-la-loads tf-la-starts)))))
+
+(ert-deftest tf-la-python-outside ()
+  "專案外 Python 來源不啟動服務並提示範圍。"
+  (tf-la-mixed tf-la-text
+    (tf-la-open (tf-la-outside) tf-la-stub)
+    (tf-la-enable)
+    (should (equal (traceforge-lsp-server) "專案外的 Python 來源檔不支援語言服務"))
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-python-mode ()
+  "純文字開啟的 Python 分頁不能使用服務。"
+  (tf-la-mixed tf-la-python
+    (fundamental-mode)
+    (tf-la-enable)
+    (should (equal (traceforge-lsp-server) "Python 編輯模式未啟用"))
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-python-observe ()
+  "只在啟用期間轉送 Python 服務的狀態通知。"
+  (tf-la-mixed tf-la-python
+    (let* ((count 0) (traceforge-lsp-state-hook (list (lambda () (cl-incf count)))))
+      (traceforge-lsp-mode 1)
+      (setq count 0)
+      (run-hooks 'traceforge-python-lsp-state-hook)
+      (should (= count 1))
+      (traceforge-lsp-mode -1)
+      (setq count 0)
+      (run-hooks 'traceforge-python-lsp-state-hook)
+      (should (zerop count)))))
+
+(defun tf-la-broken-module (files)
+  "讓 FILES 的服務模組在載入時報錯。"
+  (tf-la-write (expand-file-name (cadr files) traceforge-lsp-directory)
+               (format "(error %S)" tf-la-failure)))
+
+(ert-deftest tf-la-go-failure-python ()
+  "顯示中的 Go 載入失敗，不阻擋背景未儲存的 Python 分頁。"
+  (tf-la-mixed tf-la-python
+    (insert "x")
+    (tf-la-open root tf-la-go)
+    (tf-la-broken-module tf-la-files)
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (should (equal (traceforge-lsp-server) "Go 語言服務載入失敗"))
+    (tf-la-step)
+    (should (equal tf-la-starts (list tf-la-python)))
+    (with-current-buffer file (should (eq (traceforge-lsp-server) 'python-server)))))
+
+(ert-deftest tf-la-python-failure-go ()
+  "Python 載入失敗後仍可處理背景 Go 分頁，同輪不重試失敗的模組。"
+  (tf-la-mixed tf-la-go
+    (insert "// edit")
+    (tf-la-open root tf-la-python)
+    (tf-la-broken-module tf-la-python-files)
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (should (equal (traceforge-lsp-server) tf-la-py-failed))
+    (tf-la-step)
+    (should (equal tf-la-starts (list tf-la-go)))
+    (let ((count (length tf-la-loads)))
+      (tf-la-open root tf-la-stub)
+      (tf-la-wait)
+      (should (equal (traceforge-lsp-server) tf-la-py-failed))
+      (should (= count (length tf-la-loads))))))
+
+(defun tf-la-stop-both (first other)
+  "啟動兩種語言，讓 FIRST 停止時出錯，核對 OTHER 仍會停止。"
+  (tf-la-mixed first
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (tf-la-open root other)
+    (tf-la-wait)
+    (let (events)
+      (cl-letf (((symbol-function 'traceforge-go-lsp-stop)
+                 (lambda () (push tf-la-go events) (when (equal first tf-la-go) (error "停止失敗"))))
+                ((symbol-function 'traceforge-python-lsp-stop)
+                 (lambda () (push tf-la-python events) (when (equal first tf-la-python) (signal 'quit nil)))))
+        (condition-case nil (traceforge-lsp-mode -1) ((error quit) nil))
+        (should (equal (sort events #'string-lessp) (sort (list first other) #'string-lessp)))))))
+
+(ert-deftest tf-la-go-stop-error ()
+  "Go 停止失敗不會漏掉 Python。"
+  (tf-la-stop-both tf-la-go tf-la-python))
+
+(ert-deftest tf-la-python-stop-quit ()
+  "Python 停止被取消不會漏掉 Go。"
+  (tf-la-stop-both tf-la-python tf-la-go))
+
+(ert-deftest tf-la-zz-python-integration ()
+  "由自動啟動、實際 Python 路徑檢查及 Node 測試伺服器取得中文診斷。"
+  (tf-la-project tf-la-python
+    (setq traceforge-lsp-directory (expand-file-name "lisp/" tf-la-root))
+    (let* ((traceforge-python-workspace-script
+            (expand-file-name "scripts/check-python-workspace.ps1" tf-la-root))
+           (js (expand-file-name "TraceForge/tools/basedpyright-1.40.3/basedpyright/langserver.index.js" base)))
+      (setenv "LOCALAPPDATA" (directory-file-name base))
+      (setenv "TRACEFORGE_NODE" nil)
+      (setenv "TRACEFORGE_PYTHON" (tf-la-write (expand-file-name "sdk/python.exe" base) "mock"))
+      (make-directory (file-name-directory js) t)
+      (copy-file (expand-file-name "tests/python-server.js" tf-la-root) js)
+      (traceforge-lsp-mode 1)
+      (tf-la-step)
+      (should-not (equal (traceforge-lsp-server) "此文件不支援語言服務"))
+      (tf-la-until (lambda () (and (featurep 'traceforge-python-lsp) (eglot-managed-p)
+                                   (flymake-diagnostics))))
+      (should (string-search "Python 測試診斷" (flymake-diagnostic-text (car (flymake-diagnostics)))))
+      (let ((server (traceforge-lsp-server)))
+        (should (jsonrpc-running-p server))
+        (tf-la-trust root 'preview)
+        (should-not (jsonrpc-running-p server))))))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

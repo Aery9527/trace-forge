@@ -225,6 +225,17 @@
     (insert text)
     (run-hooks 'post-self-insert-hook)))
 
+(ert-deftest tf-code-python-auto ()
+  "受管 Python 分頁輸入點號後自動查詢補全。"
+  (tf-code-auto
+    (let ((major-mode 'python-mode)
+          (buffer-file-name (expand-file-name "demo.py" default-directory))
+          (prefix "helper."))
+      (tf-code-type prefix)
+      (should-not calls)
+      (sleep-for 0.2)
+      (should (equal calls (list prefix))))))
+
 (ert-deftest tf-code-completion-auto ()
   "直接輸入後延遲 120 毫秒，首次按鍵不載入補全。連續打字僅查最後一筆。"
   (tf-code-auto
@@ -590,7 +601,7 @@
   (tf-code
     (should (equal (tf-code-message [nil nil]) "位置無效，共 2 筆"))
     (should (equal (tf-code-message (tf-code-target (expand-file-name "file.txt" base)))
-                   "專案外只可跳到 Go 來源檔"))
+                   "專案外只可跳到支援的來源檔"))
     (should (equal (tf-code-message (tf-code-target src 50)) "目標行不存在，檔案可能已變更"))
     (tf-code-at src 1)))
 

@@ -205,7 +205,7 @@
         (traceforge-locations-close)))))
 
 (ert-deftest tf-lv-external ()
-  "外部只讀 Go，其他檔案仍可辨識行欄與選取。"
+  "可預覽專案外 Go 來源，外部文字檔仍可辨識行欄與選取。"
   (tf-lv
     (let ((original (symbol-function 'traceforge-text-preview-line)) files chosen)
       (cl-letf (((symbol-function 'traceforge-text-preview-line)
@@ -599,6 +599,28 @@
       (should (eq expected #'tab-bar-mouse-down-1))
       (tf-lv-open (tf-lv-many root))
       (should (eq (key-binding [tab-bar down-mouse-1] t) expected)))))
+
+(ert-deftest tf-lv-external-py ()
+  "清單可以預覽外部 PY 文件的命中行。"
+  (tf-lv
+    (let ((path (expand-file-name "library.PY" base)))
+      (with-temp-file path (insert "def PYFunction(): ...\n"))
+      (cl-letf (((symbol-function 'traceforge-lsp-source-p)
+                 (lambda (file) (equal file path))))
+        (let ((child (tf-lv-open (tf-lv-list (vector (tf-lv-raw path) (tf-lv-raw other))))))
+          (should (string-search "PYFunction" (tf-lv-text child)))
+          (traceforge-locations-close))))))
+
+(ert-deftest tf-lv-external-pyi ()
+  "清單可以預覽外部 pyi 文件的命中行。"
+  (tf-lv
+    (let ((path (expand-file-name "library.pyi" base)))
+      (with-temp-file path (insert "def pyiFunction(): ...\n"))
+      (cl-letf (((symbol-function 'traceforge-lsp-source-p)
+                 (lambda (file) (equal file path))))
+        (let ((child (tf-lv-open (tf-lv-list (vector (tf-lv-raw path) (tf-lv-raw other))))))
+          (should (string-search "pyiFunction" (tf-lv-text child)))
+          (traceforge-locations-close))))))
 
 (defun tf-lv-run ()
   "在原生視窗執行位置清單測試。"

@@ -14,7 +14,7 @@
 
 (cl-defstruct traceforge-link
   "同一語言與工作區在本次信任期間的連線及已通過檢查的文件。"
-  profile project files server process timer ready rejection)
+  profile project tools files server process timer ready rejection)
 
 (defvar traceforge-service--links nil "仍有效的連線，包含正在握手的連線。")
 (defvar traceforge-service--requests nil "以文件為鍵，保留最後一次尚未回報的要求。")
@@ -181,6 +181,12 @@
   "取得與 SERVER 對應的連線。"
   (seq-find (lambda (link) (eq server (traceforge-link-server link)))
             traceforge-service--links))
+
+(defun traceforge-service-tools (server)
+  "取得 SERVER 在本次信任期間獲准使用的工具資料，不可修改。"
+  (when-let* ((link (and server (traceforge-service--lookup server)))
+              ((traceforge-service--current-p link)))
+    (traceforge-link-tools link)))
 
 (defun traceforge-service--clear-events (server)
   "移除 JSONRPC 在處理遲到訊息時為 SERVER 再次建立的事件緩衝區。"
@@ -411,7 +417,7 @@
                 traceforge-service--links)))
     (unless link
       (setq link (make-traceforge-link
-                  :profile profile
+                  :profile profile :tools tools
                   :project (list 'traceforge-service root session (cl-incf traceforge-service--sequence))))
       (push link traceforge-service--links))
     (push (cons (current-buffer) buffer-file-name) (traceforge-link-files link))

@@ -131,16 +131,23 @@
   (let ((value (getenv "TF_LSP_CASE"))) (unless (equal value "") value))
   "需要跟進服務啟動的指定驗收情境。")
 (defvar traceforge-test-lsp-checks nil "實際啟動的工作區檢查腳本。")
+(defvar traceforge-test-python-checks nil "實際要求的 Python 工作區檢查。")
+(defvar traceforge-test-node nil "是否啟動 Node.js。")
 (defvar traceforge-test-lsp-since nil "開始等待語言服務的時間。")
 (defvar traceforge-test-lsp-answered nil "是否已在首次詢問執行指定的回答。")
 (defconst traceforge-test-lsp-late
-  '("traceforge-go-workspace" "traceforge-go-lsp" "traceforge-workspace" "traceforge-service")
+  '("traceforge-go-workspace" "traceforge-go-lsp" "traceforge-workspace" "traceforge-service"
+    "traceforge-python-workspace" "traceforge-python-lsp")
   "不屬於啟動核心的模組。")
 
 (defun traceforge-test-lsp-process (child)
   "記錄檢查行程 CHILD 的實際命令。"
   (when (string-prefix-p "TraceForge Go workspace" (process-name child))
     (push (car (last (process-command child))) traceforge-test-lsp-checks))
+  (when (string-prefix-p "TraceForge Python workspace" (process-name child))
+    (push (car (last (process-command child))) traceforge-test-python-checks))
+  (when (string-suffix-p "node.exe" (or (car (process-command child)) "") t)
+    (setq traceforge-test-node t))
   child)
 
 (defun traceforge-test-lsp-fail (&rest _)
@@ -167,6 +174,13 @@
           :eglot (featurep 'eglot)
           :workspace (symbol-file 'traceforge-go-workspace-check)
           :server (symbol-file 'traceforge-go-lsp-start)
+          :node traceforge-test-node
+          :pythonScript (bound-and-true-p traceforge-python-workspace-script)
+          :pythonChecks (vconcat traceforge-test-python-checks)
+          :pythonWorkspace (symbol-file 'traceforge-python-workspace-check)
+          :pythonServer (symbol-file 'traceforge-python-lsp-start)
+          :pythonProblem (when (and editor (featurep 'traceforge-python-lsp))
+                           (with-current-buffer (window-buffer editor) (traceforge-python-lsp-status)))
           :problem (when (and editor (featurep 'traceforge-go-lsp))
                      (with-current-buffer (window-buffer editor) (traceforge-go-lsp-status))))))
 
@@ -185,6 +199,8 @@
      ((and (not traceforge-test-lsp-answered)
            (member traceforge-test-lsp-case '("accept" "preview"))) (> elapsed 2))
      ((< elapsed 0.8) nil)
+     ((equal traceforge-test-lsp-case "python")
+      (or (plist-get (traceforge-test-lsp) :pythonProblem) (> elapsed 12)))
      ((or (not (bound-and-true-p traceforge-lsp-mode))
           (not (member traceforge-test-lsp-case '("accept" "check")))) t)
      (t (or (plist-get (traceforge-test-lsp) :problem) (> elapsed 12))))))

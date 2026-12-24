@@ -43,6 +43,12 @@
     - [程式碼補全](../lisp/sd-leaf-completion.md): 在受信任的編輯分頁取得、選擇及套用語言服務的候選項目。
     - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
     - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
+    - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
+    - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對服務、文件版本及修改範圍，將有效的文字建議交給編輯器。
+    - [符號重新命名](../lisp/sd-leaf-rename.md) (planned): 在游標處更改名稱，更新服務辨識的用法。
+    - [快速修正](../lisp/sd-leaf-quick-fix.md) (planned): 列出目前位置可用的修正，套用選取的文字修改。
+    - [程式碼格式化](../lisp/sd-leaf-reformat.md) (planned): 依選取範圍向服務要求格式化。
+    - [整理匯入](../lisp/sd-leaf-optimize-imports.md) (planned): 要求服務整理目前檔案的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
@@ -68,6 +74,23 @@
 | PyCharm | 2026.3.2 | 同版 Windows 預設 | 同版預設 | 未確認 |
 | DataGrip | 2026.3.2 | IntelliJ (Windows) | Islands Dark | Islands Dark |
 
+## 程式碼編輯目標
+
+四款本機產品 2026.3.2 的 Windows 預設鍵位表 `keymaps/$default.xml` 對以下動作指定相同按鍵。IDEA 與 GoLand 的 Windows copy 沿用這四個綁定。這是編輯區的鍵位基準，未驗收實體鍵盤與畫面。DataGrip 的資料庫物件操作另行驗收。
+
+| 動作 | Windows 鍵位 | JDT LS 1.61.0 | gopls 0.22.0 | basedpyright 1.40.3 |
+| --- | --- | --- | --- | --- |
+| RenameElement | Shift+F6 | 跨檔修改 | 跨檔修改 | 跨檔修改 |
+| ShowIntentionActions | Alt+Enter | 宣告快速修正 | 宣告快速修正 | 回傳文字修正 |
+| ReformatCode | Ctrl+Alt+L | 全檔與選段 | 全檔 | 未宣告 |
+| OptimizeImports | Ctrl+Alt+O | 回傳待解析動作 | 回傳文字修改 | 宣告，範例未回傳動作 |
+
+表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果僅用於設計，工作台功能尚未驗收。
+
+預期由同一動作接收快捷鍵、搜尋與選單操作。依現有連線決定能否提供建議，缺少能力或沒有適用結果時提示原因。操作須保留未儲存內容，跨檔修改須整批成功，並提供一起復原的入口。拒絕服務主動要求改檔、執行命令或變更檔案結構。
+
+*符號重新命名*以原地輸入為優先。一般符號按 Enter 後直接套用通過檢查的整批修改，Esc 取消。參考 [IDEA 的預覽選項](https://www.jetbrains.com/help/idea/rename-refactorings.html)、[GoLand 的原地改名](https://www.jetbrains.com/help/go/rename-refactorings.html)及 [PyCharm 的套用與確認](https://www.jetbrains.com/help/pycharm/rename-refactorings.html)。需要改檔名或目錄的操作先拒絕。下一項缺口為 Java 公開類別與檔名一起重新命名，另待補上預覽、其他選項及衝突處理。
+
 ## 組合與資料流
 
 下圖表示預期的執行期資料流。各功能透過共同動作入口接收工作區情境，結果回到發起操作的工作區。
@@ -80,6 +103,9 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
+    Service -->|預期回傳文字建議| Review["edit.#lt;validation#gt;"]
+    Review -->|全部通過| Batch["edit.#lt;batch#gt;"]
+    Batch -->|整批結果| UI
     Action -->|依工作區分派| Build[Java 建置專案操作]
     Build -->|核對或授權 Maven 或 Gradle| Check[Java 工作區檢查]
     Build -->|啟用或重新載入| Java[Java 語言服務]

@@ -28,7 +28,7 @@
     (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告")
     (hover :hoverProvider :textDocument/hover "快速文件")
     (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示"))
-  "各種查詢的能力、要求名稱與提示用語。")
+  "標準查詢的能力、要求名稱與提示用語。類別查詢另以第五欄提供固定參數。")
 
 (defun traceforge-lsp-query--source-p ()
   "目前緩衝區是否為選取中的工作台編輯分頁。"
@@ -127,7 +127,7 @@
         (server (funcall resolve)))
     (when (stringp server) (user-error "%s" server))
     (unless (and server (jsonrpc-running-p server)) (user-error "語言服務未啟動"))
-    (when (memq (traceforge-lsp-query--capable (nth 1 spec)) '(nil :json-false))
+    (when (and (nth 1 spec) (memq (traceforge-lsp-query--capable (nth 1 spec)) '(nil :json-false)))
       (user-error "語言服務不支援%s查詢" (nth 3 spec)))
     (make-traceforge-query
      :buffer (current-buffer) :window (selected-window) :file buffer-file-name
@@ -155,26 +155,19 @@
                (eq job traceforge-lsp-query--pending))
       (setf (traceforge-query-id job)
             (car (jsonrpc-async-request
-                  server (nth 2 spec) (traceforge-lsp-query--params spec)
+                  server (nth 2 spec) (or (nth 4 spec) (traceforge-lsp-query--params spec))
                   :success-fn (lambda (raw) (traceforge-lsp-query--finish job raw nil))
                   :error-fn (lambda (reason) (traceforge-lsp-query--finish job nil reason))
                   :timeout traceforge-lsp-query--timeout
                   :timeout-fn (lambda () (traceforge-lsp-query--expired job)))))
       t)))
 
-(defun traceforge-lsp-query-request (kind resolve callback)
-  "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
-KIND 限於 definition、references、implementation、typeDefinition、
-hover 或 signatureHelp。
-送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
-同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
+(defun traceforge-lsp-query--start (spec resolve callback)
+  "依 SPEC 要求 RESOLVE 提供服務，將查詢結果交給 CALLBACK。"
   (cl-check-type resolve function)
   (cl-check-type callback function)
-  (let* ((spec (or (assq kind traceforge-lsp-query--kinds)
-                   (signal 'wrong-type-argument
-                           (list (cons 'member (mapcar #'car traceforge-lsp-query--kinds)) kind))))
-         (receive (traceforge-lsp-query--receiver callback (nth 3 spec)))
-         (source (current-buffer)) job)
+  (let ((receive (traceforge-lsp-query--receiver callback (nth 3 spec)))
+        (source (current-buffer)) job)
     (traceforge-lsp-query-cancel)
     (condition-case err
         (progn
@@ -188,6 +181,28 @@ hover 或 signatureHelp。
          (with-current-buffer source
            (funcall receive nil nil (error-message-string err))))
        nil))))
+
+(defun traceforge-lsp-query-request (kind resolve callback)
+  "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
+KIND 限於 definition、references、implementation、typeDefinition、
+hover 或 signatureHelp。
+送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
+同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
+  (let ((spec (assq kind traceforge-lsp-query--kinds)))
+    (unless spec
+      (signal 'wrong-type-argument
+              (list (cons 'member (mapcar #'car traceforge-lsp-query--kinds)) kind)))
+    (traceforge-lsp-query--start spec resolve callback)))
+
+(defconst traceforge-lsp-query--class-prefix "jdt://contents/" "Java 類別內容的 URI 前綴。")
+
+(defun traceforge-lsp-query-class (uri resolve callback)
+  "以 RESOLVE 取得服務，要求原始 URI 的 Java 類別內容，交給 CALLBACK。"
+  (unless (and (stringp uri) (string-prefix-p traceforge-lsp-query--class-prefix uri)
+               (> (length uri) (length traceforge-lsp-query--class-prefix)))
+    (signal 'wrong-type-argument (list 'jdt-contents-uri uri)))
+  (traceforge-lsp-query--start
+   (list 'class nil :java/classFileContents "類別原始碼" (list :uri uri)) resolve callback))
 
 (defun traceforge-lsp-query-definition (resolve callback)
   "以 RESOLVE 取得目前文件的服務，將定義查詢結果交給 CALLBACK。"

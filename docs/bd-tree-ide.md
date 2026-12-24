@@ -33,6 +33,7 @@
     - [Python 語言服務](../lisp/sd-leaf-python-lsp.md): 設定並啟動 basedpyright，讓同一工作區的 Python 文件共用 Eglot 連線。
     - [Java 工作區檢查](../lisp/sd-leaf-java-workspace.md): 辨認純 Java 工作區，核對外部 JDK 與 JDT LS。
     - [Java 語言服務](../lisp/sd-leaf-java-lsp.md): 使用個別工作區快取啟動 JDT LS，在已核准的 Java 文件共用連線。
+    - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作、型別宣告、文件說明與參數，撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。

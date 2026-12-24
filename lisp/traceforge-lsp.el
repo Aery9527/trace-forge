@@ -43,7 +43,7 @@
    (make-traceforge-language
     :label "Java" :mode 'java-mode :extensions '("java")
     :missing "Java 編輯模式未啟用"
-    :files '("traceforge-java-workspace.el" "traceforge-java-lsp.el")
+    :files '("traceforge-java-workspace.el" "traceforge-java-lsp.el" "traceforge-java-source.el")
     :start 'traceforge-java-lsp-start :stop 'traceforge-java-lsp-stop
     :server 'traceforge-java-lsp-server :hook 'traceforge-java-lsp-state-hook))
   "支援的來源檔與各語言公開介面。列出名稱不會載入模組。")

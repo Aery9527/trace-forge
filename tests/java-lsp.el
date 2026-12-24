@@ -120,6 +120,7 @@
     (should (eq (plist-get (plist-get (plist-get imports :gradle) :wrapper) :enabled) :false)))
   (should (equal (plist-get (plist-get java :project) :referencedLibraries) []))
   (should (eq (plist-get (plist-get java :signatureHelp) :enabled) t))
+  (should (equal (plist-get (plist-get java :search) :scope) "projectOnly"))
   (should (eq (plist-get (plist-get java :telemetry) :enabled) :false)))
 
 (ert-deftest tf-jl-init ()
@@ -133,6 +134,7 @@
       (should (eq (plist-get (plist-get caps :didChangeWatchedFiles) :dynamicRegistration) :false))
       (should (equal (plist-get opts :triggerFiles) (vector (eglot-path-to-uri buffer-file-name))))
       (should (equal (plist-get opts :projectConfigurations) []))
+      (should (eq (plist-get (plist-get opts :extendedClientCapabilities) :classFileContentsSupport) t))
       (tf-jl-options (plist-get (plist-get opts :settings) :java)))))
 
 (ert-deftest tf-jl-config ()

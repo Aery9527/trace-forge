@@ -797,6 +797,91 @@
       (should (equal (traceforge-location-file (caar (tf-lq-parse item)))
                      "Z:/不存在/未儲存.go")))))
 
+(defconst tf-lq-class-uri "jdt://contents/java.base/java.lang/String.java?x%3D1#v"
+  "由 Java 回傳且須保留原文的 URI。")
+
+(defun tf-lq-class ()
+  "使用目前的測試查詢情境要求類別內容。"
+  (traceforge-lsp-query-class tf-lq-class-uri #'tf-lq-resolve #'tf-lq-receiver))
+
+(ert-deftest tf-lq-class-wire ()
+  "僅傳入原始 URI，保留文件同步和原始編碼，不詢問位置或標準能力。"
+  (tf-lq
+    (let ((eglot-move-to-linepos-function #'eglot-move-to-utf-8-linepos))
+      (cl-letf (((symbol-function 'eglot-server-capable) (lambda (&rest _) (error "多餘的能力查詢")))
+                ((symbol-function 'eglot--TextDocumentPositionParams) (lambda () (error "多餘的位置"))))
+        (should (eq t (tf-lq-class)))))
+    (pcase-let ((`(,server ,method ,params ,options ,sync) (car tf-lq-sent)))
+      (should (eq server tf-lq-server))
+      (should (eq method :java/classFileContents))
+      (should (equal params (list :uri tf-lq-class-uri)))
+      (should (equal (plist-get options :timeout) tf-lq-time))
+      (should (equal sync (reverse tf-lq-docs))))
+    (tf-lq-call (car tf-lq-sent) :success-fn "class String {}")
+    (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+    (should (equal tf-lq-received (list (list file "class String {}" #'eglot-move-to-utf-8-linepos nil))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-class-invalid ()
+  "不以非類別位置或無效接收者取消既有查詢。"
+  (tf-lq
+    (tf-lq-ask)
+    (dolist (uri '(nil 1 "" "file:///C:/A.java" "jdt://not-contents/X" "jdt://contents/"))
+      (should-error (traceforge-lsp-query-class uri #'tf-lq-resolve #'tf-lq-receiver)
+                    :type 'wrong-type-argument))
+    (should-error (traceforge-lsp-query-class tf-lq-class-uri nil #'tf-lq-receiver)
+                  :type 'wrong-type-argument)
+    (should-error (traceforge-lsp-query-class tf-lq-class-uri #'tf-lq-resolve t)
+                  :type 'wrong-type-argument)
+    (should-not tf-lq-notes)
+    (should-not tf-lq-received)
+    (should (= 1 (length tf-lq-sent)))
+    (tf-lq-complete)
+    (should tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-class-timeout ()
+  "逾時只通知一次，晚到的內容無效。"
+  (tf-lq
+    (should (tf-lq-class))
+    (tf-lq-call (car tf-lq-sent) :timeout-fn)
+    (tf-lq-call (car tf-lq-sent) :success-fn "too late")
+    (should (equal tf-lq-received (list (list file nil nil "類別原始碼查詢逾時"))))
+    (tf-lq-cancelled)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-class-replaced ()
+  "類別要求與普通要求可以相互取代。"
+  (tf-lq
+    (tf-lq-ask)
+    (should (tf-lq-class))
+    (tf-lq-cancelled)
+    (tf-lq-ask)
+    (should (equal (car tf-lq-notes) (list tf-lq-server tf-lq-cancel '(:id 2))))
+    (tf-lq-call (nth 1 tf-lq-sent) :success-fn "stale")
+    (should-not tf-lq-received)
+    (tf-lq-complete)
+    (should (= 1 (length tf-lq-received)))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-class-denied ()
+  "信任已撤銷時不送出類別要求。"
+  (tf-lq
+    (traceforge-trust-update (list (cons root 'preview)))
+    (should-not (tf-lq-class))
+    (should-not tf-lq-sent)
+    (should (equal tf-lq-received (list (list file nil nil "工作台尚未信任此專案"))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-class-error ()
+  "錯誤保留服務原文，忽略同一筆的遲到內容。"
+  (tf-lq
+    (should (tf-lq-class))
+    (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+    (tf-lq-call (car tf-lq-sent) :success-fn "stale")
+    (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
+    (tf-lq-clear)))
+
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"
   (prefer-coding-system 'utf-8)

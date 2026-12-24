@@ -1011,7 +1011,7 @@
     (tf-la-python-stopped "basedpyright 行程意外結束")))
 
 (defconst tf-la-java "Main.java" "Java 來源檔。")
-(defconst tf-la-java-files '("traceforge-java-workspace.el" "traceforge-java-lsp.el")
+(defconst tf-la-java-files '("traceforge-java-workspace.el" "traceforge-java-lsp.el" "traceforge-java-source.el")
   "只在要求 Java 服務時載入的模組。")
 (defvar tf-la-java-stops nil "Java 停止次數。")
 (defvar traceforge-java-lsp-state-hook nil)

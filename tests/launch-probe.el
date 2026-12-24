@@ -140,7 +140,7 @@
 (defconst traceforge-test-lsp-late
   '("traceforge-go-workspace" "traceforge-go-lsp" "traceforge-workspace" "traceforge-service"
     "traceforge-python-workspace" "traceforge-python-lsp"
-    "traceforge-java-workspace" "traceforge-java-lsp")
+    "traceforge-java-workspace" "traceforge-java-lsp" "traceforge-java-source")
   "不屬於啟動核心的模組。")
 
 (defun traceforge-test-lsp-process (child)
@@ -187,6 +187,7 @@
           :javaChecks (vconcat traceforge-test-java-checks)
           :javaWorkspace (symbol-file 'traceforge-java-workspace-check)
           :javaServer (symbol-file 'traceforge-java-lsp-start)
+          :javaSource (symbol-file 'traceforge-java-source-request)
           :javaProblem (when (and editor (featurep 'traceforge-java-lsp))
                          (with-current-buffer (window-buffer editor) (traceforge-java-lsp-status)))
           :pythonScript (bound-and-true-p traceforge-python-workspace-script)

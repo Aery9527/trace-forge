@@ -187,6 +187,7 @@
 (declare-function traceforge-completion-auto "traceforge-completion" ())
 (declare-function traceforge-completion-basic "traceforge-completion" ())
 (declare-function traceforge-completion-stop "traceforge-completion" ())
+(declare-function traceforge-java-source-request "traceforge-java-source" (raw resolve callback))
 
 (declare-function traceforge-problems-toggle "traceforge-problems" (id state))
 (declare-function traceforge-problems-stop "traceforge-problems" ())
@@ -386,7 +387,7 @@
       (traceforge-locations-show result (traceforge-code--title kind count partial) #'traceforge-code--jump))
      (t (traceforge-code--single kind (aref items 0))))))
 
-(defun traceforge-code--deliver (kind raw coding)
+(defun traceforge-code--locations (kind raw coding)
   "依 KIND 和欄位編碼 CODING 整理 RAW，僅用法限制在目前專案。"
   ;; 多筆回覆會同時建立位置和摘要，離開本次回覆後恢復原門檻。
   (let* ((exclude-self (eq kind 'usages-from-declaration))
@@ -411,6 +412,18 @@
       (message "%s查詢失敗" (pcase kind
                              ('definition "定義") ('references "用法")
                              ('implementation "實作") ('typeDefinition "型別宣告"))))))
+
+(defun traceforge-code--deliver (kind raw coding)
+  "將 Java 類別的 KIND 跳轉交給原始碼模組，其餘依 CODING 解讀 RAW。"
+  (unless (and (eq major-mode 'java-mode)
+               (memq kind '(definition typeDefinition implementation))
+               (fboundp 'traceforge-java-source-request)
+               (traceforge-java-source-request
+                raw #'traceforge-lsp-server
+                (lambda (target encoding reason)
+                  (if reason (traceforge-code--failure kind reason)
+                    (traceforge-code--locations kind target encoding)))))
+    (traceforge-code--locations kind raw coding)))
 
 (defun traceforge-code--result (raw coding reason)
   "定義查詢的回覆入口，以 CODING 解讀 RAW 或顯示 REASON。"

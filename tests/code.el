@@ -2092,6 +2092,182 @@
       (should (equal tip "print(int)"))
       (tf-code-info-range tip 6 9))))
 
+(defconst tf-code-class-item
+  '(:uri "jdt://contents/java.base/java.lang/String.java?x%3D1"
+    :range (:start (:line 1 :character 3) :end (:line 1 :character 5)))
+  "單筆 JDK 類別位置。")
+(defconst tf-code-class-keys '("C-b" "C-M-b" "C-S-b") "可能接收類別位置的操作。")
+
+(defun tf-code-class-open (root)
+  "在 ROOT 以真實 Java 模式開啟新分頁。"
+  (require 'traceforge-java-source)
+  (let ((name (expand-file-name "Main.java" root)))
+    (with-temp-file name (insert "class Main { String text; }"))
+    (traceforge-workbench-open name)
+    (should (eq major-mode 'java-mode))
+    (goto-char (point-min))
+    (search-forward "Str")
+    (redisplay t)
+    name))
+
+(defun tf-code-class-ask (key)
+  "從 KEY 查詢位置並回傳單一 JDK 位置，確認正在等候第二次回覆。"
+  (let ((before (length tf-code-requests)))
+    (execute-kbd-macro (kbd key))
+    (tf-code-reply (vector tf-code-class-item))
+    (should (= (+ before 2) (length tf-code-requests)))
+    (should (eq (cadar tf-code-requests) :java/classFileContents))
+    (should (traceforge-lsp-query-active-p))))
+
+(defun tf-code-class-jump (key)
+  "核對 KEY 的原始碼、唯讀、行欄與前後導覽。"
+  (tf-code
+    (let* ((main (tf-code-class-open root)) (from (point))
+           (hash (secure-hash 'sha256 (encode-coding-string tf-code-text 'utf-8-unix)))
+           (path (expand-file-name (concat "cache/java-source/" hash "/String.java") base)))
+      (tf-code-class-ask key)
+      (should-not (file-exists-p path))
+      (tf-code-reply tf-code-text)
+      (should-not (traceforge-lsp-query-active-p))
+      (tf-code-at path tf-code-start)
+      (with-current-buffer (window-buffer)
+        (should buffer-read-only)
+        (should (eq major-mode 'java-mode))
+        (should (equal (buffer-string) tf-code-text)))
+      (execute-kbd-macro (kbd tf-code-back))
+      (tf-code-at main from)
+      (execute-kbd-macro (kbd tf-code-forward))
+      (tf-code-at path tf-code-start)
+      (should (= 2 (length tf-code-requests))))))
+
+(ert-deftest tf-code-class-definition ()
+  "按 Ctrl+B 從 JDK 類別跳至原始碼。"
+  (tf-code-class-jump "C-b"))
+
+(ert-deftest tf-code-class-type ()
+  "按 Ctrl+Shift+B 從 JDK 類別跳至型別宣告。"
+  (tf-code-class-jump "C-S-b"))
+
+(ert-deftest tf-code-class-implementation ()
+  "按 Ctrl+Alt+B 從 JDK 類別跳至實作。"
+  (tf-code-class-jump "C-M-b"))
+
+(defun tf-code-class-stale (change)
+  "在第二筆要求等候中發生 CHANGE，回覆不得開檔或建立快取。"
+  (tf-code
+    (let ((main (tf-code-class-open root)))
+      (tf-code-class-ask "C-b")
+      (pcase change
+        ('escape
+         (execute-kbd-macro [escape])
+         (should (equal tf-code-cancelled '(2))))
+        ('move (forward-char))
+        ('edit (save-excursion (insert "x")))
+        ('switch (traceforge-workbench-open peer)))
+      (let ((old (symbol-function 'traceforge-lsp-server))
+            (trust (symbol-function 'traceforge-trust-ui-session)))
+        (cl-letf (((symbol-function 'traceforge-lsp-server)
+                   (if (eq change 'server) (lambda () 'another) old))
+                  ((symbol-function 'traceforge-trust-ui-session)
+                   (if (eq change 'trust) #'ignore trust)))
+          (tf-code-reply tf-code-text)))
+      (should-not (traceforge-lsp-query-active-p))
+      (should (equal (buffer-file-name (window-buffer)) (if (eq change 'switch) peer main)))
+      (should-not (file-exists-p (expand-file-name "cache/java-source" base))))))
+
+(ert-deftest tf-code-class-escape ()
+  "按 Esc 取消第二筆要求，通知服務的識別碼必須正確。"
+  (tf-code-class-stale 'escape))
+
+(ert-deftest tf-code-class-move ()
+  "第二筆要求後移動游標。"
+  (tf-code-class-stale 'move))
+
+(ert-deftest tf-code-class-edit ()
+  "第二筆要求後修改文件。"
+  (tf-code-class-stale 'edit))
+
+(ert-deftest tf-code-class-switch ()
+  "第二筆要求後切換分頁。"
+  (tf-code-class-stale 'switch))
+
+(ert-deftest tf-code-class-replaced ()
+  "第二筆要求後換了服務。"
+  (tf-code-class-stale 'server))
+
+(ert-deftest tf-code-class-revoke ()
+  "第二筆要求後失去信任。"
+  (tf-code-class-stale 'trust))
+
+(ert-deftest tf-code-class-failure ()
+  "顯示取用類別內容失敗的原始訊息，不移動來源游標。"
+  (tf-code
+    (let* ((main (tf-code-class-open root)) (pos (point)))
+      (tf-code-class-ask "C-b")
+      (tf-code-reply '(:message "查無 JDK 原始碼 50%") t)
+      (should (equal "查無 JDK 原始碼 50%" (current-message)))
+      (tf-code-at main pos)
+      (should-not (file-exists-p (expand-file-name "cache/java-source" base))))))
+
+(ert-deftest tf-code-class-multiple ()
+  "多筆都是類別時直接提示，不查原始碼。"
+  (tf-code
+    (tf-code-class-open root)
+    (let ((both (vector tf-code-class-item tf-code-class-item)))
+      (should (equal (tf-code-message both) "類別庫內的多筆結果尚未支援"))
+      (should (= 1 (length tf-code-requests))))))
+
+(ert-deftest tf-code-class-mixed ()
+  "混合結果在清單標示僅保留的筆數，不查類別。"
+  (tf-code
+    (tf-code-class-open root)
+    (execute-kbd-macro (kbd "C-M-b"))
+    (tf-code-reply (vector tf-code-class-item (tf-code-target peer)))
+    (should (= 1 (length tf-code-requests)))
+    (should (frame-parent))
+    (should (string-search "1 shown" (frame-parameter nil 'title)))
+    (execute-kbd-macro [escape])))
+
+(ert-deftest tf-code-class-ordinary ()
+  "即使未載入 Java 類別模組，三種普通跳轉都使用原來流程。"
+  (tf-code
+    (let ((main (tf-code-class-open root)))
+      (cl-letf (((symbol-function 'traceforge-java-source-request) nil))
+        (dolist (key tf-code-class-keys)
+          (execute-kbd-macro (kbd key))
+          (tf-code-reply (tf-code-target peer))
+          (tf-code-at peer tf-code-start)
+          (execute-kbd-macro (kbd tf-code-back))
+          (should (equal (buffer-file-name (window-buffer)) main)))))))
+
+(ert-deftest tf-code-class-other-language ()
+  "Go 和 Python 回覆不能啟動 Java 類別查詢。"
+  (tf-code
+    (let (called)
+      (cl-letf (((symbol-function 'traceforge-java-source-request)
+                 (lambda (&rest _) (setq called t))))
+        (dolist (mode '(go-mode python-mode))
+          (let ((major-mode mode))
+            (tf-code-ask)
+            (tf-code-reply tf-code-class-item)
+            (should-not called)
+            (should-not (traceforge-lsp-query-active-p))))))))
+
+(ert-deftest tf-code-class-usages ()
+  "兩種專案用法查詢都不應要求 Java 類別內容。"
+  (tf-code-full
+    (tf-code-class-open root)
+    (let (called)
+      (cl-letf (((symbol-function 'traceforge-java-source-request)
+                 (lambda (&rest _) (setq called t))))
+        (dolist (key (list "C-M-<f7>" tf-code-full-key))
+          (execute-kbd-macro (kbd key))
+          (should (eq (cadar tf-code-requests) tf-code-reference))
+          (tf-code-reply (vector tf-code-class-item))
+          (should-not called)
+          (should-not (traceforge-lsp-query-active-p)))))
+    (should (= 2 (length tf-code-requests)))))
+
 (defun tf-code-run ()
   "在原生視窗執行程式開發測試。"
   (prefer-coding-system 'utf-8)

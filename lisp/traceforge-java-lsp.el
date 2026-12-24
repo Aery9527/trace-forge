@@ -110,6 +110,7 @@
 (defconst traceforge-java-lsp--settings
   '(:import (:gradle (:enabled :json-false :offline (:enabled t) :wrapper (:enabled :json-false))
              :maven (:enabled :json-false :offline (:enabled t)))
+    :search (:scope "projectOnly")
     :signatureHelp (:enabled t)
     :project (:referencedLibraries []) :telemetry (:enabled :json-false))
   "只使用純 Java 來源，不匯入建置專案或額外的函式庫。")
@@ -123,6 +124,7 @@
       (user-error "請重新檢查啟動 Java 服務的文件"))
     (traceforge-java-lsp--save tools (traceforge-link-process owner))
     (list :settings (list :java traceforge-java-lsp--settings)
+          :extendedClientCapabilities '(:classFileContentsSupport t)
           :projectConfigurations [] :triggerFiles (vector (eglot-path-to-uri buffer-file-name)))))
 
 (cl-defmethod eglot-handle-request

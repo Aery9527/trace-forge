@@ -38,7 +38,7 @@ flowchart LR
 - `traceforge-java-lsp-start` 對目前文件要求服務。`traceforge-java-lsp-status` 回報 `starting`、`ready`、錯誤說明或 nil。`traceforge-java-lsp-server` 只查詢已接管目前文件的服務或原因。`traceforge-java-lsp-state-hook` 不帶參數，供協調器通知工作台重新查詢。
 - 首份通過檢查的文件觸發啟動。以工作台根作為工作區，該文件的 URI 為 `triggerFiles` 唯一一項，由 [JDT LS](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/managers/InvisibleProjectImporter.java) 推斷套件與來源根。同一信任期間、同一工作區共用行程。握手與文件接管完成即可查詢，不保證背景索引已完成。
 - 透過標準輸入輸出使用 `java` 語言識別碼。依[固定版本啟動器](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.product/scripts/jdtls.py) 設定 Eclipse 應用程式與產品、啟動層級、模組與開放套件。指定 `-Xms128m -Xmx1G`。使用已核准的 Java 執行檔和 Equinox 啟動 jar。共用 `config_win` 設為唯讀，`-configuration` 與 `-data` 分別指向獨立目錄。握手逾時 60 秒。
-- 初始化明確送出空陣列 `projectConfigurations`、`java.project.referencedLibraries`。停用 Maven、Gradle 匯入和 Gradle wrapper，指定兩者離線。明確啟用 [`java.signatureHelp.enabled`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L984)。此版本預設停用，實測未啟用時參數提示為空。關閉遙測與動態檔案監看，不要求 Eglot 掃描工作區。工作區設定查詢沿用相同選項，不載入外部設定。
+- 初始化明確送出空陣列 `projectConfigurations`、`java.project.referencedLibraries`。停用 Maven、Gradle 匯入和 Gradle wrapper，指定兩者離線。明確啟用 [`java.signatureHelp.enabled`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L984)。此版本預設停用，實測未啟用時參數提示為空。提供 `classFileContentsSupport` 讓 JDT LS 回報類別位置。關閉遙測與動態檔案監看，不要求 Eglot 掃描工作區。工作區設定查詢沿用相同選項，不載入外部設定。
 - 只提供 Windows 系統、已核准 JDK 和專用資料目錄所需的環境變數。使用獨立的使用者目錄與暫存位置。PATH 僅含 JDK 的 `bin` 與系統目錄。不繼承 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`CLASSPATH` 或父行程的搜尋路徑。
 
 ### 快取與互斥
@@ -55,6 +55,9 @@ flowchart LR
 - 不載入 `lib` 中的 jar，不支援 Lombok 或建置工具的相依解析。服務可能回報找不到這些類別。不保證外部程式改動檔案後立即更新。信任檢查與匯入設定不提供沙箱。
 
 ### 用法查詢的範圍
+
+- 指定 [`java.search.scope`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L588-L597) 為 `projectOnly`。[JDT LS 查詢用法](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/handlers/ReferencesHandler.java#L62-L73)時納入主程式、測試來源及引用專案，排除系統與應用程式類別庫。只關閉 `java.references.includeDecompiledSources` 仍會回報[有原始碼的類別位置](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/handlers/ReferencesHandler.java#L202-L208)。
+- 啟用類別內容能力後，沿用預設範圍查 `String`，在 JDK 21.0.13.1 實測耗時 25.206 秒，回傳 10 筆專案位置與 81,221 筆類別庫位置。移除測試副本的 `src.zip` 後查 `String` 和 `Object` 都收到 `-32603` 錯誤。以 `projectOnly` 重試，兩種環境查 `String` 都只收到 10 筆專案位置，查 `Object` 都只收到 1 筆。
 
 - `src/main/java` 與 `src/test/java` 並存時，Find Usages 和 Show Usages 實測只涵蓋已開過檔案的來源根，漏列時沒有提示。只開主程式，等收到診斷後再等 10 秒仍只列 3 處。開啟測試檔後會列出含測試呼叫的 4 處。重用同一快取重啟兩次，每次都要先在每個來源根各開一份檔案再查詢。
 - 在[來源根推斷](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/managers/InvisibleProjectImporter.java#L149-L165)中，`java.project.sourcePaths` 會取代自動推斷。試設前述兩個目錄時首次查詢即列出 4 處，但再開 `src/extra/java` 下的檔案只能檢查語法，失去原有型別診斷，因此未採用。

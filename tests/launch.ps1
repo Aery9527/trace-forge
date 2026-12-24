@@ -55,7 +55,7 @@ function Initialize-LaunchFixture {
     foreach ($module in 'traceforge-lsp.el','traceforge-workspace.el','traceforge-service.el',
                           'traceforge-go-workspace.el','traceforge-go-lsp.el',
                           'traceforge-python-workspace.el','traceforge-python-lsp.el',
-                          'traceforge-java-workspace.el','traceforge-java-lsp.el',
+                          'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
@@ -1099,7 +1099,7 @@ Test-LaunchCache '首次詢問選擇信任後查詢一次並保留編輯' {
 
 # Java 採用延後載入，其他語言、未信任或停用時不應有載入或行程。
 function Assert-NoJavaService($State) {
-    if ($State.javaProcess -or $State.javaChecks.Count -or $State.javaServer -or $State.javaWorkspace) {
+    if ($State.javaProcess -or $State.javaChecks.Count -or $State.javaServer -or $State.javaWorkspace -or $State.javaSource) {
         throw "不應載入或啟動 Java 服務 $State"
     }
 }
@@ -1135,6 +1135,7 @@ Test-LaunchCache 'Java 只載入專屬模組與共用模組，沒有安裝服務
     Assert-SamePath $state.javaChecks[0] (Join-Path $suite 'check-java-workspace.ps1')
     Assert-SamePath $state.javaServer (Join-Path $sourceDir 'traceforge-java-lsp.el')
     Assert-SamePath $state.javaWorkspace (Join-Path $sourceDir 'traceforge-java-workspace.el')
+    Assert-SamePath $state.javaSource (Join-Path $sourceDir 'traceforge-java-source.el')
 }
 
 Test-LaunchCache '只開 Go 時不載入 Python 服務或啟動 Node' {

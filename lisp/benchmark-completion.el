@@ -160,7 +160,7 @@
   (run-at-time 0.1 nil #'tf-bcp-poll))
 
 (with-eval-after-load 'traceforge-go-lsp
-  (advice-add 'traceforge-go-lsp--connect :before
+  (advice-add 'traceforge-service--connect :before
               (lambda (_link tools) (setq tf-bcp-tools tools))))
 (add-hook 'window-setup-hook #'tf-bcp-setup 96)
 (run-at-time 60 nil (lambda () (tf-bcp-finish (format "量測逾時 %s" tf-bcp-stage))))

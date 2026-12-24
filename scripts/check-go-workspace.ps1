@@ -4,49 +4,7 @@ $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules"
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
-# 以單一錯誤代碼回報可預期的拒絕，其餘例外由呼叫端依結束碼處理。
-function Stop-PathCheck([string]$Reason) {
-    [Console]::Write((ConvertTo-Json -InputObject @($Reason) -Compress))
-    exit 0
-}
-
-# 拒絕裝置路徑、空區段、相對路徑及 FindFirstFileW 的搜尋字元。
-function Test-LocalName([string]$Name) {
-    return $Name -cmatch '^[A-Za-z]:/[^/]+(/[^/]+)*$' -and
-        $Name.Substring(3) -notmatch '[\\:*?"<>|\x00-\x1f\x7f]|[. ](/|$)'
-}
-
-# 磁碟代號須直接對應本機固定磁碟，排除替代磁碟機與網路映射。
-function Test-LocalVolume([string]$Drive) {
-    $device = [Text.StringBuilder]::new(32768)
-    $length = [GoPath]::QueryDosDeviceW($Drive, $device, $device.Capacity)
-    return $length -gt 0 -and $device.ToString() -match '^\\Device\\HarddiskVolume[0-9]+$' -and
-        [IO.DriveInfo]::new($Drive).DriveType -eq [IO.DriveType]::Fixed
-}
-
-# 只在已檢查的父目錄中查詢一個名稱，遇到改指其他位置的重解析點就停止。
-function Read-PathEntry([string]$Parent, [string]$Name, [string]$Prefix = '') {
-    $entry = [GoPath]::Read("$Parent\$Name")
-    if ($null -eq $entry) { return $null }
-    if (($entry.flags -band [IO.FileAttributes]::ReparsePoint) -and ($entry.tag -band 0x20000000)) {
-        Stop-PathCheck "${Prefix}link"
-    }
-    if (!$entry.name.Equals($Name, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck "${Prefix}short" }
-    return $entry
-}
-
-# 核對完整路徑，收集專案根各段的備用短名。
-function Get-ProjectAliases([string[]]$Parts, [int]$RootLength) {
-    $parent = $Parts[0]
-    for ($i = 1; $i -lt $Parts.Length; $i++) {
-        $entry = Read-PathEntry $parent $Parts[$i]
-        if ($null -eq $entry) { Stop-PathCheck missing }
-        $directory = [bool]($entry.flags -band [IO.FileAttributes]::Directory)
-        if ($directory -ne ($i -lt $Parts.Length - 1)) { Stop-PathCheck type }
-        if ($i -lt $RootLength) { [string]$entry.alt }
-        $parent = "$parent\$($Parts[$i])"
-    }
-}
+. (Join-Path $PSScriptRoot 'workspace-paths.ps1')
 
 # 層數以專案根為零。即使先找到 go.mod，仍須確認上層沒有 go.work。
 function Get-ModuleDepth([string[]]$Parts, [int]$RootLength) {
@@ -64,24 +22,6 @@ function Get-ModuleDepth([string[]]$Parts, [int]$RootLength) {
     return $depth
 }
 
-# 核對工具的完整路徑。只有不存在可回傳 false，其他不合規情形立即停止。
-function Test-ToolPath([string]$Name, [string]$Kind, [string]$Tool) {
-    if (!(Test-LocalName $Name) -or $Name.Contains(';')) { Stop-PathCheck "$Tool-path" }
-    if ($Name.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck "$Tool-project" }
-    $segments = $Name.Split('/')
-    if (!(Test-LocalVolume $segments[0])) { Stop-PathCheck "$Tool-drive" }
-    $parent = $segments[0]
-    for ($i = 1; $i -lt $segments.Length; $i++) {
-        $entry = Read-PathEntry $parent $segments[$i] "$Tool-"
-        if ($null -eq $entry) { return $false }
-        $directory = [bool]($entry.flags -band [IO.FileAttributes]::Directory)
-        $expected = $i -lt $segments.Length - 1 -or $Kind -eq 'directory'
-        if ($directory -ne $expected) { Stop-PathCheck "$Tool-type" }
-        $parent = "$parent\$($segments[$i])"
-    }
-    return $true
-}
-
 # 使用者指定的位置優先。只允許語言服務本身的檔名。
 function Get-GoplsPath {
     $name = $env:TRACEFORGE_GOPLS
@@ -97,7 +37,7 @@ function Get-ScoopGo {
     $folder = "$env:USERPROFILE/scoop/apps/go".Replace('\', '/')
     if (!(Test-ToolPath $folder directory go)) { Stop-PathCheck go-missing }
     $link = "$folder/current".Replace('/', '\')
-    $entry = [GoPath]::Read($link)
+    $entry = [WorkspacePath]::Read($link)
     if ($null -eq $entry) { Stop-PathCheck go-missing }
     # IO_REPARSE_TAG_MOUNT_POINT 的無號值為 0xA0000003。
     if ($entry.tag -ne 2684354563 -or !($entry.flags -band [IO.FileAttributes]::Directory)) {
@@ -141,43 +81,7 @@ if (!$root.EndsWith('/') -or !(Test-LocalName $root.Substring(0, $root.Length - 
     !(Test-LocalName $file) -or !$file.EndsWith('.go', [StringComparison]::OrdinalIgnoreCase) -or
     !$file.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck path }
 
-Add-Type -TypeDefinition @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public static class GoPath {
-    // WIN32_FIND_DATAW 的原生欄位順序及固定字元數。
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct Entry {
-        public uint flags;
-        public System.Runtime.InteropServices.ComTypes.FILETIME creation, access, write;
-        public uint high, low, tag, reserved;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string name;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
-        public string alt;
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-    public static extern uint QueryDosDeviceW(string drive, StringBuilder device, uint length);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-    private static extern IntPtr FindFirstFileW(string path, out Entry data);
-    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
-    private static extern bool FindClose(IntPtr handle);
-    // 只有檔名不存在可當成沒有模組檔，其他錯誤一律終止查詢。
-    public static Entry? Read(string path) {
-        Entry data;
-        var handle = FindFirstFileW(@"\\?\" + path, out data);
-        if (handle == new IntPtr(-1)) {
-            int code = Marshal.GetLastWin32Error();
-            if (code == 2) return null;
-            throw new System.ComponentModel.Win32Exception(code);
-        }
-        FindClose(handle);
-        return data;
-    }
-}
-'@
-
+Initialize-WorkspacePath
 $parts = $file.Split('/')
 if (!(Test-LocalVolume $parts[0])) { Stop-PathCheck drive }
 $rootLength = $root.Split('/').Length - 1

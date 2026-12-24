@@ -133,7 +133,8 @@
 (defvar traceforge-test-lsp-checks nil "實際啟動的工作區檢查腳本。")
 (defvar traceforge-test-lsp-since nil "開始等待語言服務的時間。")
 (defvar traceforge-test-lsp-answered nil "是否已在首次詢問執行指定的回答。")
-(defconst traceforge-test-lsp-late '("traceforge-go-workspace" "traceforge-go-lsp")
+(defconst traceforge-test-lsp-late
+  '("traceforge-go-workspace" "traceforge-go-lsp" "traceforge-workspace" "traceforge-service")
   "不屬於啟動核心的模組。")
 
 (defun traceforge-test-lsp-process (child)

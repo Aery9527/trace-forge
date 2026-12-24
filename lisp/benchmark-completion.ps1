@@ -36,7 +36,7 @@ function Get-CompletionRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
-        scripts/check-go-workspace.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el lisp/benchmark-completion.*
+        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el lisp/benchmark-completion.*
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -48,7 +48,7 @@ function New-CompletionWorkspace {
     foreach ($dir in $scripts, "$temp/lisp", "$temp/native", $project, $packages) {
         [void][IO.Directory]::CreateDirectory($dir)
     }
-    Copy-Item -LiteralPath "$repo/scripts/start.ps1","$repo/scripts/check-go-workspace.ps1" -Destination $scripts
+    Copy-Item -LiteralPath "$repo/scripts/start.ps1","$repo/scripts/check-go-workspace.ps1","$repo/scripts/workspace-paths.ps1" -Destination $scripts
     Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
     Copy-Item -LiteralPath "$runtime/packages/go-mode-1.6.0" -Recurse -Destination $packages
     Copy-Item -LiteralPath "$source/completion-1.3.1-1.5.4" -Recurse -Destination $packages

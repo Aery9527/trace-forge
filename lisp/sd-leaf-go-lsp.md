@@ -2,14 +2,13 @@
 
 - `parts`:
 - `depends`:
-    - [工作台](sd-leaf-workbench.md): 辨認目前專案已開啟的文件分頁。
-    - [專案信任提示](sd-leaf-trust-ui.md): 識別本視窗內連續信任的期間。
+    - [Eglot 連線](sd-leaf-service.md): 管理連線生命週期、文件接管和診斷。
     - [Go 模組目錄檢查](sd-leaf-go-workspace.md): 取得可用的模組位置和兩個工具，取消未完成的檢查。
 - `tags`:
 
 ## 職責與邊界
 
-管理工作台內 Go 程式碼的 Eglot 連線、接管狀態與診斷。只啟動本機的 gopls，不安裝工具、不調整系統設定。呼叫端決定何時要求連線及何時撤銷。模組不負責詢問是否信任專案。
+以 Go 來源條件、模組檢查、行程環境和 gopls 初始化選項設定共用 Eglot 連線，提供工作台的 Go 操作入口。首次載入時從同一目錄載入共用連線模組，已載入時略過。只啟動本機的 gopls，不安裝工具、不調整系統設定。呼叫端決定何時要求連線及何時撤銷。模組不負責詢問是否信任專案。
 
 ## 資料流
 
@@ -33,7 +32,7 @@ flowchart LR
 - `traceforge-go-lsp-start` 對目前工作台中的 Go 分頁請求工作區檢查。在非同步結果有效且分頁與信任識別子仍相符時才加入服務。不呼叫互動式連線或延後到下一次操作才決定範圍。
 - `traceforge-go-lsp-status` 回傳目前文件的狀態。沒有結果時為 nil，包含檢查尚未回報的期間。握手期間為 `starting`，完成連線後為 `ready`，拒絕或連線失敗時為原因字串。完成握手不保證模組可成功載入。
 - `traceforge-go-lsp-server` 供查詢端取得目前分頁已接管的服務。只接受同一信任期間、同名且仍屬於工作台的 Go 文件，連線必須已就緒且仍在運行。未接管時不查詢版本控制專案。無法取得時回傳原因字串，不發起連線。
-- 工作區檢查完成、連線就緒或中斷時，更新狀態後執行無參數的 `traceforge-go-lsp-state-hook`。接收端須重新查詢關注的文件。接收端的錯誤或取消不影響其他接收端與連線清理。
+- 工作區檢查完成、連線就緒、失敗或意外中斷時，更新狀態後執行無參數的 `traceforge-go-lsp-state-hook`。接收端須重新查詢關注的文件。接收端的錯誤或取消不影響其他接收端與連線清理。
 - `traceforge-go-lsp-stop` 取消所有由此模組管理的檢查並停止所有自有服務。可以重複呼叫。信任變動與工作台切換由呼叫端通知。
 - 同一信任期間、同一模組目錄的文件共用一個行程。每份文件都要個別檢查，只有核准的文件可以在 Eglot 查詢時取得該 project 身份。關閉最後一份文件仍保留行程。重新載入同一 Go 文件保留歸屬，切換到其他主模式後失去歸屬。已歸屬的文件改名時先停止該模組的服務，避免直接送出新檔名。
 - 加入服務前，若 Eglot 已替目前文件選定服務，保留原服務並拒絕加入。僅有其他自有 Go 模組連線、沒有服務或只剩空登記時，未核准的分頁無法取得自有模組身分。此時若無文件快取、也未啟用跳轉檔案接管，不查詢版本控制專案。這項判斷依賴 Emacs 31.1 的 `eglot--cached-server`、`eglot--servers-by-project` 與 `eglot-current-server` 的查詢來源，升級時須重驗。
@@ -42,7 +41,7 @@ flowchart LR
 
 ## 執行環境
 
-- 在建立專用資料前，以 `traceforge-go-workspace-coding` 核對模組目錄、兩個工具的完整路徑、專用資料目錄和要沿用的 Windows 路徑變數。讀取 Windows 路徑變數和傳送子行程環境時使用系統字碼頁，沒有對應編碼時只接受 ASCII。無法表示時指出項目，不顯示環境變數值，保留編輯且不建立服務行程。資料進入 Emacs 前已被替換的字元無法還原。
+- 在建立專用資料前，由連線模組呼叫 `traceforge-workspace-coding` 核對模組目錄、兩個工具的完整路徑、專用資料目錄和要沿用的 Windows 路徑變數。讀取 Windows 路徑變數和傳送子行程環境時使用系統字碼頁，沒有對應編碼時只接受 ASCII。無法表示時指出項目，不顯示環境變數值，保留編輯且不建立服務行程。資料進入 Emacs 前已被替換的字元無法還原。
 - 啟動 gopls 時使用模組目錄和工作區檢查提供的完整路徑，PATH 只包含 Go 的 bin 目錄。僅保留必要的 Windows 目錄與使用者位置，設定 `PATHEXT=.EXE` 及 `NoDefaultCurrentDirectoryInExePath=1`，避免 Go 從工作目錄選取同名程式。Windows 及 Emacs 可另行補入變數。
 - 將子行程的 APPDATA 及 LOCALAPPDATA 指向工作台資料目錄下的 `cache/go/`。啟動前在該處的 `go/telemetry/mode` 建立 [off 設定](https://go.dev/doc/telemetry)。已有檔案時只接受去除前後空白後完全等於 `off` 的內容。無法確認時不啟動。
 - 使用 [Go 環境設定](https://pkg.go.dev/cmd/go#hdr-Environment_variables) `GOENV=off`、`GOFLAGS=-buildvcs=false`、`CGO_ENABLED=0` 與 `GOPACKAGESDRIVER=off`。不沿用使用者的 `go env -w` 設定。預設 GOPATH 由使用者目錄決定。依賴 cgo 或自訂快取位置的專案可能無法完整分析。

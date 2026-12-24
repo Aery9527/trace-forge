@@ -301,6 +301,7 @@
     (let ((locale-coding-system 'utf-8-unix)
           (traceforge-go-workspace-script (expand-file-name tf-gw-script-name base)))
       (copy-file tf-gw-script traceforge-go-workspace-script)
+      (copy-file (expand-file-name "workspace-paths.ps1" (file-name-directory tf-gw-script)) base)
       (tf-gw-write (expand-file-name tf-gw-mod root))
       (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
         (if (and (coding-system-p coding)
@@ -318,6 +319,7 @@
           (traceforge-go-workspace-script
            (expand-file-name (concat tf-gw-unavailable ".ps1") base)))
       (copy-file tf-gw-script traceforge-go-workspace-script)
+      (copy-file (expand-file-name "workspace-paths.ps1" (file-name-directory tf-gw-script)) base)
       (tf-gw-no-process))
     (setq tf-gw-events nil)
     (tf-gw-write (expand-file-name tf-gw-mod root))
@@ -364,6 +366,7 @@
           (traceforge-go-workspace-script
            (expand-file-name (concat tf-gw-unavailable ".ps1") base)))
       (copy-file tf-gw-script traceforge-go-workspace-script)
+      (copy-file (expand-file-name "workspace-paths.ps1" (file-name-directory tf-gw-script)) base)
       (pcase-let ((`(,read . ,write) (tf-gw-argument-coding)))
         (should (eq read 'binary))
         (should (eq (coding-system-base write) 'utf-8))))))

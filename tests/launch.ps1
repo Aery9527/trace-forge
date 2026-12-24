@@ -28,6 +28,7 @@ function Initialize-LaunchFixture {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/workspace-paths.ps1') -Destination $suite
     [void][IO.Directory]::CreateDirectory("$temp/native")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../native/traceforge-shift.el') -Destination "$temp/native"
     [void][IO.Directory]::CreateDirectory("$temp/lisp")
@@ -49,7 +50,8 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
-    foreach ($module in 'traceforge-lsp.el','traceforge-go-workspace.el','traceforge-go-lsp.el',
+    foreach ($module in 'traceforge-lsp.el','traceforge-workspace.el','traceforge-service.el',
+                          'traceforge-go-workspace.el','traceforge-go-lsp.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }

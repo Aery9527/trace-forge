@@ -274,7 +274,7 @@
   (setq tf-bc-timer (run-at-time 0.1 0.1 #'tf-bc-poll)))
 
 (with-eval-after-load 'traceforge-go-lsp
-  (advice-add 'traceforge-go-lsp--connect :before
+  (advice-add 'traceforge-service--connect :before
               (lambda (_link tools) (setq tf-bc-tools tools))))
 (add-hook 'window-setup-hook #'tf-bc-setup 96)
 (run-at-time 60 nil (lambda () (tf-bc-finish (format "量測逾時 %s" tf-bc-stage))))

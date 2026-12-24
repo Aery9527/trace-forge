@@ -25,14 +25,19 @@ function Test-PathRedirect($Entry) {
     return ($Entry.flags -band [IO.FileAttributes]::ReparsePoint) -and ($Entry.tag -band 0x20000000)
 }
 
+# 核對原生查詢結果，不跟隨連結或接受短檔名。
+function Get-EntryProblem($Entry, [string]$Name) {
+    if ($null -eq $Entry) { return 'missing' }
+    if (Test-PathRedirect $Entry) { return 'link' }
+    if (!$Entry.name.Equals($Name, [StringComparison]::OrdinalIgnoreCase)) { return 'short' }
+    return $null
+}
+
 # 只在已檢查的父目錄中查詢一個名稱，遇到改指其他位置的重解析點就停止。
-function Read-PathEntry([string]$Parent, [string]$Name, [string]$Prefix = '') {
+function Read-PathEntry([string]$Parent, [string]$Name) {
     $entry = [WorkspacePath]::Read("$Parent\$Name")
-    if ($null -eq $entry) { return $null }
-    if (Test-PathRedirect $entry) {
-        Stop-PathCheck "${Prefix}link"
-    }
-    if (!$entry.name.Equals($Name, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck "${Prefix}short" }
+    $problem = Get-EntryProblem $entry $Name
+    if ($problem -and $problem -ne 'missing') { Stop-PathCheck $problem }
     return $entry
 }
 
@@ -49,21 +54,30 @@ function Get-ProjectAliases([string[]]$Parts, [int]$RootLength) {
     }
 }
 
-# 核對工具的完整路徑。只有不存在可回傳 false，其他不合規情形立即停止。
-function Test-ToolPath([string]$Name, [string]$Kind, [string]$Tool) {
-    if (!(Test-LocalName $Name) -or $Name.Contains(';')) { Stop-PathCheck "$Tool-path" }
-    if ($Name.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck "$Tool-project" }
+# 核對一個工具候選，交由呼叫端決定是否繼續查詢。
+function Get-ToolPathProblem([string]$Name, [string]$Kind) {
+    if (!(Test-LocalName $Name) -or $Name.Contains(';')) { return 'path' }
+    if ($Name.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { return 'project' }
     $segments = $Name.Split('/')
-    if (!(Test-LocalVolume $segments[0])) { Stop-PathCheck "$Tool-drive" }
+    if (!(Test-LocalVolume $segments[0])) { return 'drive' }
     $parent = $segments[0]
     for ($i = 1; $i -lt $segments.Length; $i++) {
-        $entry = Read-PathEntry $parent $segments[$i] "$Tool-"
-        if ($null -eq $entry) { return $false }
+        $entry = [WorkspacePath]::Read("$parent\$($segments[$i])")
+        $problem = Get-EntryProblem $entry $segments[$i]
+        if ($problem) { return $problem }
         $directory = [bool]($entry.flags -band [IO.FileAttributes]::Directory)
         $expected = $i -lt $segments.Length - 1 -or $Kind -eq 'directory'
-        if ($directory -ne $expected) { Stop-PathCheck "$Tool-type" }
+        if ($directory -ne $expected) { return 'type' }
         $parent = "$parent\$($segments[$i])"
     }
+    return $null
+}
+
+# 只有項目不存在時回傳假，其他不合規情形立即停止。
+function Test-ToolPath([string]$Name, [string]$Kind, [string]$Tool) {
+    $problem = Get-ToolPathProblem $Name $Kind
+    if ($problem -eq 'missing') { return $false }
+    if ($problem) { Stop-PathCheck "$Tool-$problem" }
     return $true
 }
 

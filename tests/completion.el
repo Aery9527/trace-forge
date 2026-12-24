@@ -354,6 +354,27 @@
       (should (equal (buffer-string) (concat tf-cp-start "i")))
       (tf-cp-hidden))))
 
+(ert-deftest tf-cp-continue-disconnect ()
+  "續打中解除接管不留下內部錯誤與鍵位，重新連線後可再次補全。"
+  (tf-cp
+    (tf-cp-open)
+    (let ((tf-cp-delay 5) (tf-cp-send (lambda () (tf-cp-reject t))) shown)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args)
+                   (when (and format (not inhibit-message)) (push (cons format args) shown)))))
+        (tf-cp-keys "i"))
+      (tf-cp-hidden)
+      (should (equal (buffer-string) (concat tf-cp-start "i")))
+      (should-not company-mode)
+      (should-not company-my-keymap)
+      (should-not (local-variable-p 'company-emulation-alist))
+      (should-not shown))
+    (setq tf-cp-server (make-instance 'jsonrpc-connection :name tf-cp-project))
+    (tf-cp-open)
+    (tf-cp-keys [down return])
+    (should (equal (buffer-string) "fmt.Printf"))
+    (tf-cp-hidden)))
+
 (ert-deftest tf-cp-invalidated ()
   "套用前即使游標及長度相同也須檢查文件版本、服務與信任期間。"
   (dolist (event '(edit position trust server))

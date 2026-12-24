@@ -132,7 +132,11 @@
   (unless (input-pending-p)
     (let ((inhibit-redisplay nil)) (redisplay)))
   (when-let* ((state (traceforge-completion--state)))
-    (let ((result (traceforge-completion--request args)))
+    (let ((continuing company-candidates)
+          (result (traceforge-completion--request args)))
+      ;; 解除接管會清除 Company 的前綴位置，不能繼續用它判斷續打是否成功。
+      (when (and continuing (not traceforge-completion--saved))
+        (throw 'interrupted 'new-input))
       (cond
        ;; 斷線時 Eglot 可能已解除接管，不能用狀態變更蓋掉服務錯誤。
        ((stringp traceforge-completion--reason) nil)

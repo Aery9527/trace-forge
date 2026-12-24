@@ -232,6 +232,37 @@
                                          (should-error (traceforge-completion-basic) :type 'user-error))))
       (tf-cp-hidden))))
 
+(defun tf-cp-colors ()
+  "核對候選四種樣式與目前的主題及編輯器配色相符。"
+  (let ((child company-childframe--frame))
+    (should (equal (face-background 'company-tooltip child) (face-background 'header-line nil t)))
+    (should (equal (face-foreground 'company-tooltip child) (face-foreground 'header-line nil t)))
+    (should (equal (face-background 'company-tooltip-selection child) (face-background 'highlight nil t)))
+    (should (equal (face-foreground 'company-tooltip-annotation child) (face-foreground 'minibuffer-prompt nil t)))
+    (should (equal (face-foreground 'company-tooltip-common child) (face-foreground 'font-lock-keyword-face nil t)))))
+
+(ert-deftest tf-cp-theme ()
+  "清單關閉後切換主題及配色，重新開啟時也要修正子視窗被重設的樣式。"
+  (tf-cp
+    (tf-cp-open)
+    (tf-cp-colors)
+    (let ((original (face-background 'header-line nil t)))
+      (tf-cp-keys [escape])
+      (unwind-protect
+          (progn
+            (traceforge-appearance-preview '(:theme "Islands Light" :scheme "Light"))
+            (should-not (equal original (face-background 'header-line nil t)))
+            (tf-cp-open)
+            (tf-cp-colors)
+            (tf-cp-keys [escape])
+            (set-face-attribute 'company-tooltip company-childframe--frame :background original)
+            (tf-cp-open)
+            (tf-cp-colors)
+            (tf-cp-keys [escape]))
+        (traceforge-appearance-cancel)))
+    (tf-cp-open)
+    (tf-cp-colors)))
+
 (ert-deftest tf-cp-timeout ()
   "無新輸入也能在三秒左右取消請求，停等上限不能仰賴 jsonrpc 預設。"
   (tf-cp

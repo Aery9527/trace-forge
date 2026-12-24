@@ -148,6 +148,34 @@
           (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))
       (should-not (tf-wb-navigate)))))
 
+(ert-deftest tf-workbench-error-menu ()
+  "前後錯誤在歷史和宣告之間，錯誤說明沒有主選單入口。"
+  (tf-workspace t
+    (let ((state (traceforge-actions-snapshot))
+          (ids '("GotoPreviousError" "GotoImplementation" "GotoTypeDeclaration"
+                 "GotoDeclaration" "Forward" "Back" "ShowErrorDescription" "GotoNextError"))
+          (next '("Navigate" "Next Highlighted Error")))
+      (unwind-protect
+          (progn
+            (dolist (id ids)
+              (traceforge-actions-register id #'ignore
+                                           (pcase id
+                                             ("GotoNextError" '(:keys ("<f2>")))
+                                             ("GotoPreviousError" '(:keys ("S-<f2>"))))))
+            (should (equal (mapcar #'car (cdr (tf-wb-navigate)))
+                           '("Back" "Forward" "Next Highlighted Error" "Previous Highlighted Error"
+                             "Declaration or Usages" "Implementation(s)" "Type Declaration")))
+            (should (equal "F2" (tf-wb-hint next)))
+            (should (equal "Shift+F2" (tf-wb-hint '("Navigate" "Previous Highlighted Error"))))
+            (traceforge-actions-copy "錯誤導覽")
+            (traceforge-actions-bind "GotoNextError" '("C-<f8>"))
+            (should (equal "Ctrl+F8" (tf-wb-hint next)))
+            (traceforge-actions-bind "GotoNextError" nil)
+            (should (string-empty-p (or (tf-wb-hint next) ""))))
+        (traceforge-actions-restore state)
+        (mapc #'traceforge-actions-unregister ids))
+      (should-not (tf-wb-navigate)))))
+
 (ert-deftest tf-workbench-code-menu ()
   "依註冊狀態建立 Edit、Navigate 群組，選單順序不受註冊順序影響。"
   (tf-workspace t

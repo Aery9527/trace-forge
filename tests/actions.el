@@ -551,6 +551,14 @@
   (should (equal "Find Usages" (traceforge-actions-name "FindUsages")))
   (should (equal "Alt+F7" (traceforge-actions-key-name "M-<f7>"))))
 
+(ert-deftest tf-actions-error-labels ()
+  "在動作搜尋和鍵位設定顯示錯誤導覽的名稱與 Windows 鍵位。"
+  (dolist (row '(("GotoNextError" "Next Highlighted Error" "<f2>" "F2")
+                 ("GotoPreviousError" "Previous Highlighted Error" "S-<f2>" "Shift+F2")
+                 ("ShowErrorDescription" "Error Description" "C-<f1>" "Ctrl+F1")))
+    (should (equal (traceforge-actions-name (car row)) (nth 1 row)))
+    (should (equal (traceforge-actions-key-name (nth 2 row)) (nth 3 row)))))
+
 (ert-deftest tf-actions-code-names ()
   "用法、實作和型別宣告的完整名稱與鍵位標籤。"
   (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")

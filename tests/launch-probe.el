@@ -43,6 +43,10 @@
             (traceforge-test-default-keys
              `((,goto "C-b") (,goto "C-<mouse-1>") (,goto "<mouse-2>")))
             :usages (traceforge-test-action-key "FindUsages" "M-<f7>")
+            :nextError (traceforge-test-action-key "GotoNextError" "<f2>")
+            :previousError (traceforge-test-action-key "GotoPreviousError" "S-<f2>")
+            :describe (traceforge-test-action-key "ShowErrorDescription" "C-<f1>")
+            :flymake (featurep 'flymake)
             :locations
             (traceforge-test-default-keys
              '(("ShowUsages" "C-M-<f7>") ("GotoImplementation" "C-M-b")
@@ -368,14 +372,14 @@
                                (eq (get-text-property (point-min) 'face) 'font-lock-keyword-face))))))
 
 (defun traceforge-test-position-reasons ()
-  "在停用連線案例確認四個位置動作會提示而不送出要求。"
+  "在停用連線案例確認七個程式導覽動作會提示而不送出要求。"
   (when (and (equal traceforge-test-lsp-case "code-off") (bound-and-true-p traceforge-code-mode))
     (cl-every (lambda (key)
                 (message nil)
                 (call-interactively (key-binding (kbd key)))
                 (and (equal (current-message) "語言服務自動啟動已停用")
                      (not (traceforge-lsp-query-active-p))))
-              '("M-<f7>" "C-M-<f7>" "C-M-b" "C-S-b"))))
+              '("M-<f7>" "C-M-<f7>" "C-M-b" "C-S-b" "<f2>" "S-<f2>" "C-<f1>"))))
 
 (defun traceforge-test-code-off ()
   "只在專用的停用案例實際查詢並輸入一字，隨後還原測試檔。"

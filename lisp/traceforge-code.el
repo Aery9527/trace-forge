@@ -10,6 +10,19 @@
 (require 'traceforge-usages)
 (require 'thingatpt)
 
+(defvar flymake-wrap-around)
+(declare-function flymake-diagnostics "flymake" (&optional beg end))
+(declare-function flymake-running-backends "flymake" ())
+(declare-function flymake-disabled-backends "flymake" ())
+(declare-function flymake-reporting-backends "flymake" ())
+(declare-function flymake-goto-next-error "flymake" (&optional n filter interactive))
+(declare-function flymake-diagnostic-message "flymake" (diag))
+(declare-function flymake-diagnostic-type "flymake" (diag))
+
+(defconst traceforge-code--problem-duration 30 "診斷說明停留的最長秒數。")
+(defconst traceforge-code--problem-columns 100 "診斷說明單行欄數上限。")
+(defconst traceforge-code--problem-lines 10 "診斷說明行數上限。")
+
 (defconst traceforge-code--commands
   '(("GotoDeclaration" traceforge-code-declaration :context editor
      :keys ("C-b" "C-<mouse-1>" "<mouse-2>"))
@@ -19,6 +32,9 @@
      :keys ("C-M-b" "C-M-<mouse-1>"))
     ("GotoTypeDeclaration" traceforge-code-type-declaration :context editor
      :keys ("C-S-b" "C-S-<mouse-1>"))
+    ("GotoNextError" traceforge-code-next-error :context editor :keys ("<f2>"))
+    ("GotoPreviousError" traceforge-code-previous-error :context editor :keys ("S-<f2>"))
+    ("ShowErrorDescription" traceforge-code-error-description :context editor :keys ("C-<f1>"))
     ("Back" traceforge-navigation-back :keys ("C-M-<left>" "<mouse-4>"))
     ("Forward" traceforge-navigation-forward :keys ("C-M-<right>" "<mouse-5>")))
   "程式導覽動作、情境與預設快捷鍵。")
@@ -74,28 +90,57 @@
     (remove-hook 'pre-command-hook #'traceforge-code--hide)
     (x-hide-tip)))
 
-(defun traceforge-code--style (xy text)
-  "以正文起點與游標相對座標 XY 計算 TEXT 的提示位置與配色。"
+(defun traceforge-code--problem-position (x y text)
+  "在工作區內靠近螢幕座標 X、Y 顯示 TEXT，沒有足夠空間則回傳 nil。"
+  (pcase-let* ((`(,left ,top ,width ,height) (alist-get 'workarea (frame-monitor-attributes)))
+               (margin (* 4 traceforge-code--padding))
+               (rightmost (- (+ left width) margin (string-pixel-width text)))
+               (lines (1+ (cl-count ?\n text)))
+               (pixels (+ margin (* (frame-char-height) lines)))
+               (above (- y traceforge-code--gap))
+               (below (+ y (frame-char-height) traceforge-code--gap))
+               (bottom (+ top height))
+               (vertical (cond ((<= (+ top pixels) above bottom) (cons 'bottom above))
+                               ((<= top below (- bottom pixels)) (cons 'top below)))))
+    (when (and vertical (<= left rightmost))
+      (list (cons 'left (max left (min x rightmost))) vertical))))
+
+(defun traceforge-code--style (xy text detail)
+  "依游標相對座標 XY 計算 TEXT 的位置與配色。DETAIL 表示多行診斷說明。"
   ;; pos-visible-in-window-p 已含分頁高度，不能再加到正文起點。
   (let* ((edges (window-absolute-body-pixel-edges))
          (x (+ (car edges) (car xy)))
          (y (+ (cadr edges) (cdr xy)))
-         (width (+ (string-pixel-width text) (* 4 traceforge-code--padding)))
-         (side (if (> (+ x width) (nth 2 edges)) 'right 'left)))
-    (list (cons side x) (cons 'bottom (- y traceforge-code--gap))
-          (cons 'internal-border-width traceforge-code--padding)
-          (cons 'background-color (face-background 'mode-line nil t))
-          (cons 'foreground-color (face-foreground 'default nil t)))))
+         (position
+          (if detail (traceforge-code--problem-position x y text)
+            (let* ((width (+ (string-pixel-width text) (* 4 traceforge-code--padding)))
+                   (side (if (> (+ x width) (nth 2 edges)) 'right 'left)))
+              (list (cons side x) (cons 'bottom (- y traceforge-code--gap)))))))
+    (when position
+      (append position
+              (list (cons 'internal-border-width traceforge-code--padding)
+                    (cons 'background-color (face-background 'mode-line nil t))
+                    (cons 'foreground-color (face-foreground 'default nil t)))))))
 
-(defun traceforge-code--hint (text)
-  "在游標上方顯示 TEXT，取不到座標或無法顯示時改用訊息區。"
+(defun traceforge-code--show-tip (text style detail)
+  "以 STYLE 顯示 TEXT。DETAIL 決定診斷說明所需的尺寸及閱讀時間。"
+  ;; Windows 預設再次以 80 欄換行。預留寬字空間，實際視窗仍隨文字縮小。
+  (let ((x-max-tooltip-size
+         (if detail (cons (* 2 traceforge-code--problem-columns)
+                          (1+ traceforge-code--problem-lines))
+           x-max-tooltip-size))
+        (duration (if detail traceforge-code--problem-duration traceforge-code--duration)))
+    (x-show-tip text nil style duration)
+    (add-hook 'pre-command-hook #'traceforge-code--hide)
+    t))
+
+(defun traceforge-code--hint (text &optional detail)
+  "顯示 TEXT，DETAIL 表示需要較長閱讀時間的說明。無法定位或顯示時改用訊息區。"
   (or (condition-case nil
           (when-let* ((pos (posn-at-point))
-                      (xy (posn-x-y pos)))
-            (x-show-tip text nil (traceforge-code--style xy text)
-                        traceforge-code--duration)
-            (add-hook 'pre-command-hook #'traceforge-code--hide)
-            t)
+                      (xy (posn-x-y pos))
+                      (style (traceforge-code--style xy text detail)))
+            (traceforge-code--show-tip text style detail))
         (error nil))
       (message "%s" text)))
 
@@ -133,7 +178,7 @@
     (traceforge-navigation-mode -1)))
 
 (define-minor-mode traceforge-code-mode
-  "提供工作台的宣告、用法、實作、型別宣告、返回與前進命令。"
+  "提供工作台的宣告、用法、實作、型別宣告、錯誤導覽、返回與前進命令。"
   :global t :group 'editing
   (cond
    ((not traceforge-code-mode) (traceforge-code--disable))
@@ -355,6 +400,119 @@
   "查詢目前符號的型別宣告。"
   (interactive)
   (traceforge-code--invoke 'typeDefinition #'traceforge-code-type-declaration))
+
+(defun traceforge-code--severity (diagnostic)
+  "取得 DIAGNOSTIC 的 Flymake 等級值，含 Eglot 指定的分類。"
+  (let ((type (flymake-diagnostic-type diagnostic)))
+    (or (get type 'severity)
+        (get (get type 'flymake-category) 'severity)
+        (get 'flymake-error 'severity))))
+
+(defun traceforge-code--more-severe (first second)
+  "從 FIRST 與 SECOND 取嚴重等級較高的診斷。"
+  (if (< (traceforge-code--severity first) (traceforge-code--severity second)) second first))
+
+(defun traceforge-code--destination (step type)
+  "依 STEP 方向找 TYPE 同級的問題，回傳可存取位置，保留目前游標。"
+  (save-excursion
+    ;; 跨界診斷起點早於縮限起點，反向巡覽須從範圍末端環繞。
+    (when (and (< step 0) (= (point) (point-min))) (goto-char (point-max)))
+    (let ((flymake-wrap-around t))
+      (flymake-goto-next-error step (list type)))
+    (point)))
+
+(defun traceforge-code--problem-move (step)
+  "依 STEP 的正負方向前往最嚴重的診斷，有問題時回傳 t。"
+  ;; Flymake 非互動巡覽即使成功也可回傳 nil，先確認級別，避免繼續跳到警告。
+  (when-let* ((all (flymake-diagnostics (point-min) (point-max)))
+              (target (seq-reduce #'traceforge-code--more-severe (cdr all) (car all)))
+              (where (traceforge-code--destination step (flymake-diagnostic-type target))))
+    (unless (= where (point))
+      (goto-char where)
+      (deactivate-mark)
+      (run-hooks 'traceforge-workbench-move-hook)
+      (redisplay t))
+    t))
+
+(defun traceforge-code--problem-line (width)
+  "自目前行首取至多 WIDTH 欄，並前進至下一段的開頭。"
+  (let ((beg (point)))
+    (when (> (move-to-column width) width) (backward-char))
+    (prog1 (buffer-substring-no-properties beg (point))
+      (if (eolp) (forward-line 1) (insert "\n")))))
+
+(defun traceforge-code--problem-wrap (text)
+  "限制 TEXT 的欄數與行數，在省略處加上刪節號。"
+  (let ((width traceforge-code--problem-columns) rows)
+    (with-temp-buffer
+      (insert (substring-no-properties text))
+      (goto-char (point-min))
+      (while (and (not (eobp)) (< (length rows) traceforge-code--problem-lines))
+        (push (traceforge-code--problem-line width) rows))
+      (unless (eobp)
+        (setcar rows (concat (truncate-string-to-width (car rows) (1- width)) "…"))))
+    (string-join (nreverse rows) "\n")))
+
+(defun traceforge-code--explain ()
+  "顯示包含游標或剛好在游標結束的診斷說明。"
+  (let* ((from (max (point-min) (1- (point))))
+         (to (min (point-max) (1+ (point))))
+         (issues (flymake-diagnostics from to))
+         (sorted (sort issues :key #'traceforge-code--severity :reverse t))
+         (texts (delete-dups (mapcar #'flymake-diagnostic-message sorted))))
+    (if texts
+        (traceforge-code--hint (traceforge-code--problem-wrap (string-join texts "\n")) t)
+      (traceforge-code--no-problem nil))))
+
+(defun traceforge-code--check-state ()
+  "只查目前登記的後端，回傳已回報、尚在等候或無結果。"
+  (let ((running (flymake-running-backends))
+        (reported (flymake-reporting-backends))
+        (disabled (flymake-disabled-backends))
+        pending)
+    ;; 由 Emacs 展開局部設定中的 t，不執行檢查函式。
+    (or (run-hook-wrapped
+         'flymake-diagnostic-functions
+         (lambda (backend)
+           (cond
+            ((memq backend reported) (and (memq backend running) 'reported))
+            ((not (memq backend disabled)) (setq pending 'waiting) nil))))
+        pending)))
+
+(defun traceforge-code--unavailable (fallback)
+  "顯示服務未就緒原因，服務仍可用則顯示 FALLBACK。"
+  (let ((server (traceforge-lsp-server)))
+    (message "%s" (if (stringp server) server fallback))))
+
+(defun traceforge-code--no-problem (step)
+  "依檢查狀態提示 STEP 巡覽或原地查看未取得問題的原因。"
+  (pcase (traceforge-code--check-state)
+    ('reported (traceforge-code--hint (if step "No errors found in this file" "游標位置沒有問題")))
+    ('waiting (traceforge-code--hint "Error analysis is in progress"))
+    (_ (traceforge-code--unavailable "沒有可用的錯誤檢查結果"))))
+
+(defun traceforge-code--problem (step)
+  "以 STEP 指定的方向巡覽問題，nil 表示只顯示目前位置的說明。"
+  (unless traceforge-code-mode (user-error "尚未啟用程式導覽"))
+  (cond
+   ((not (bound-and-true-p flymake-mode)) (traceforge-code--unavailable "未啟用錯誤檢查"))
+   ((and step (not (traceforge-code--problem-move step))) (traceforge-code--no-problem step))
+   (t (traceforge-code--explain))))
+
+(defun traceforge-code-next-error ()
+  "跳至下一個錯誤。"
+  (interactive)
+  (traceforge-code--problem 1))
+
+(defun traceforge-code-previous-error ()
+  "跳至上一個錯誤。"
+  (interactive)
+  (traceforge-code--problem -1))
+
+(defun traceforge-code-error-description ()
+  "顯示游標處的診斷說明。"
+  (interactive)
+  (traceforge-code--problem nil))
 
 (provide 'traceforge-code)
 ;;; traceforge-code.el ends here

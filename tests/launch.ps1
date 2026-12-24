@@ -365,6 +365,10 @@ Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供
     $flags = @('-NoPlugins','-NoLsp')
     $editor = Read-LaunchWindow ($flags + $fromFile)
     $tree = Read-LaunchWindow $flags
+    foreach ($item in 'nextError','previousError','describe') {
+        if (!$editor.code.$item -or $tree.code.$item) { throw "錯誤導覽鍵位 $item 應只在編輯區生效" }
+    }
+    if ($editor.code.flymake -or $tree.code.flymake) { throw '啟動時不應載入 Flymake' }
     if (!$editor.code.usages -or $tree.code.usages) { throw 'Alt+F7 應只在編輯區生效' }
     if (!$editor.code.locations -or $tree.code.locations) { throw '用法、實作與型別宣告鍵位或適用範圍錯誤' }
     if (!$editor.code.declaration -or !$editor.code.history -or
@@ -1020,7 +1024,7 @@ Test-LaunchCache '停用自動連線時 Ctrl+B 提示原因且可繼續輸入' {
     $view = Read-LaunchLsp 'code-off' @('-NoLsp','-File',$goFile)
     Assert-LaunchLsp $view 'trusted' -Off
     Assert-LaunchPassive $view
-    if (!$view.positionOff) { throw '用法、實作或型別宣告未提示自動連線已停用' }
+    if (!$view.positionOff) { throw '用法、實作、型別宣告或錯誤導覽未提示自動連線已停用' }
     if (!$view.code.declaration -or $view.codeOff -cne '語言服務自動啟動已停用') {
         throw "Ctrl+B 提示或編輯狀態錯誤 $($view.codeOff)"
     }

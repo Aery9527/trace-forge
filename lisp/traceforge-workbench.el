@@ -900,7 +900,9 @@
   (assoc traceforge-workbench--settings-id (traceforge-actions-catalog)))
 
 (defconst traceforge-workbench--navigate
-  '(("Back" . "Back") ("Forward" . "Forward") ("GotoDeclaration" . "Declaration or Usages")
+  '(("Back" . "Back") ("Forward" . "Forward")
+    ("GotoNextError" . "Next Highlighted Error") ("GotoPreviousError" . "Previous Highlighted Error")
+    ("GotoDeclaration" . "Declaration or Usages")
     ("GotoImplementation" . "Implementation(s)") ("GotoTypeDeclaration" . "Type Declaration"))
   "依選單順序列出動作與導覽標籤。")
 

@@ -1176,6 +1176,363 @@
     (should (= 2 (caar tf-code-requests)))
     (should (eq tf-code-reference (cadar tf-code-requests)))))
 
+(defconst tf-code-problem-actions
+  '(("GotoNextError" "<f2>" traceforge-code-next-error)
+    ("GotoPreviousError" "S-<f2>" traceforge-code-previous-error)
+    ("ShowErrorDescription" "C-<f1>" traceforge-code-error-description))
+  "錯誤導覽預設鍵與直接執行的命令。")
+
+(ert-deftest tf-code-problem-bindings ()
+  "編輯區直接按 F2 不等後續按鍵，可解除、重綁或停用。"
+  (tf-code-workspace
+    (let ((native (key-binding [f2])))
+      (traceforge-code-mode 1)
+      (traceforge-actions-copy tf-code-profile)
+      (pcase-dolist (`(,id ,key ,command) tf-code-problem-actions)
+        (should (eq 'editor (cdr (assoc id (traceforge-actions-catalog)))))
+        (should (equal (traceforge-actions-keys id) (list key)))
+        (should (eq (key-binding (kbd key)) command))
+        (traceforge-actions-bind id nil)
+        (should-not (eq (key-binding (kbd key)) command))
+        (traceforge-actions-bind id '("C-k C-j"))
+        (should (eq (key-binding (kbd "C-k C-j")) command))
+        (traceforge-actions-reset id))
+      (traceforge-code-mode -1)
+      (should (eq (key-binding [f2]) native))
+      (dolist (entry tf-code-problem-actions)
+        (should-not (assoc (car entry) (traceforge-actions-catalog)))
+        (should-error (call-interactively (nth 2 entry)) :type 'user-error)))))
+
+(ert-deftest tf-code-problem-conflict ()
+  "保留舊方案並說明新預設鍵與既有動作的衝突。"
+  (dolist (row tf-code-problem-actions)
+    (tf-code-workspace
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind "EditorDuplicate" (list (cadr row)))
+      (let* ((path (traceforge-settings--file))
+             (raw (traceforge-settings--preference-bytes (traceforge-actions-snapshot) [])))
+        (traceforge-settings--save path raw)
+        (traceforge-actions-restore saved)
+        (traceforge-code-mode 1)
+        (let ((err (should-error (traceforge-settings-load) :type 'user-error)))
+          (dolist (id (list (car row) tf-code-profile "EditorDuplicate"))
+            (should (string-search id (error-message-string err)))))
+        (should (equal raw (traceforge-settings--raw path)))
+        (should (equal saved (traceforge-actions-snapshot)))))))
+
+(defvar-local tf-code-reporter nil "目前分頁 Flymake 提供的回報入口。")
+
+(defun tf-code-backend (report &rest _)
+  "保留 REPORT 供測試主動交付資料。"
+  (setq tf-code-reporter report))
+
+(defun tf-code-report (&rest rows)
+  "在目前緩衝區交付 ROWS 各項的位置、等級和訊息。"
+  (funcall tf-code-reporter
+           (mapcar (lambda (row) (apply #'flymake-make-diagnostic (current-buffer) row)) rows)
+           :region (cons (point-min) (point-max)))
+  (should (memq #'tf-code-backend (flymake-reporting-backends))))
+
+(defmacro tf-code-problems (&rest body)
+  "在有八行的分頁啟動 Flymake，以測試後端執行 BODY。"
+  (declare (indent 0))
+  `(tf-code
+     (erase-buffer)
+     (insert "aa\nbb\ncc\ndd\nee\nff\ngg\nhh\n")
+     (undo-boundary)
+     (goto-char 1)
+     (setq-local flymake-diagnostic-functions '(tf-code-backend)
+                 flymake-no-changes-timeout nil
+                 flymake-start-on-flymake-mode nil)
+     (flymake-mode 1)
+     (flymake-start)
+     (should (functionp tf-code-reporter))
+     (redisplay t)
+     (tf-code-tips ,@body)))
+
+(ert-deftest tf-code-problem-priority ()
+  "只走最高等級，反向也環繞，不改動文件或原先的環繞設定。"
+  (tf-code-problems
+    (tf-code-report '(4 6 eglot-warning "警告") '(10 12 eglot-error "A")
+                    '(22 24 :error "B") '(16 18 :note "提示"))
+    (let ((flymake-wrap-around nil) (undo buffer-undo-list)
+          (tick (buffer-chars-modified-tick)) (dirty (buffer-modified-p)))
+      (dolist (where '(10 22 10))
+        (execute-kbd-macro [f2])
+        (should (= where (point)))
+        (should (equal tip (if (= 10 where) "A" "B"))))
+      (execute-kbd-macro [S-f2])
+      (should (= (point) 22))
+      (should (equal tip "B"))
+      (tf-code-report '(4 6 :warning "警告") '(16 18 :note "提示"))
+      (execute-kbd-macro [f2])
+      (should (= (point) 4))
+      (tf-code-report '(16 18 eglot-note "提示"))
+      (execute-kbd-macro [S-f2])
+      (should (= (point) 16))
+      (should-not flymake-wrap-around)
+      (should (eq undo buffer-undo-list))
+      (should (= tick (buffer-chars-modified-tick)))
+      (should (eq dirty (buffer-modified-p)))
+      (should-not tf-code-requests))))
+
+(ert-deftest tf-code-problem-history ()
+  "實際移動才取消選取並記錄歷史，原地按鍵仍顯示說明。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :error "A") '(4 6 :warning "B"))
+    (push-mark 6 t t)
+    (execute-kbd-macro [f2])
+    (should (= (point) 10))
+    (should-not mark-active)
+    (should (= (length traceforge-navigation--back) 1))
+    (push-mark 12 t t)
+    (setq tip nil)
+    (execute-kbd-macro [S-f2])
+    (should (equal tip "A"))
+    (should (and mark-active (= (point) 10) (= (mark) 12)))
+    (should (= (length traceforge-navigation--back) 1))
+    (execute-kbd-macro (kbd tf-code-back))
+    (should (= (point) 1))
+    (execute-kbd-macro (kbd tf-code-forward))
+    (should (= (point) 10))))
+
+(ert-deftest tf-code-problem-overlap ()
+  "同起點多筆說明依嚴重度去重，包含結尾，下一次巡覽略過相同起點。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :warning "警告") '(10 12 :error ("origin" "E" "錯誤"))
+                    '(10 12 :note "錯誤") '(16 18 :error "另一筆"))
+    (execute-kbd-macro [f2])
+    (should (equal tip "錯誤\n警告"))
+    (goto-char 12)
+    (push-mark 4 t t)
+    (setq tip nil)
+    (execute-kbd-macro [C-f1])
+    (should (equal tip "錯誤\n警告"))
+    (should (and mark-active (= (point) 12) (= (mark) 4)))
+    (goto-char 10)
+    (execute-kbd-macro [f2])
+    (should (equal tip "另一筆"))
+    (should (= (point) 16))))
+
+(ert-deftest tf-code-problem-inactive ()
+  "未啟用檢查時顯示原因，不啟動任何服務。"
+  (tf-code
+    (should-not (bound-and-true-p flymake-mode))
+    (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing)))
+      (dolist (row tf-code-problem-actions)
+        (call-interactively (nth 2 row))
+        (should (equal tf-code-missing (current-message)))))
+    (call-interactively #'traceforge-code-next-error)
+    (should (equal (current-message) "未啟用錯誤檢查"))
+    (should-not (bound-and-true-p flymake-mode))
+    (should-not tf-code-requests)))
+
+(ert-deftest tf-code-problem-states ()
+  "等待回報、空結果與游標沒有命中各有提示，保留選取與歷史。"
+  (tf-code-problems
+    (should-not (flymake-reporting-backends))
+    (push-mark 3 t t)
+    (execute-kbd-macro [f2])
+    (should (equal tip "Error analysis is in progress"))
+    (tf-code-report)
+    (execute-kbd-macro [S-f2])
+    (should (equal tip "No errors found in this file"))
+    (tf-code-report '(10 12 :error "問題"))
+    (execute-kbd-macro [C-f1])
+    (should (equal tip "游標位置沒有問題"))
+    (should (and mark-active (= 3 (mark)) (= (point) 1)))
+    (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-code-problem-local ()
+  "縮限內只走目前可見的等級，不需有效連線。"
+  (tf-code-problems
+    (tf-code-report '(1 3 :error "外部") '(10 12 :warning "內部"))
+    (narrow-to-region 4 15)
+    (set-window-start (selected-window) (point-min))
+    (redisplay t)
+    (goto-char 4)
+    (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () (ert-fail "不需查詢服務"))))
+      (execute-kbd-macro [S-f2])
+      (should (= (point) 10))
+      (should (equal tip "內部"))
+      (should (= (point-min) 4))
+      (should (= (point-max) 15)))))
+
+(ert-deftest tf-code-problem-edited ()
+  "新回報到達前，使用跟著文字移動的診斷位置與結尾。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :error "原說明"))
+    (insert "more\n")
+    (execute-kbd-macro [f2])
+    (should (= (point) 15))
+    (should (equal tip "原說明"))
+    (goto-char 17)
+    (setq tip nil)
+    (execute-kbd-macro [C-f1])
+    (should (equal tip "原說明"))))
+
+(ert-deftest tf-code-problem-tooltip ()
+  "首行過長或多行說明放在下方，下一次操作收起。"
+  (tf-code-problems
+    (let ((long (concat "錯誤😀 50% %s\n" (make-string 2400 ?中)))
+          style seconds hidden)
+      (tf-code-report (list 1 3 :error (propertize long 'face 'error)))
+      (cl-letf (((symbol-function 'x-show-tip)
+                 (lambda (msg _frame params duration &rest _)
+                   (setq tip msg style params seconds duration)))
+                ((symbol-function 'x-hide-tip) (lambda () (setq hidden t)))
+                ((symbol-function 'frame-monitor-attributes)
+                 (lambda (&rest _) '((workarea 0 0 3840 2160) (geometry 0 0 3840 2160))))
+                ((symbol-function 'window-absolute-body-pixel-edges)
+                 (lambda (&rest _) '(100 80 3100 1800))))
+        (execute-kbd-macro [C-f1])
+        (should (= 30 seconds))
+        (should (>= (alist-get 'top style) 80))
+        (should (string-prefix-p "錯誤😀 50% %s\n" tip))
+        (should-not (text-properties-at 0 tip))
+        (should (string-suffix-p "…" tip))
+        (let ((lines (split-string tip "\n")))
+          (should (<= 2 (length lines) 10))
+          (dolist (line lines) (should (<= (string-width line) 100))))
+        (setq hidden nil)
+        (execute-kbd-macro [right])
+        (should hidden)))))
+
+(ert-deftest tf-code-problem-native-width ()
+  "系統提示寬度足以放下 100 欄，避免 10 行再折成 20 行，且不改變個人設定。"
+  (tf-code-problems
+    (let ((x-max-tooltip-size '(80 . 40)) size)
+      (tf-code-report (list 1 3 :error (make-string 1100 ?a)))
+      (cl-letf (((symbol-function 'x-show-tip)
+                 (lambda (msg &rest _) (setq tip msg size x-max-tooltip-size))))
+        (execute-kbd-macro [C-f1])
+        (should (= 10 (length (split-string tip "\n"))))
+        (should (> (car size) 100))
+        (should (>= (cdr size) 10))
+        (should (equal x-max-tooltip-size '(80 . 40)))))))
+
+(ert-deftest tf-code-problem-fallback ()
+  "找不到螢幕座標時以訊息區呈現原文百分號。"
+  (tf-code-problems
+    (tf-code-report '(1 3 :error "格式 80% %s 😀"))
+    (cl-letf (((symbol-function 'posn-at-point) (lambda (&rest _) nil)))
+      (call-interactively #'traceforge-code-error-description)
+      (should (equal (current-message) "格式 80% %s 😀")))))
+
+(ert-deftest tf-code-problem-menu ()
+  "透過原生選單巡覽雙向問題。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :error "一") '(16 18 :error "二"))
+    (dolist (entry '(("Previous Highlighted Error" 16) ("Next Highlighted Error" 10)))
+      (let ((this-command #'traceforge-workbench-menu) (last-command-event ?a))
+        (cl-letf (((symbol-function 'x-popup-menu)
+                   (lambda (_ menu) (tf-code-menu-path menu (list "Navigate" (car entry))))))
+          (traceforge-workbench-menu))
+        (should (= (point) (cadr entry)))))))
+
+(ert-deftest tf-code-problem-edge-offline ()
+  "後端清空診斷並移除後，三個入口都顯示原因，不把清理當成分析結果。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :error "原錯誤"))
+    (tf-code-report)
+    (setq-local flymake-diagnostic-functions nil)
+    (let ((reason "語言服務未啟用"))
+      (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () reason)))
+        (dolist (entry tf-code-problem-actions)
+          (message nil)
+          (call-interactively (nth 2 entry))
+          (should (equal reason (current-message))))))
+    (message nil)
+    (call-interactively #'traceforge-code-next-error)
+    (should (equal (current-message) "沒有可用的錯誤檢查結果"))
+    (should-not tip)
+    (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-code-problem-edge-disabled ()
+  "後端停止後，即使重新發起檢查也不會永遠等待。"
+  (tf-code-problems
+    (funcall tf-code-reporter :panic :explanation "測試停用")
+    (should (memq #'tf-code-backend (flymake-disabled-backends)))
+    (dotimes (_ 2)
+      (message nil)
+      (call-interactively #'traceforge-code-next-error)
+      (should (equal (current-message) "沒有可用的錯誤檢查結果"))
+      (flymake-start))))
+
+(ert-deftest tf-code-problem-edge-panic ()
+  "後端未說明原因就停止時，其回報狀態不代表已完成。"
+  (tf-code-problems
+    (funcall tf-code-reporter :panic)
+    (should-not (memq #'tf-code-backend (flymake-running-backends)))
+    (message nil)
+    (call-interactively #'traceforge-code-previous-error)
+    (should (equal (current-message) "沒有可用的錯誤檢查結果"))))
+
+(ert-deftest tf-code-problem-edge-retained ()
+  "重新檢查與停用期間仍可在現有問題之間巡覽。"
+  (tf-code-problems
+    (tf-code-report '(10 12 :error "A") '(16 18 :error "B"))
+    (flymake-start)
+    (should-not (flymake-reporting-backends))
+    (execute-kbd-macro [f2])
+    (should (and (= (point) 10) (equal tip "A")))
+    (funcall tf-code-reporter :panic :explanation "停止")
+    (execute-kbd-macro [f2])
+    (should (and (= (point) 16) (equal tip "B")))))
+
+(ert-deftest tf-code-problem-edge-replaced ()
+  "移除舊後端後，尚無狀態的新後端屬於等待中，不能執行檢查。"
+  (tf-code-problems
+    (tf-code-report)
+    (let (started)
+      (setq-local flymake-diagnostic-functions (list (lambda (&rest _) (setq started t))))
+      (execute-kbd-macro [f2])
+      (should (equal tip "Error analysis is in progress"))
+      (should-not started))))
+
+(ert-deftest tf-code-problem-edge-global ()
+  "後端經 t 繼承自全域時，仍可顯示正常的空報告。"
+  (tf-code-problems
+    (let ((old (default-value 'flymake-diagnostic-functions)))
+      (unwind-protect
+          (progn
+            (setq-default flymake-diagnostic-functions '(tf-code-backend))
+            (setq-local flymake-diagnostic-functions '(t))
+            (setq tf-code-reporter nil)
+            (flymake-start)
+            (tf-code-report)
+            (execute-kbd-macro [f2])
+            (should (equal tip "No errors found in this file")))
+        (setq-default flymake-diagnostic-functions old)))))
+
+(ert-deftest tf-code-problem-edge-wrap ()
+  "縮限切過第一個錯誤時，反向環繞至最後一個錯誤，再往前回到可見起點。"
+  (tf-code-problems
+    (tf-code-report '(1 6 :error "A") '(10 12 :error "B"))
+    (narrow-to-region 4 15)
+    (set-window-start (selected-window) 4)
+    (goto-char 4)
+    (redisplay t)
+    (execute-kbd-macro [S-f2])
+    (should (and (= (point) 10) (equal tip "B")))
+    (execute-kbd-macro [f2])
+    (should (and (= (point) 4) (equal tip "A")))
+    (should (and (= 4 (point-min)) (= 15 (point-max))))))
+
+(ert-deftest tf-code-problem-edge-stay ()
+  "只有跨界的診斷時，反向巡覽會顯示說明且保留選取與歷史。"
+  (tf-code-problems
+    (tf-code-report '(1 6 :error "A"))
+    (narrow-to-region 4 15)
+    (set-window-start (selected-window) 4)
+    (goto-char 4)
+    (push-mark 9 t t)
+    (redisplay t)
+    (execute-kbd-macro [S-f2])
+    (should (and (= (point) 4) (equal tip "A")))
+    (should (and mark-active (= 9 (mark))))
+    (should-not traceforge-navigation--back)))
+
 (defun tf-code-run ()
   "在原生視窗執行程式開發測試。"
   (prefer-coding-system 'utf-8)

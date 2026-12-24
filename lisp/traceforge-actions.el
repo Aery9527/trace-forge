@@ -59,6 +59,9 @@
     ("FindUsages" . "Find Usages") ("ShowUsages" . "Show Usages")
     ("GotoImplementation" . "Go to Implementation(s)")
     ("GotoTypeDeclaration" . "Go to Type Declaration")
+    ("GotoNextError" . "Next Highlighted Error")
+    ("GotoPreviousError" . "Previous Highlighted Error")
+    ("ShowErrorDescription" . "Error Description")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
     ("ShowTrustProjectDialog" . "Trust Project…")
 

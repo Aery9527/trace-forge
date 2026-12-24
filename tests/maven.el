@@ -874,6 +874,46 @@
             (tf-mv-cancelled home))
         (traceforge-appearance-apply original)))))
 
+(defun tf-mv-wheel (kind expected)
+  "送出 KIND，確認彈窗仍在原位且顯示 EXPECTED。"
+  (let ((dialog (selected-frame)) (events (copy-sequence tf-mv-events))
+        (pos (list (selected-window) 1 '(0 . 0) 0)))
+    (execute-kbd-macro (vector (list kind pos)))
+    (should (eq dialog (selected-frame)))
+    (should (equal-including-properties expected (buffer-string)))
+    (should-not tf-mv-allowed)
+    (should (equal tf-mv-events events))))
+
+(ert-deftest tf-mv-dialog-wheel ()
+  "一般及快速滾輪只捲動長路徑內文，不越過首尾或改變選取。"
+  (tf-mv
+    (setq tf-mv-item
+          (make-traceforge-maven-option
+           :root root :session (traceforge-trust-ui-session)
+           :repository (concat "c:/本機/" (make-string 180 ?寬) "/" (make-string 180 ?庫)
+                               "/" (make-string 180 ?字) "/")))
+    (tf-mv-action)
+    (should (frame-parent))
+    (let ((views (list (buffer-string))))
+      (dotimes (_ 3)
+        (execute-kbd-macro [down])
+        (should-not (equal (car views) (buffer-string)))
+        (push (buffer-string) views))
+      (execute-kbd-macro [home])
+      (tf-mv-wheel 'wheel-up (nth 3 views))
+      (tf-mv-wheel 'wheel-down (nth 2 views))
+      (tf-mv-wheel 'double-wheel-down (nth 1 views))
+      (tf-mv-wheel 'triple-wheel-down (car views))
+      (tf-mv-wheel 'wheel-up (nth 1 views))
+      (tf-mv-wheel 'double-wheel-up (nth 2 views))
+      (tf-mv-wheel 'triple-wheel-up (nth 3 views))
+      (execute-kbd-macro [end])
+      (should (string-search "鏡像" (buffer-string)))
+      (tf-mv-wheel 'triple-wheel-down (buffer-string)))
+    (tf-mv-wait 1.05)
+    (execute-kbd-macro [return])
+    (tf-mv-cancelled home)))
+
 (defun tf-mv-run ()
   "以 Windows 原生視窗執行 Maven 操作測試。"
   (prefer-coding-system 'utf-8)

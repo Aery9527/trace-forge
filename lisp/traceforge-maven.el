@@ -340,7 +340,9 @@
                  "<up>" #'traceforge-maven--scroll "<down>" #'traceforge-maven--scroll
                  "<prior>" #'traceforge-maven--scroll "<next>" #'traceforge-maven--scroll
                  "<home>" #'traceforge-maven--scroll "<end>" #'traceforge-maven--scroll
-                 "<wheel-up>" #'traceforge-maven--scroll "<wheel-down>" #'traceforge-maven--scroll)
+                 "<wheel-up>" #'traceforge-maven--scroll "<wheel-down>" #'traceforge-maven--scroll
+                 "<double-wheel-up>" #'traceforge-maven--scroll "<double-wheel-down>" #'traceforge-maven--scroll
+                 "<triple-wheel-up>" #'traceforge-maven--scroll "<triple-wheel-down>" #'traceforge-maven--scroll)
   "確認視窗接受的實體按鍵。")
 
 (defun traceforge-maven--show (op)

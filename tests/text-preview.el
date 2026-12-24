@@ -71,6 +71,136 @@
                   (apply original-read path options))))
        ,@body)))
 
+(defconst tf-pv-prefix (* 256 1024) "摘要最多採用的磁碟位元組數。")
+(defconst tf-pv-lines '("甲😀" "" "尾" "") "含空行和結尾換行的原文。")
+(defconst tf-pv-codings
+  '(utf-8-unix utf-8-with-signature-unix utf-16le-with-signature-unix utf-16be-with-signature-unix)
+  "指定行可接受的磁碟編碼。")
+
+(ert-deftest tf-preview-line-encoding ()
+  "不開分頁，逐行去除簽名和一個 CR，保留空行及後續行的 BOM 字元。"
+  (tf-pv
+    (let ((before (current-window-configuration)) (origin (point)))
+      (dolist (coding tf-pv-codings)
+        (tf-pv-write file "甲😀\r\n\n尾\r\n" coding)
+        (cl-loop for line from 1 for text in tf-pv-lines
+                 do (should (equal (traceforge-text-preview-line file line) text)))
+        (should-error (traceforge-text-preview-line file 5) :type 'user-error)
+        (tf-pv-write file "a\r\r\n\ufeffb" coding)
+        (should (equal (traceforge-text-preview-line file 1) "a\r"))
+        (should (equal (traceforge-text-preview-line file 2) "\ufeffb"))
+        (tf-pv-write file "" coding)
+        (should (equal (traceforge-text-preview-line file 1) "")))
+      (should-not (get-file-buffer file))
+      (should (compare-window-configurations before (current-window-configuration)))
+      (should (= origin (point))))))
+
+(ert-deftest tf-preview-line-buffer ()
+  "忽略檔名大小寫，優先取未存的完整文件，保留範圍、選取、游標和修改。"
+  (tf-pv
+    (with-current-buffer (find-file-noselect file)
+      (erase-buffer)
+      (insert (make-string tf-pv-prefix ?x) "\n" (propertize "新😀" 'face 'bold))
+      (narrow-to-region 1 4)
+      (goto-char 2)
+      (push-mark 3 t t)
+      (tf-pv-count
+        (let ((actual (traceforge-text-preview-line (upcase file) 2)))
+          (should (equal-including-properties actual "新😀")))
+        (should (zerop reads)))
+      (should (and mark-active (= (point) 2) (= (mark) 3)))
+      (should (= (point-max) 4))
+      (should (buffer-modified-p))
+      (should-error (traceforge-text-preview-line file 1) :type 'user-error)
+      (delete-file file)
+      (should-error (traceforge-text-preview-line file 2) :type 'user-error))))
+
+(ert-deftest tf-preview-line-limits ()
+  "移除 CR 後計算行長上限，末行無換行時下一行不存在。"
+  (tf-pv
+    (let ((text (make-string tf-pv-limit ?中)))
+      (tf-pv-write file (concat text "\r\n" text "x"))
+      (should (equal (traceforge-text-preview-line file 1) text))
+      (should-error (traceforge-text-preview-line file 2) :type 'user-error))
+    (tf-pv-write file "a")
+    (should (equal (traceforge-text-preview-line file 1) "a"))
+    (should-error (traceforge-text-preview-line file 2) :type 'user-error)
+    (tf-pv-write file "a\n")
+    (should (equal (traceforge-text-preview-line file 2) ""))))
+
+(ert-deftest tf-preview-line-prefix ()
+  "剛好填滿前綴的末行可讀，截斷時必須在前綴內讀到換行。"
+  (tf-pv
+    (let ((prefix (concat (make-string (- tf-pv-prefix 3) ?x) "\nab"))
+          (read (symbol-function 'insert-file-contents-literally)) limits)
+      (tf-pv-write file prefix)
+      (should (equal (traceforge-text-preview-line file 2) "ab"))
+      (tf-pv-write file (concat prefix "\n"))
+      (should-error (traceforge-text-preview-line file 2) :type 'user-error)
+      (tf-pv-write file (concat (substring prefix 0 -1) "\nb"))
+      (cl-letf (((symbol-function 'insert-file-contents-literally)
+                 (lambda (name &rest options)
+                   (push (list (nth 1 options) (nth 2 options)) limits)
+                   (apply read name options))))
+        (should (equal (traceforge-text-preview-line file 2) "a")))
+      (should (equal limits (list (list 0 (1+ tf-pv-prefix)))))
+      (should-error (traceforge-text-preview-line file 3) :type 'user-error)
+      (tf-pv-write file (concat (substring prefix 0 -1) "😀\n"))
+      (should-error (traceforge-text-preview-line file 2) :type 'user-error))))
+
+(ert-deftest tf-preview-line-prefix-utf16 ()
+  "UTF-16 的前綴尾端若只有高代理，不提供該行，先前完整的行仍可讀。"
+  (tf-pv
+    (dolist (coding '(utf-16le-with-signature-unix utf-16be-with-signature-unix))
+      (tf-pv-write file (concat "A\n" (make-string (- (/ tf-pv-prefix 2) 5) ?x) "\n😀") coding)
+      (should (equal (traceforge-text-preview-line file 1) "A"))
+      (should-error (traceforge-text-preview-line file 3) :type 'user-error))))
+
+(ert-deftest tf-preview-line-unaligned ()
+  "UTF-16 字元中含換行位元組或跨碼元組成的假換行都不影響行號。"
+  (tf-pv
+    (dolist (coding '(utf-16le-with-signature-unix utf-16be-with-signature-unix))
+      (let ((text "\u0a05\u0100\u0a05"))
+        (tf-pv-write file (concat text "\nB") coding)
+        (should (equal (traceforge-text-preview-line file 1) text))
+        (should (equal (traceforge-text-preview-line file 2) "B"))))))
+
+(defconst tf-pv-invalid-bytes
+  '((#xff) (#xed #xa0 #x80) (#xff #xfe 0 #xd8) (#xfe #xff #xd8 0)
+    (#xff #xfe 0 #xdc) (#xfe #xff #xdc 0))
+  "無效的 UTF-8 與 UTF-16 高低孤立代理。")
+
+(ert-deftest tf-preview-line-invalid-bytes ()
+  "拒絕損壞的目標行，避免孤立代理使另一行出現假的換行。"
+  (tf-pv
+    (tf-pv-write file (unibyte-string #xff #xfe 10 #xd8 65 0 10 0 66 0) 'binary)
+    (should (equal (traceforge-text-preview-line file 2) "B"))
+    (should-error (traceforge-text-preview-line file 1) :type 'user-error)
+    (dolist (bytes tf-pv-invalid-bytes)
+      (tf-pv-write file (apply #'unibyte-string bytes) 'binary)
+      (should-error (traceforge-text-preview-line file 1) :type 'user-error))
+    (tf-pv-write file (unibyte-string #xff #xfe 65 0 10 0 66) 'binary)
+    (should (equal (traceforge-text-preview-line file 1) "A"))
+    (should-error (traceforge-text-preview-line file 2) :type 'user-error)
+    (tf-pv-write file (unibyte-string #xff 10 66) 'binary)
+    (should (equal (traceforge-text-preview-line file 2) "B"))
+    (dolist (bom '((#xfe #xff) (#xff #xfe) (#xef #xbb #xbf)))
+      (tf-pv-write file (apply #'unibyte-string bom) 'binary)
+      (should (equal (traceforge-text-preview-line file 1) "")))))
+
+(ert-deftest tf-preview-line-invalid-input ()
+  "先拒絕非本機路徑和錯誤型別，不讀取目錄、失效檔案或無效行號。"
+  (tf-pv
+    (should (equal (traceforge-text-preview-line file 1) tf-pv-first))
+    (cl-letf (((symbol-function 'file-regular-p) (lambda (&rest _) (ert-fail "意外存取磁碟"))))
+      (dolist (invalid '(nil 42 "" "dir/file.go" "C:/a/../b" "//server/share/a" "/ssh:x:/tmp/a"))
+        (should-error (traceforge-text-preview-line invalid 1) :type 'user-error)))
+    (dolist (invalid '(0 -1 "1" nil 1.5))
+      (should-error (traceforge-text-preview-line file invalid) :type 'user-error))
+    (should-error (traceforge-text-preview-line root 1) :type 'user-error)
+    (delete-file file)
+    (should-error (traceforge-text-preview-line file 1) :type 'user-error)))
+
 (ert-deftest tf-preview-excerpt ()
   "以首個命中附近的文字作為摘要，雙側省略，保留定位符原文。"
   (tf-pv

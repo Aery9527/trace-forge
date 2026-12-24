@@ -1,6 +1,7 @@
 ;;; traceforge-text-preview.el --- 文字命中預覽與跳轉 -*- lexical-binding: t; -*-
 (require 'traceforge-text-search)
 (require 'traceforge-workbench)
+(require 'traceforge-trust)
 
 (defconst traceforge-text-preview--max-bytes (* 4 1024 1024) "允許完整預覽的檔案大小。")
 ;; UTF-16 每個碼元佔兩個位元組，核對區塊須為至少四個位元組的偶數。
@@ -230,6 +231,80 @@
         (cond (coding line)
               ((= (traceforge-text-row-line row) 1) (traceforge-text-preview--decode line))
               (t (decode-coding-string line 'utf-8-unix)))))))
+
+(defconst traceforge-text-preview--prefix (* 256 1024) "單行摘要可使用的磁碟位元組上限。")
+
+(defun traceforge-text-preview--line-end (bytes start newline)
+  "在 BYTES 的 START 之後尋找與碼元對齊的 NEWLINE，回傳起點或 nil。"
+  (let ((end (string-match newline bytes start)))
+    (while (and end (not (zerop (% end (length newline)))))
+      (setq end (string-match newline bytes (1+ end))))
+    end))
+
+(defun traceforge-text-preview--line-string (bytes coding)
+  "以 CODING 解碼一行不含檔首簽名的 BYTES，拒絕不完整或無效的字元。"
+  (let ((text (decode-coding-string bytes coding)))
+    ;; UTF-16 解碼可能略過孤立高代理或保留低代理，兩種情況都要檢查。
+    (when (or (string-match-p (rx (any (#xd800 . #xdfff) (#x110000 . #x3fffff))) text)
+              (and (not (eq coding 'utf-8-unix))
+                   (not (equal bytes (encode-coding-string text coding)))))
+      (user-error "指定行的編碼無效"))
+    text))
+
+(defun traceforge-text-preview--prefix-line (bytes line truncated)
+  "從檔首 BYTES 取出第 LINE 行。TRUNCATED 非空時，該行必須包含換行。"
+  (let* ((utf16 (traceforge-text-preview--utf16 bytes))
+         (newline (pcase utf16
+                    ('utf-16le-unix (unibyte-string 10 0))
+                    ('utf-16be-unix (unibyte-string 0 10))
+                    (_ "\n")))
+         (start (cond (utf16 2) ((string-prefix-p (unibyte-string #xef #xbb #xbf) bytes) 3) (t 0)))
+         (end (traceforge-text-preview--line-end bytes start newline)))
+    (while (and end (> line 1))
+      (setq start (+ end (length newline))
+            end (traceforge-text-preview--line-end bytes start newline)
+            line (1- line)))
+    (when (or (> line 1) (and truncated (not end)))
+      (user-error "檔首找不到完整的指定行"))
+    (traceforge-text-preview--line-string (substring bytes start end) (or utf16 'utf-8-unix))))
+
+(defun traceforge-text-preview--read-line (file line)
+  "只讀取 FILE 的檔首，額外一個位元組只用來判斷是否截斷第 LINE 行。"
+  (let* ((limit traceforge-text-preview--prefix)
+         (traceforge-text-preview--chunk-bytes (1+ limit))
+         (bytes (traceforge-text-preview--chunk file 0))
+         (truncated (> (length bytes) limit)))
+    (traceforge-text-preview--prefix-line (if truncated (substring bytes 0 limit) bytes) line truncated)))
+
+(defun traceforge-text-preview--live-line (buffer line)
+  "保留 BUFFER 的游標及限制，取出第 LINE 行文字。"
+  (with-current-buffer buffer
+    (save-restriction
+      (widen)
+      (save-excursion
+        (goto-char (point-min))
+        (unless (and (<= line (1+ (buffer-size))) (zerop (forward-line (1- line))) (bolp))
+          (user-error "找不到指定行"))
+        (let ((end (line-end-position)))
+          (when (> (- end (point)) (1+ traceforge-text-preview--line-limit))
+            (user-error "指定行過長"))
+          (buffer-substring-no-properties (point) end))))))
+
+(defun traceforge-text-preview-line (file line)
+  "讀取本機 FILE 的第 LINE 行原文，行號從 1 起算，優先使用未儲存內容。"
+  (traceforge-trust-directory file)
+  (unless (and (integerp line) (> line 0)) (user-error "行號必須是正整數"))
+  (condition-case err
+      (progn
+        (traceforge-text-preview--check-file file)
+        (let* ((source (find-buffer-visiting file))
+               (raw (if source (traceforge-text-preview--live-line source line)
+                      (traceforge-text-preview--read-line file line)))
+               (text (string-remove-suffix "\r" raw)))
+          (when (> (length text) traceforge-text-preview--line-limit)
+            (user-error "指定行過長"))
+          text))
+    (file-error (user-error "%s" (error-message-string err)))))
 
 (defun traceforge-text-preview-verify (row)
   "以已開啟的文件優先核對 ROW，其餘檔案重新核對磁碟。"

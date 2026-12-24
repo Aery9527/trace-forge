@@ -2,6 +2,7 @@
 (require 'ert)
 (require 'traceforge-workbench)
 (require 'traceforge-trust)
+(require 'traceforge-trust-ui)
 (require 'traceforge-navigation)
 (require 'eglot)
 
@@ -239,6 +240,290 @@
     (let ((err (should-error (tf-nv-jump peer) :type 'user-error)))
       (should (string-search "工作台" (error-message-string err))))
     (should-not (get-file-buffer peer))))
+
+(defconst tf-nv-first-char '(0 . 1) "第一行的第二個字元。")
+(defconst tf-nv-third '(2 . 0) "第三行行首。")
+(defconst tf-nv-limit 100 "每個方向的最大筆數。")
+
+(defmacro tf-nv-history (&rest body)
+  "在啟用導覽歷史的工作台執行 BODY。"
+  (declare (indent 0))
+  `(tf-nv
+     (traceforge-navigation-mode 1)
+     ,@body))
+
+(defun tf-nv-at (path row column)
+  "確認中央檔案 PATH 目前位在零起算的 ROW 行及 COLUMN 字元。"
+  (should (eq (traceforge-workbench-editor-window) (selected-window)))
+  (should (equal buffer-file-name path))
+  (save-restriction
+    (widen)
+    (should (= (1+ row) (line-number-at-pos)))
+    (should (= column (- (point) (line-beginning-position))))))
+
+(ert-deftest tf-nv-history-roundtrip ()
+  "按返回可依次還原不同檔案與同檔位置，前進回到實際離開位置。"
+  (tf-nv-history
+    (tf-nv-jump src tf-nv-first-char)
+    (tf-nv-jump peer tf-nv-chinese)
+    (forward-char)
+    (traceforge-workbench-project)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-forward)
+    (tf-nv-at src 0 1)
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 1 3)
+    (should (= 2 (length (traceforge-workbench-tabs))))))
+
+(ert-deftest tf-nv-history-branch ()
+  "回到前一筆後，拒絕開檔或原地跳轉不影響前進，真正跳轉才清空。"
+  (tf-nv-history
+    (tf-nv-jump peer)
+    (traceforge-navigation-back)
+    (tf-nv-jump src)
+    (let ((external (tf-nv-write (expand-file-name "側.txt" outside) tf-nv-text)))
+      (should-error (tf-nv-jump external) :type 'user-error))
+    (should-not traceforge-navigation--back)
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)
+    (traceforge-navigation-back)
+    (tf-nv-jump src tf-nv-third)
+    (traceforge-navigation-forward)
+    (tf-nv-at src 2 0)))
+
+(ert-deftest tf-nv-history-changed-row ()
+  "跨檔才發現列失效時仍能回到來源；同檔失敗不新增一筆。"
+  (tf-nv-history
+    (forward-char)
+    (should-error (tf-nv-jump peer '(10 . 1)) :type 'user-error)
+    (should-error (tf-nv-jump peer '(20 . 1)) :type 'user-error)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)))
+
+(ert-deftest tf-nv-history-selection ()
+  "依原本的方向還原選取，沒有選取時取消反白。"
+  (tf-nv-history
+    (goto-char (point-max))
+    (push-mark (point) t t)
+    (goto-char (point-min))
+    (forward-char)
+    (tf-nv-jump src tf-nv-chinese)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)
+    (should (use-region-p))
+    (should (= (point-max) (mark)))
+    (traceforge-navigation-forward)
+    (tf-nv-at src 1 2)
+    (should-not mark-active)))
+
+(ert-deftest tf-nv-history-edits ()
+  "插入兩行後回到原行欄，保留未存修改，不追蹤原字元。"
+  (tf-nv-history
+    (search-forward "a😀")
+    (tf-nv-jump src)
+    (insert "\n\n")
+    (traceforge-navigation-back)
+    (tf-nv-at src 1 0)
+    (should (eolp))
+    (should (buffer-modified-p))
+    (should (string-prefix-p "\n\n" (buffer-string)))))
+
+(ert-deftest tf-nv-history-shorter ()
+  "換成較短內容後，游標與選取另一端都不超過檔尾。"
+  (tf-nv-history
+    (goto-char (point-max))
+    (push-mark (point) t t)
+    (goto-char 2)
+    (tf-nv-jump peer)
+    (with-current-buffer (get-file-buffer src)
+      (erase-buffer)
+      (insert "甲乙"))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)
+    (should (use-region-p))
+    (should (= (point-max) (mark)))))
+
+(ert-deftest tf-nv-history-view ()
+  "長檔返回還原頂行。"
+  (tf-nv-history
+    (erase-buffer)
+    (dotimes (i 180) (insert (format "%d\n" i)))
+    (goto-char (point-min))
+    (forward-line 60)
+    (recenter 4)
+    (redisplay t)
+    (let ((start (window-start)))
+      (tf-nv-jump src)
+      (redisplay t)
+      (traceforge-navigation-back)
+      (redisplay t)
+      (tf-nv-at src 60 0)
+      (should (= start (window-start))))))
+
+(ert-deftest tf-nv-history-view-shrunk ()
+  "原頂行已被刪除時，返回檔尾仍看得到最後一行內容。"
+  (tf-nv-history
+    (erase-buffer)
+    (dotimes (i 180) (insert (format "%d\n" i)))
+    (goto-char (point-min))
+    (forward-line 60)
+    (recenter 4)
+    (redisplay t)
+    (should (> (line-number-at-pos (window-start)) 10))
+    (tf-nv-jump peer)
+    (with-current-buffer (get-file-buffer src)
+      (erase-buffer)
+      (dotimes (i 10) (insert (format "%d\n" i))))
+    (traceforge-navigation-back)
+    (redisplay t)
+    (tf-nv-at src 10 0)
+    (should (= (point) (point-max)))
+    (should (< (window-start) (point-max)))
+    (should (pos-visible-in-window-p (- (point-max) 2)))))
+
+(ert-deftest tf-nv-history-range ()
+  "游標與選取範圍都可見時維持限制，僅選取端越界也要放寬。"
+  (tf-nv-history
+    (tf-nv-select)
+    (tf-nv-jump src tf-nv-chinese)
+    (narrow-to-region 2 (point-max))
+    (traceforge-navigation-back)
+    (should-not (buffer-narrowed-p))
+    (should (= (mark) 1))
+    (narrow-to-region 2 (point-max))
+    (traceforge-navigation-forward)
+    (should (buffer-narrowed-p))
+    (tf-nv-at src 1 2)))
+
+(ert-deftest tf-nv-history-reopen ()
+  "重開已關閉的外部 Go 分頁還原唯讀，仍開啟時尊重目前可編輯狀態。"
+  (tf-nv-history
+    (tf-nv-jump lib tf-nv-chinese)
+    (traceforge-navigation-back)
+    (traceforge-workbench-close (get-file-buffer lib))
+    (traceforge-navigation-forward)
+    (tf-nv-at lib 1 2)
+    (should buffer-read-only)
+    (tf-nv-jump src)
+    (with-current-buffer (get-file-buffer lib) (read-only-mode -1))
+    (traceforge-navigation-back)
+    (tf-nv-at lib 1 2)
+    (should-not buffer-read-only)))
+
+(ert-deftest tf-nv-history-manual ()
+  "歷史可以重開使用者原本在專案外開啟的非 Go 文件。"
+  (tf-nv-history
+    (let ((manual (tf-nv-write (expand-file-name "筆記.txt" outside) tf-nv-text)))
+      (traceforge-workbench-open manual)
+      (forward-char)
+      (tf-nv-jump src)
+      (traceforge-workbench-close (get-file-buffer manual))
+      (traceforge-navigation-back)
+      (tf-nv-at manual 0 1)
+      (should-not buffer-read-only))))
+
+(ert-deftest tf-nv-history-welcome ()
+  "空工作台可返回，前進不會還原空頁。"
+  (tf-nv-history
+    (tf-nv-jump peer)
+    (traceforge-workbench-close)
+    (traceforge-workbench-close)
+    (should-not (traceforge-workbench-tabs))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (should-not traceforge-navigation--forward)
+    (traceforge-navigation-forward)
+    (tf-nv-at src 0 0)))
+
+(ert-deftest tf-nv-history-missing ()
+  "每次只移除一筆失效紀錄，不建立檔案或丟棄仍開啟的修改。"
+  (tf-nv-history
+    (tf-nv-jump peer)
+    (insert tf-nv-unsaved)
+    (tf-nv-jump lib)
+    (delete-file peer)
+    (traceforge-navigation-back)
+    (tf-nv-at lib 0 0)
+    (should-not (file-exists-p peer))
+    (with-current-buffer (get-file-buffer peer)
+      (should (buffer-modified-p))
+      (should (string-prefix-p tf-nv-unsaved (buffer-string))))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-forward)
+    (tf-nv-at lib 0 0)))
+
+(ert-deftest tf-nv-history-failure ()
+  "工作台開檔失敗時保留兩向紀錄，之後可重試。"
+  (tf-nv-history
+    (tf-nv-jump peer)
+    (tf-nv-jump lib)
+    (traceforge-navigation-back)
+    (cl-letf (((symbol-function 'traceforge-workbench-open)
+               (lambda (_) (signal 'file-error '("開檔中斷")))))
+      (should-error (traceforge-navigation-back) :type 'file-error))
+    (tf-nv-at peer 0 0)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-forward)
+    (traceforge-navigation-forward)
+    (tf-nv-at lib 0 0)))
+
+(ert-deftest tf-nv-history-revoke ()
+  "撤銷信任後仍能回到已瀏覽的分頁。"
+  (tf-nv-history
+    (let ((user-emacs-directory (expand-file-name "settings/" base))
+          (traceforge-trust-changed-hook nil)
+          (traceforge-trust-ui-session-hook nil))
+      (make-directory user-emacs-directory)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (unwind-protect
+          (progn
+            (traceforge-trust-ui-mode 1)
+            (should (traceforge-trust-ui-session))
+            (tf-nv-jump lib)
+            (traceforge-trust-update (list (cons root 'preview)))
+            (should-not (traceforge-trust-ui-session))
+            (traceforge-navigation-back)
+            (tf-nv-at src 0 0))
+        (traceforge-trust-ui-mode -1)))))
+
+(ert-deftest tf-nv-history-limit ()
+  "超過上限只保留最近的位置，連續返回與前進不重複記錄。"
+  (tf-nv-history
+    (erase-buffer)
+    (insert (make-string (+ 3 tf-nv-limit) ?a))
+    (dotimes (index (+ 2 tf-nv-limit))
+      (tf-nv-jump src (cons 0 (1+ index))))
+    (should (= (length traceforge-navigation--back) tf-nv-limit))
+    (dotimes (_ (1+ tf-nv-limit)) (traceforge-navigation-back))
+    (tf-nv-at src 0 2)
+    (should (= (length traceforge-navigation--forward) tf-nv-limit))
+    (dotimes (_ (1+ tf-nv-limit)) (traceforge-navigation-forward))
+    (tf-nv-at src 0 (+ 2 tf-nv-limit))))
+
+(ert-deftest tf-nv-history-reset ()
+  "重複啟用保留紀錄，停用與關閉工作台則清除。"
+  (tf-nv-history
+    (tf-nv-jump peer)
+    (traceforge-navigation-mode 1)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-mode -1)
+    (tf-nv-jump peer)
+    (traceforge-navigation-mode 1)
+    (should-not (or traceforge-navigation--back traceforge-navigation--forward))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 0 0)
+    (tf-nv-jump src)
+    (traceforge-workbench-stop)
+    (should-not traceforge-navigation-mode)
+    (should-not (or traceforge-navigation--back traceforge-navigation--forward))))
 
 (defun tf-nv-run ()
   "在原生視窗執行工作台導覽測試。"

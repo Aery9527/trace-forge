@@ -515,6 +515,20 @@ TraceForge 安裝目錄和 `LOCALAPPDATA` 路徑須能用 Windows 系統字碼�
 
 TraceForge 目前停用 Emacs 內建版本控制後端，開檔時不會透過它自動查詢 Git 狀態。日後整合 Git 時會依專案信任狀態開放。這項設定不限制使用者自行啟用的外掛。
 
+### 安裝連按 Shift 模組
+
+適用於 Windows x64 官方 GNU Emacs 31.1。需要含 `include\emacs-module.h` 的安裝目錄與使用 msvcrt.dll 的 GCC 15.2.0。已驗證 [MinGW 發行版](https://nuwen.net/mingw.html) 的 Scoop gcc 15.2.0。若 GCC 安裝在其他位置，可用 `-Gcc` 指定可信任的 `gcc.exe` 完整路徑。`-EmacsHome` 可指定 Emacs 安裝目錄的完整路徑。
+
+在 TraceForge 儲存庫根目錄執行下列命令。安裝器以本機原始碼建立模組，核對 SHA-256 後複製至 `%LOCALAPPDATA%\TraceForge\native\<摘要>\traceforge-shift.dll`。若編譯結果不符，請核對工具鏈與 Emacs 版本。已安裝的檔案內容不符時會保留原檔並停止。
+
+```powershell
+pwsh -NoProfile -File .\native\install-shift.ps1
+```
+
+在工作台內可用 `M-x load-file` 載入儲存庫中的 `native/traceforge-shift.el`，再呼叫 `traceforge-shift-start`。用 `traceforge-shift-stop` 停止接收。若要移除，先關閉所有已載入模組的 TraceForge 視窗，再刪除安裝器列出的 DLL。安裝器不變更個人 Emacs、PATH 或防毒設定。
+
+[連按 Shift 模組](native/sd-leaf-shift.md) 只在本行程的工作台主視窗辨識手勢，不記錄按鍵內容。輸入法組字、原生選單、小緩衝區和未完成的連續快捷鍵期間不派送。
+
 ### 安裝 Go 編輯套件
 
 先依上方步驟安裝專用的 GNU Emacs 31.1，再於儲存庫根目錄執行一次。啟動工作台不會自動下載。

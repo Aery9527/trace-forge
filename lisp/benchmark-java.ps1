@@ -105,7 +105,7 @@ $fields
             ();
     }
 }
-"@)
+"@.ReplaceLineEndings("`n"))
     [IO.File]::WriteAllText("$src/Helper.java", @'
 package demo;
 class Helper {
@@ -113,7 +113,12 @@ class Helper {
     void growTwo() {}
     void growThree() {}
 }
-'@)
+'@.ReplaceLineEndings("`n"))
+    # 腳本的簽出格式不得影響游標所在行或分行方式。
+    foreach ($file in "$src/Main.java", "$src/Helper.java") {
+        $bytes = [IO.File]::ReadAllBytes($file)
+        if ($bytes -contains 0x0D -or $bytes -notcontains 0x0A) { throw "量測檔須以 LF 分行 $file" }
+    }
     $record = @(1, @(,@(($Folder.Replace('\','/') + '/'), 'trusted')))
     [IO.File]::WriteAllText("$data/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
 }

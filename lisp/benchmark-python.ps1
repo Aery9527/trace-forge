@@ -108,14 +108,21 @@ function Wait-PythonReport([string]$Path, [int]$Seconds) {
         Start-Sleep -Milliseconds 25
     }
     $limit = [Math]::Min($Seconds * 1000.0, $timer.Elapsed.TotalMilliseconds + 1000)
-    while ($true) {
-        try { return [IO.File]::ReadAllText($Path) } catch {
-            $cause = $_.Exception.GetBaseException()
-            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin 32,33) { throw }
-            if ($timer.Elapsed.TotalMilliseconds + 25 -gt $limit) { throw }
-            Start-Sleep -Milliseconds 25
-            if ($timer.Elapsed.TotalMilliseconds -ge $limit) { throw }
-        }
+    do {
+        $text = Read-PythonReport $Path $timer $limit
+    } until ($null -ne $text)
+    return $text
+}
+
+# 已發布的檔案可能仍被占用。只有能在期限內再讀一次時才回傳空值。
+function Read-PythonReport([string]$Path, $Timer, [double]$Limit) {
+    try { return [IO.File]::ReadAllText($Path) } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin 32,33) { throw }
+        if ($Timer.Elapsed.TotalMilliseconds + 25 -gt $Limit) { throw }
+        Start-Sleep -Milliseconds 25
+        if ($Timer.Elapsed.TotalMilliseconds -ge $Limit) { throw }
+        return $null
     }
 }
 

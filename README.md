@@ -568,6 +568,7 @@ pwsh -NoProfile -File .\scripts\install-basedpyright.ps1
 - 工具須在專案外，使用本機完整長檔名。路徑不能含分號、接合點或符號連結。指定無效路徑會停止連線，不搜尋 PATH。缺少工具仍可編輯。
 - [工作區檢查](lisp/sd-leaf-python-workspace.md)從檔案所在目錄往上找，取最近含 `pyrightconfig.json` 或 `pyproject.toml` 的目錄。找不到就使用工作台根。檢查到工作台根為止，不採用 `setup.py`。同一工作區的 Python 分頁共用連線。Go 另用 gopls。
 - 從工作區根往上到工作台根，會取第一個可用的 `.venv\Lib\site-packages` 作為額外套件目錄。略過含連結的候選目錄。`TRACEFORGE_PYTHON` 不能指向專案內的 `.venv`。服務停用使用者套件目錄，僅用 `pip install --user` 安裝的套件無法從該處解析。
+- 以 basedpyright 1.40.3 實測無專案設定檔的工作區。服務查詢 `python` 和 `basedpyright` 兩個設定區段。在 `basedpyright` 回覆的 `analysis.extraPaths` 提供上述目錄後，僅安裝於專案 `.venv` 的測試套件可正常匯入，按 `Ctrl+B` 可跳到套件的 `__init__.py`。只從回覆移除該路徑，服務就回報 `reportMissingImports`。
 - [Python 語言服務](lisp/sd-leaf-python-lsp.md)預設只回報已開啟文件的診斷，檢查等級為 `standard`。服務採用的專案設定優先。空的 JSON 設定檔也可能讓 1.40.3 使用 `recommended`。自訂 `extraPaths` 可能取代工作台提供的套件目錄。`venvPath` 請用完整路徑，實測 `~/.venvs` 中的 `~` 被當成專案下的目錄名稱。
 - **信任後，服務可以讀取專案外的設定、相依套件與原始碼。** 例如 `pyproject.toml` 未指定工具設定時，服務可能繼續往上找。若上層設定明列相鄰目錄，查詢結果可能包含該處的符號。工作區檢查不限制服務的檔案存取。
 - 目前不支援 `.pyw`，也未啟用用戶端檔案監看。其他程式修改檔案後，若查詢仍顯示舊內容，請重新啟動工作台。

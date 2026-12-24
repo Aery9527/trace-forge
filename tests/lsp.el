@@ -640,6 +640,139 @@
     (tf-la-enable)
     (should (equal tf-la-starts (list tf-la-go)))))
 
+(defconst tf-la-unsupported "此文件不支援語言服務" "無對應服務的分頁。")
+(defconst tf-la-preparing "Go 語言服務準備中" "等待自動啟動的狀態。")
+(defconst tf-la-backend-reasons
+  '("Go 工作區檢查中" "Go 語言服務連線中" "Go 語言服務未接管此文件" "未找到 gopls")
+  "後端的檢查、連線與錯誤狀態。")
+
+(ert-deftest tf-la-server-type ()
+  "其他格式與未加入工作台的 Go 文件不可查詢，缺少編輯套件時另行提示。"
+  (tf-la tf-la-text
+    (should (equal (traceforge-lsp-server) tf-la-unsupported))
+    (with-temp-buffer
+      (setq buffer-file-name (expand-file-name tf-la-peer root) major-mode 'go-mode)
+      (should (equal (traceforge-lsp-server) tf-la-unsupported)))
+    (tf-la-open root tf-la-go)
+    (fundamental-mode)
+    (should (equal (traceforge-lsp-server) "Go 編輯模式未啟用，請確認已安裝 go-mode"))
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))))
+
+(ert-deftest tf-la-server-states ()
+  "區分未啟用、自動啟動停用、載入失敗與未信任。"
+  (tf-la tf-la-go
+    (should (equal (traceforge-lsp-server) "語言服務未啟用"))
+    (let ((traceforge-lsp-auto-start nil))
+      (traceforge-lsp-mode 1)
+      (should (equal (traceforge-lsp-server) "語言服務自動啟動已停用"))
+      (traceforge-lsp-mode -1))
+    (let ((traceforge-lsp-directory nil))
+      (traceforge-lsp-mode 1)
+      (tf-la-step)
+      (should traceforge-lsp--failed)
+      (should (equal (traceforge-lsp-server) "Go 語言服務載入失敗")))
+    (tf-la-trust root 'preview)
+    (should (equal (traceforge-lsp-server) "工作台尚未信任此專案"))
+    (should-not (or tf-la-loads tf-la-starts (featurep 'eglot)))))
+
+(ert-deftest tf-la-server-prepare ()
+  "準備期間取得狀態不預載、排程或要求連線，重新信任也先回準備中。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (let ((timer traceforge-lsp--timer))
+      (should (equal (traceforge-lsp-server) tf-la-preparing))
+      (should (eq timer traceforge-lsp--timer))
+      (should-not (or tf-la-loads tf-la-starts (featurep 'eglot))))
+    (tf-la-step)
+    (cl-letf (((symbol-function 'traceforge-go-lsp-server) (lambda () tf-la-failure)))
+      (should (equal (traceforge-lsp-server) tf-la-failure))
+      (tf-la-trust root 'preview)
+      (tf-la-trust root 'trusted)
+      (should (equal (traceforge-lsp-server) tf-la-preparing))
+      (tf-la-step)
+      (should (equal (traceforge-lsp-server) tf-la-failure))
+      (traceforge-lsp-mode -1)
+      (traceforge-lsp-mode 1)
+      (should (equal (traceforge-lsp-server) tf-la-preparing)))))
+
+(ert-deftest tf-la-server-tab ()
+  "同名目錄前綴與大小寫依自動啟動規則判斷，每個分頁獨立取得狀態。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (let ((server (make-symbol "server")))
+      (cl-letf (((symbol-function 'traceforge-go-lsp-server) (lambda () server)))
+        (should (eq (traceforge-lsp-server) server))
+        (tf-la-open (downcase root) tf-la-peer)
+        (should (equal (traceforge-lsp-server) tf-la-preparing))
+        (should (eq (with-current-buffer file (traceforge-lsp-server)) server))
+        (tf-la-open (tf-la-outside) tf-la-peer)
+        (should (equal (traceforge-lsp-server) "專案外的 Go 來源檔不支援語言服務"))))))
+
+(defun tf-la-unexpected (&rest _)
+  "測試期間禁止額外載入、查檔、查專案或啟動服務。"
+  (ert-fail "意外執行外部操作"))
+
+(ert-deftest tf-la-server-backend ()
+  "只回傳現有後端的服務物件或未改寫的原因。"
+  (tf-la tf-la-go
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (dolist (reply (cons (make-symbol "server") tf-la-backend-reasons))
+      (cl-letf (((symbol-function 'traceforge-go-lsp-server) (lambda () reply))
+                ((symbol-function 'traceforge-go-lsp-start) #'tf-la-unexpected)
+                ((symbol-function 'traceforge-lsp--load) #'tf-la-unexpected)
+                ((symbol-function 'file-exists-p) #'tf-la-unexpected)
+                ((symbol-function 'file-truename) #'tf-la-unexpected)
+                ((symbol-function 'project-current) #'tf-la-unexpected))
+        (should (eq (traceforge-lsp-server) reply))))
+    (should-not (featurep 'eglot))))
+
+(ert-deftest tf-la-zz-server-outside ()
+  "工作區檢查失敗後改名到專案外，不顯示舊原因。"
+  (tf-la-project tf-la-go
+    (setq traceforge-lsp-directory (expand-file-name "lisp/" tf-la-root))
+    (traceforge-lsp--load)
+    (cl-letf (((symbol-function 'traceforge-go-workspace-check)
+               (lambda (callback) (funcall callback nil tf-la-failure))))
+      (traceforge-lsp-mode 1)
+      (tf-la-step)
+      (should (equal (traceforge-lsp-server) tf-la-failure))
+      (make-directory (tf-la-outside))
+      (set-visited-file-name (expand-file-name tf-la-peer (tf-la-outside)) t)
+      (tf-la-step)
+      (should (equal (traceforge-lsp-server) "專案外的 Go 來源檔不支援語言服務")))))
+
+(ert-deftest tf-la-zz-server-cancel ()
+  "等待回應時服務變成錯誤字串，立即取消且不交付遲到結果。"
+  (tf-la tf-la-go
+    (require 'eglot)
+    (require 'traceforge-lsp-query)
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (let ((reply (make-symbol "server")) success notified delivered)
+      (cl-letf (((symbol-function 'traceforge-go-lsp-server) (lambda () reply))
+                ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                ((symbol-function 'eglot-server-capable) (lambda (&rest _) t))
+                ((symbol-function 'eglot--managed-buffers) (lambda (_) nil))
+                ((symbol-function 'eglot--TextDocumentPositionParams) (lambda () nil))
+                ((symbol-function 'jsonrpc-async-request)
+                 (lambda (_server _method _params &rest options)
+                   (setq success (plist-get options :success-fn)) '(1)))
+                ((symbol-function 'jsonrpc-notify)
+                 (lambda (_server method params) (setq notified (list method params)))))
+        (unwind-protect
+            (progn
+              (should (eq reply (traceforge-lsp-server)))
+              (should (traceforge-lsp-query-definition
+                       #'traceforge-lsp-server (lambda (&rest _) (setq delivered t))))
+              (setq reply tf-la-failure)
+              (run-hooks 'post-command-hook)
+              (should (equal notified '(:$/cancelRequest (:id 1))))
+              (funcall success nil)
+              (should-not delivered))
+          (traceforge-lsp-query-cancel))))))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

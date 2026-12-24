@@ -10,6 +10,7 @@
 (defvar traceforge-lsp-mode)
 
 
+(declare-function traceforge-go-lsp-server "traceforge-go-lsp")
 (declare-function traceforge-go-lsp-start "traceforge-go-lsp")
 (declare-function traceforge-go-lsp-stop "traceforge-go-lsp")
 (defvar native-comp-jit-compilation)
@@ -43,13 +44,32 @@
   (and traceforge-lsp--round traceforge-lsp-mode traceforge-lsp-auto-start
        (not traceforge-lsp--failed) (traceforge-trust-ui-session)))
 
+(defun traceforge-lsp--inside-p ()
+  "目前文件是否位於工作台專案目錄內，以相同前綴規則處理要求與查詢。"
+  (let ((root (traceforge-workbench-root)))
+    (and root buffer-file-name (string-prefix-p root buffer-file-name t))))
+
 (defun traceforge-lsp--unchecked-p ()
   "目前文件是否為專案內本輪尚未要求過的 Go 來源檔。"
   (and buffer-file-name (eq major-mode 'go-mode) (string-suffix-p ".go" buffer-file-name t)
        (not (and (eq traceforge-lsp--round (car traceforge-lsp--checked))
                  (equal buffer-file-name (cdr traceforge-lsp--checked))))
-       (let ((root (traceforge-workbench-root)))
-         (and root (string-prefix-p root buffer-file-name t)))))
+       (traceforge-lsp--inside-p)))
+
+(defun traceforge-lsp-server ()
+  "取得目前分頁可用的語言服務或原因字串，不觸發載入、排程或連線。"
+  (cond
+   ((not (and buffer-file-name (string-suffix-p ".go" buffer-file-name t)
+              (memq (current-buffer) (traceforge-workbench-tabs))))
+    "此文件不支援語言服務")
+   ((not (eq major-mode 'go-mode)) "Go 編輯模式未啟用，請確認已安裝 go-mode")
+   ((not (traceforge-lsp--inside-p)) "專案外的 Go 來源檔不支援語言服務")
+   ((not (traceforge-trust-ui-session)) "工作台尚未信任此專案")
+   ((not traceforge-lsp-mode) "語言服務未啟用")
+   ((not traceforge-lsp-auto-start) "語言服務自動啟動已停用")
+   (traceforge-lsp--failed "Go 語言服務載入失敗")
+   ((or (not traceforge-lsp--loaded) (traceforge-lsp--unchecked-p)) "Go 語言服務準備中")
+   (t (traceforge-go-lsp-server))))
 
 (defun traceforge-lsp--candidates ()
   "列出應處理的分頁，優先考慮編輯區文件。"

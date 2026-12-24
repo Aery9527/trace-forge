@@ -4,6 +4,8 @@
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
 (require 'traceforge-navigation)
+(require 'traceforge-find)
+(require 'traceforge-search)
 (require 'eglot)
 
 (defconst tf-nv-text "首行\na😀中b\n第三行\n" "用於核對行號和欄位編碼的文件。")
@@ -524,6 +526,296 @@
     (traceforge-workbench-stop)
     (should-not traceforge-navigation-mode)
     (should-not (or traceforge-navigation--back traceforge-navigation--forward))))
+
+(defconst tf-nv-end (kbd "C-<end>") "移到檔尾。")
+(defconst tf-nv-home (kbd "C-<home>") "移到檔首。")
+(defconst tf-nv-close (kbd "C-<f4>") "關閉分頁。")
+(defconst tf-nv-matches "a a a" "三筆相同行內命中。")
+
+(defconst tf-nv-hooks
+  '((pre-command-hook . traceforge-navigation--before)
+    (post-command-hook . traceforge-navigation--after)
+    (kill-buffer-hook . traceforge-navigation--closing))
+  "觀察命令與關閉文件的三個掛鉤。")
+
+(defmacro tf-nv-input (&rest body)
+  "在啟用編輯、尋找和導覽功能的工作台執行 BODY。"
+  (declare (indent 0))
+  `(tf-nv-history
+     (unwind-protect
+         (progn
+           (traceforge-editing-mode 1)
+           (traceforge-find-mode 1)
+           ,@body)
+       (traceforge-find-mode -1)
+       (traceforge-editing-mode -1))))
+
+(defun tf-nv-command (command &optional event)
+  "依命令迴圈順序執行 COMMAND，滑鼠命令接收 EVENT。"
+  (let ((this-command command) (real-this-command command) (last-command-event event))
+    (run-hooks 'pre-command-hook)
+    (unwind-protect
+        (if event (funcall command event) (funcall command))
+      (run-hooks 'post-command-hook))))
+
+(defun tf-nv-tab (window)
+  "從 WINDOW 分頁列的實際文字取得第一頁點擊命令。"
+  (redisplay t)
+  (let* ((y (/ (window-tab-line-height window) 2))
+         (where (cl-loop for x from 1 to (window-body-width window t) by 4
+                         for pos = (posn-at-x-y x y window)
+                         for text = (car (posn-string pos))
+                         when (and text (string-search "main.txt" text)) return pos))
+         (command (and where (key-binding [tab-line down-mouse-1] nil nil where))))
+    (should (eq command 'tab-line-select-tab))
+    (tf-nv-command command (list 'down-mouse-1 where))))
+
+(defun tf-nv-click (start &optional end)
+  "在目前視窗按下與放開左鍵，從 START 拖曳到 END 或單擊。"
+  (redisplay t)
+  (let ((pos (posn-at-point start)))
+    (execute-kbd-macro
+     (vector (list 'down-mouse-1 pos)
+             (if end (list 'drag-mouse-1 pos (posn-at-point end)) (list 'mouse-1 pos))))))
+
+(ert-deftest tf-nv-input-project ()
+  "從專案樹開檔後，返回原分頁離開時的行欄。"
+  (tf-nv-input
+    (forward-char)
+    (traceforge-workbench-project)
+    (goto-char (point-min))
+    (search-forward (file-name-nondirectory peer))
+    (execute-kbd-macro [return])
+    (tf-nv-at peer 0 0)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)))
+
+(ert-deftest tf-nv-input-alt ()
+  "左右快捷鍵每次切換都可返回，既有分頁不重新排列。"
+  (tf-nv-input
+    (traceforge-workbench-open peer)
+    (forward-line)
+    (execute-kbd-macro (kbd "M-<left> M-<right>"))
+    (tf-nv-at peer 1 0)
+    (should (= (length traceforge-navigation--back) 2))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-back)
+    (tf-nv-at peer 1 0)))
+
+(ert-deftest tf-nv-input-native ()
+  "焦點在專案樹時點擊原生分頁，返回中央文件。"
+  (tf-nv-input
+    (traceforge-workbench-open peer)
+    (forward-char)
+    (traceforge-workbench-project)
+    (let ((editor (traceforge-workbench-editor-window)))
+      (tf-nv-tab editor)
+      (should (eq (window-buffer editor) (get-file-buffer src))))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 0 1)))
+
+(ert-deftest tf-nv-input-bar ()
+  "尋找列的分頁切換只新增一筆。"
+  (tf-nv-input
+    (traceforge-workbench-open peer)
+    (forward-char)
+    (traceforge-find-open)
+    (tf-nv-tab (selected-window))
+    (should (eq (window-buffer (traceforge-workbench-editor-window)) (get-file-buffer src)))
+    (should (= (length traceforge-navigation--back) 1))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 0 1)))
+
+(ert-deftest tf-nv-input-recent ()
+  "從最近檔案彈窗開檔，只記錄一次來源位置。"
+  (tf-nv-input
+    (unwind-protect
+        (progn
+          (traceforge-search-mode 1)
+          (traceforge-workbench-open peer)
+          (forward-char)
+          (traceforge-search-open 'recent)
+          (execute-kbd-macro [return])
+          (tf-nv-at src 0 0)
+          (should (= (length traceforge-navigation--back) 1))
+          (traceforge-navigation-back)
+          (tf-nv-at peer 0 1))
+      (traceforge-search-mode -1))))
+
+(ert-deftest tf-nv-input-prompt ()
+  "選檔命令內讀取名稱不覆蓋來源位置，取消不記錄。"
+  (tf-nv-input
+    (traceforge-workbench-open peer)
+    (forward-char)
+    (should (condition-case nil
+                (minibuffer-with-setup-hook
+                    (lambda () (setq unread-command-events (list ?\C-g)))
+                  (tf-nv-command #'traceforge-workbench--open-files) nil)
+              (quit t)))
+    (should-not traceforge-navigation--back)
+    (minibuffer-with-setup-hook
+        (lambda ()
+          (insert (buffer-name (get-file-buffer src)))
+          (setq unread-command-events (list ?\r)))
+      (tf-nv-command #'traceforge-workbench--open-files))
+    (tf-nv-at src 0 0)
+    (should (= (length traceforge-navigation--back) 1))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 0 1)))
+
+(ert-deftest tf-nv-input-close ()
+  "關閉目前分頁後可以返回，復原被關閉的分頁位置。"
+  (tf-nv-input
+    (traceforge-workbench-open peer)
+    (forward-line)
+    (execute-kbd-macro tf-nv-close)
+    (tf-nv-at src 0 0)
+    (should-not (get-file-buffer peer))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 1 0)))
+
+(ert-deftest tf-nv-input-discard ()
+  "關閉最後一頁並捨棄修改，返回時重開磁碟版本，游標截到檔尾。"
+  (tf-nv-input
+    (goto-char (point-max))
+    (insert tf-nv-unsaved)
+    (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'discard)))
+      (execute-kbd-macro tf-nv-close))
+    (should-not (traceforge-workbench-tabs))
+    (traceforge-navigation-back)
+    (tf-nv-at src 3 0)
+    (should (equal (buffer-string) tf-nv-text))
+    (should-not traceforge-navigation--forward)))
+
+(ert-deftest tf-nv-input-refuse ()
+  "取消、存檔失敗與背景關閉都不影響前進紀錄。"
+  (tf-nv-input
+    (tf-nv-jump peer)
+    (traceforge-navigation-back)
+    (insert tf-nv-unsaved)
+    (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'cancel)))
+      (execute-kbd-macro tf-nv-close))
+    (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'save))
+              ((symbol-function 'save-buffer) (lambda () (user-error "儲存失敗"))))
+      (should-error (tf-nv-command #'traceforge-workbench-close) :type 'user-error))
+    (tf-nv-command (lambda () (traceforge-workbench-close (get-file-buffer peer))))
+    (should-not traceforge-navigation--back)
+    (should (buffer-modified-p))
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)))
+
+(ert-deftest tf-nv-input-ends ()
+  "檔首與檔尾依命令記錄，重複與重綁按鍵仍依實際移動判斷。"
+  (tf-nv-input
+    (execute-kbd-macro tf-nv-home)
+    (should-not traceforge-navigation--back)
+    (forward-char)
+    (execute-kbd-macro tf-nv-end)
+    (tf-nv-at src 3 0)
+    (let ((overriding-local-map (define-keymap "<f12>" #'beginning-of-buffer)))
+      (execute-kbd-macro [f12]))
+    (tf-nv-at src 0 0)
+    (should (= (length traceforge-navigation--back) 2))
+    (traceforge-navigation-back)
+    (tf-nv-at src 3 0)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)))
+
+(ert-deftest tf-nv-input-find ()
+  "尋找欄的 F3 不記錄，文件的 F3 記錄原游標與選取。"
+  (tf-nv-input
+    (erase-buffer)
+    (insert tf-nv-matches)
+    (goto-char (point-min))
+    (traceforge-find-open)
+    (insert "a")
+    (execute-kbd-macro [f3 escape])
+    (tf-nv-at src 0 3)
+    (should-not traceforge-navigation--back)
+    (execute-kbd-macro [f3])
+    (tf-nv-at src 0 5)
+    (should (= (length traceforge-navigation--back) 1))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 3)
+    (should (use-region-p))
+    (should (= (mark) 3))))
+
+(ert-deftest tf-nv-input-local ()
+  "方向鍵、翻頁、輸入文字時不換算座標，保留前進紀錄。"
+  (tf-nv-input
+    (erase-buffer)
+    (dotimes (_ 160) (insert tf-nv-text))
+    (goto-char (point-min))
+    (tf-nv-jump peer)
+    (traceforge-navigation-back)
+    (cl-letf (((symbol-function 'traceforge-navigation--coordinate) #'tf-nv-refuse))
+      (execute-kbd-macro (kbd "<down> <right> <left> <up> <next> x")))
+    (should (> (line-number-at-pos) 2))
+    (should-not traceforge-navigation--back)
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)))
+
+(ert-deftest tf-nv-input-click ()
+  "跨行點選保留按下前的位置並清空前進，同一行點選不新增。"
+  (tf-nv-input
+    (forward-char)
+    (tf-nv-jump peer)
+    (traceforge-navigation-back)
+    (tf-nv-click 5)
+    (tf-nv-at src 1 1)
+    (should-not traceforge-navigation--forward)
+    (tf-nv-click 7)
+    (tf-nv-at src 1 3)
+    (should (= (length traceforge-navigation--back) 1))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)))
+
+(ert-deftest tf-nv-input-drag ()
+  "跨行拖曳選取與點選專案樹不增加返回紀錄。"
+  (tf-nv-input
+    (tf-nv-click 5 10)
+    (should (use-region-p))
+    (should-not traceforge-navigation--back)
+    (traceforge-workbench-project)
+    (goto-char (point-min))
+    (search-forward (file-name-nondirectory peer))
+    (tf-nv-click (1- (point)))
+    (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-nv-input-travel ()
+  "在命令中跳轉與往返不重複記錄。"
+  (tf-nv-input
+    (tf-nv-command (lambda () (tf-nv-jump peer)))
+    (should (= (length traceforge-navigation--back) 1))
+    (tf-nv-command #'traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (should-not traceforge-navigation--back)
+    (tf-nv-command #'traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)
+    (should (= (length traceforge-navigation--back) 1))
+    (should-not traceforge-navigation--forward)))
+
+(ert-deftest tf-nv-input-hooks ()
+  "觀察命令時若出錯仍保留掛鉤，停用後完整移除。"
+  (tf-nv-input
+    (dolist (pair tf-nv-hooks)
+      (should (memq (cdr pair) (default-value (car pair)))))
+    (cl-letf (((symbol-function 'traceforge-navigation--coordinate)
+               (lambda (_) (error "無法讀取座標"))))
+      (execute-kbd-macro tf-nv-end))
+    (should-not traceforge-navigation--back)
+    (should (with-current-buffer "*Messages*"
+              (save-excursion
+                (goto-char (point-max))
+                (search-backward "無法讀取座標" nil t))))
+    (execute-kbd-macro tf-nv-home)
+    (should (= (length traceforge-navigation--back) 1))
+    (traceforge-navigation-mode -1)
+    (dolist (pair tf-nv-hooks)
+      (should-not (memq (cdr pair) (default-value (car pair)))))
+    (execute-kbd-macro tf-nv-end)
+    (should-not traceforge-navigation--back)))
 
 (defun tf-nv-run ()
   "在原生視窗執行工作台導覽測試。"

@@ -11,6 +11,17 @@
 (defvar traceforge-navigation--back nil "可返回的位置，最近的在前。")
 (defvar traceforge-navigation--forward nil "可前進的位置，最近的在前。")
 
+(cl-defstruct traceforge-origin
+  "命令前的中央文件與原始字元位置，關閉前才預先換算成 PLACE。"
+  buffer file cursor anchor top read-only depth kind place)
+
+(defvar traceforge-navigation--pending nil "最外層命令開始時的文件位置。")
+(defvar traceforge-navigation--press nil "尚未放開左鍵時的原始位置。")
+
+(defun traceforge-navigation--clear ()
+  "取消目前命令與滑鼠按下時的暫存位置。"
+  (setq traceforge-navigation--pending nil traceforge-navigation--press nil))
+
 (defun traceforge-navigation--stop ()
   "工作台關閉時停用導覽。"
   (traceforge-navigation-mode -1))
@@ -19,7 +30,15 @@
   "在目前工作台記錄可返回與前進的文件位置。"
   :global t :group 'frames
   (if traceforge-navigation-mode
-      (add-hook 'traceforge-workbench-stop-hook #'traceforge-navigation--stop)
+      (progn
+        (add-hook 'traceforge-workbench-stop-hook #'traceforge-navigation--stop)
+        (add-hook 'pre-command-hook #'traceforge-navigation--before -80)
+        (add-hook 'kill-buffer-hook #'traceforge-navigation--closing)
+        (add-hook 'post-command-hook #'traceforge-navigation--after))
+    (remove-hook 'pre-command-hook #'traceforge-navigation--before)
+    (remove-hook 'post-command-hook #'traceforge-navigation--after)
+    (remove-hook 'kill-buffer-hook #'traceforge-navigation--closing)
+    (traceforge-navigation--clear)
     (remove-hook 'traceforge-workbench-stop-hook #'traceforge-navigation--stop)
     (setq traceforge-navigation--back nil traceforge-navigation--forward nil)))
 
@@ -27,36 +46,133 @@
   "取得 POS 的行與行內字元數，皆從零起算。"
   (save-excursion
     (goto-char pos)
-    (cons (1- (line-number-at-pos)) (- pos (line-beginning-position)))))
+    (cons (1- (line-number-at-pos)) (- (point) (line-beginning-position)))))
+
+(defun traceforge-navigation--kind (editor)
+  "辨認從 EDITOR 觸發的同檔移動。"
+  (when (and (eq editor (selected-window))
+             (memq this-command '(beginning-of-buffer end-of-buffer traceforge-find-next)))
+    'move))
+
+(defun traceforge-navigation--origin (editor)
+  "取得 EDITOR 內文件的原始位置，避免每次輸入都計算行號。"
+  (with-current-buffer (window-buffer editor)
+    (when buffer-file-name
+      (make-traceforge-origin
+       :buffer (current-buffer) :file buffer-file-name
+       :cursor (window-point editor) :anchor (and (use-region-p) (mark))
+       :top (window-start editor) :read-only buffer-read-only
+       :kind (traceforge-navigation--kind editor) :depth (recursion-depth)))))
+
+(defun traceforge-navigation--place (origin)
+  "將仍開啟的本機文件 ORIGIN 轉為全檔行欄。"
+  (let ((buffer (traceforge-origin-buffer origin))
+        (file (traceforge-origin-file origin))
+        (anchor (traceforge-origin-anchor origin)))
+    (when (and (memq buffer (traceforge-workbench-tabs))
+               (ignore-error user-error (traceforge-trust-directory file)))
+      (with-current-buffer buffer
+        (save-restriction
+          (widen)
+          (make-traceforge-place
+           :file (substring-no-properties file)
+           :cursor (traceforge-navigation--coordinate (traceforge-origin-cursor origin))
+           :anchor (and anchor (traceforge-navigation--coordinate anchor))
+           :top (line-number-at-pos (min (point-max) (traceforge-origin-top origin)))
+           :read-only (traceforge-origin-read-only origin)))))))
 
 (defun traceforge-navigation--capture ()
   "記錄中央文件在完整檔案中的位置，沒有本機文件時回傳 nil。"
   (when-let* ((editor (and traceforge-navigation-mode (traceforge-workbench-editor-window)))
-              (buffer (window-buffer editor))
-              ((memq buffer (traceforge-workbench-tabs)))
-              (file (buffer-file-name buffer))
-              ((ignore-error user-error (traceforge-trust-directory file))))
-    (with-current-buffer buffer
-      (save-restriction
-        (widen)
-        (make-traceforge-place
-         :file (substring-no-properties file)
-         :cursor (traceforge-navigation--coordinate (window-point editor))
-         :anchor (when (use-region-p) (traceforge-navigation--coordinate (mark)))
-         :top (line-number-at-pos (window-start editor))
-         :read-only buffer-read-only)))))
+              (origin (traceforge-navigation--origin editor)))
+    (traceforge-navigation--place origin)))
 
 (defun traceforge-navigation--push (place stack)
   "將非空的 PLACE 加到 STACK 前端，保留最近的位置。"
   (if place (cons place (seq-take stack (1- traceforge-navigation--limit))) stack))
+
+(defun traceforge-navigation--remember (place)
+  "記錄離開的 PLACE 並清空前進清單。"
+  (when place
+    (setq traceforge-navigation--back (traceforge-navigation--push place traceforge-navigation--back)
+          traceforge-navigation--forward nil)))
+
+(defun traceforge-navigation--observe (function)
+  "執行觀察函式 FUNCTION，錯誤時放棄本次紀錄並避免掛鉤被移除。"
+  (condition-case err
+      (funcall function)
+    (error (traceforge-navigation--clear)
+           (message "無法記錄導覽位置，%s" (error-message-string err)))))
+
+(defun traceforge-navigation--input (editor)
+  "在 EDITOR 放開左鍵時沿用按下前的位置，拖曳選取則放棄。"
+  (let ((origin (traceforge-navigation--origin editor))
+        (press traceforge-navigation--press)
+        (event (car-safe last-command-event)))
+    (unless (eq event 'mouse-movement) (setq traceforge-navigation--press nil))
+    (cond
+     ((and origin (eq this-command 'mouse-drag-region) (eq event 'down-mouse-1)
+           (eq editor (posn-window (event-start last-command-event))))
+      (setq traceforge-navigation--press origin))
+     ((and press (eq this-command 'mouse-set-point) (eq event 'mouse-1)
+           (eq editor (posn-window (event-start last-command-event)))
+           (eq (traceforge-origin-buffer press) (window-buffer editor))
+           (= (traceforge-origin-depth press) (recursion-depth)))
+      (setf (traceforge-origin-kind press) 'click)
+      press)
+     (t origin))))
+
+(defun traceforge-navigation--begin ()
+  "只保留最外層命令開始時的文件位置。"
+  (let ((pending traceforge-navigation--pending))
+    (unless (and pending (> (recursion-depth) (traceforge-origin-depth pending)))
+      (setq traceforge-navigation--pending
+            (when-let* ((editor (traceforge-workbench-editor-window)))
+              (traceforge-navigation--input editor))))))
+
+(defun traceforge-navigation--moved (origin editor)
+  "判斷 EDITOR 的文件或指定命令的游標是否已離開 ORIGIN。"
+  (or (not (eq (traceforge-origin-buffer origin) (window-buffer editor)))
+      (pcase (traceforge-origin-kind origin)
+        ('move (/= (traceforge-origin-cursor origin) (window-point editor)))
+        ('click
+         (with-current-buffer (window-buffer editor)
+           (save-excursion
+             (goto-char (window-point editor))
+             (not (<= (line-beginning-position) (traceforge-origin-cursor origin)
+                      (line-end-position)))))))))
+
+(defun traceforge-navigation--finish ()
+  "命令結束時記錄離開的分頁或指定的移動。"
+  (when-let* ((origin traceforge-navigation--pending)
+              ((= (traceforge-origin-depth origin) (recursion-depth)))
+              (editor (traceforge-workbench-editor-window)))
+    (setq traceforge-navigation--pending nil)
+    (when (traceforge-navigation--moved origin editor)
+      (traceforge-navigation--remember
+       (or (traceforge-origin-place origin) (traceforge-navigation--place origin))))))
+
+(defun traceforge-navigation--closing ()
+  "在離開的文件銷毀前換算行欄，分頁確實改變後才記錄。"
+  (when-let* ((origin traceforge-navigation--pending)
+              ((eq (traceforge-origin-buffer origin) (current-buffer))))
+    (traceforge-navigation--observe
+     (lambda () (setf (traceforge-origin-place origin) (traceforge-navigation--place origin))))))
+
+(defun traceforge-navigation--before ()
+  "在編輯與選取狀態改變前擷取位置。"
+  (traceforge-navigation--observe #'traceforge-navigation--begin))
+
+(defun traceforge-navigation--after ()
+  "在命令結束後判斷是否需要記錄。"
+  (traceforge-navigation--observe #'traceforge-navigation--finish))
 
 (defun traceforge-navigation--record (before)
   "跳轉離開 BEFORE 時記錄返回位置並清空前進清單。"
   (when-let* ((after (and before (traceforge-navigation--capture))))
     (unless (and (equal (traceforge-place-file before) (traceforge-place-file after))
                  (equal (traceforge-place-cursor before) (traceforge-place-cursor after)))
-      (setq traceforge-navigation--back (traceforge-navigation--push before traceforge-navigation--back)
-            traceforge-navigation--forward nil))))
+      (traceforge-navigation--remember before))))
 
 (defun traceforge-navigation--visit (file read-only)
   "開啟 FILE，僅對新開啟的文件套用 READ-ONLY 限制。"
@@ -90,6 +206,7 @@
 
 (defun traceforge-navigation-jump (file position coding)
   "在工作台開啟 FILE，依 CODING 移到 POSITION 指定的零起算行與欄。"
+  (traceforge-navigation--clear)
   (cl-check-type file string)
   (cl-check-type position cons)
   (cl-check-type (car position) (satisfies natnump))
@@ -136,6 +253,7 @@
 
 (defun traceforge-navigation--move (forward)
   "FORWARD 非空時前進，否則返回。開檔失敗時保留兩份清單。"
+  (traceforge-navigation--clear)
   (let* ((from (if forward traceforge-navigation--forward traceforge-navigation--back))
          (to (if forward traceforge-navigation--back traceforge-navigation--forward))
          (place (car from))

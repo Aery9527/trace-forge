@@ -2,22 +2,28 @@
 # code-mereology-leaf: lisp/sd-leaf-code.md
 <#
 .SYNOPSIS
-在隔離的 Windows 原生工作台以實際 gopls 量測 Ctrl+B、Ctrl+Alt+F7 或 Alt+F7。
+在隔離的 Windows 原生工作台以實際 gopls 量測 Ctrl+B、Ctrl+Alt+F7、Alt+F7 或快速文件和參數提示。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 .PARAMETER FindUsages
 只量測 Alt+F7，在 Find 工具窗顯示 5,000 筆用法。
+.PARAMETER QuickInfo
+只量測 Ctrl+Q、Ctrl+P 及分別關閉提示的 Esc。不能和 FindUsages 一起使用。
 #>
 param(
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
-    [switch]$FindUsages
+    [switch]$FindUsages,
+    [switch]$QuickInfo
 )
 $ErrorActionPreference = 'Stop'
+if ($FindUsages -and $QuickInfo) { throw 'FindUsages 與 QuickInfo 不能同時使用' }
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 $runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
 $rounds = 20
 $groups = $FindUsages ? @('find') : @('cross','again','sdk','usages')
+
+if ($QuickInfo) { $groups = @('documentation','parameters') }
 
 # 核對受測的啟動與導覽程式，避免沿用未提交的變更。
 function Get-CodeRevision {
@@ -42,9 +48,24 @@ function New-CodeWorkspace {
     $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-code.el")
     if ($FindUsages) { $probe += "`n" + [IO.File]::ReadAllText("$PSScriptRoot/benchmark-usages.el") }
+    if ($QuickInfo) { $probe += "`n" + [IO.File]::ReadAllText("$PSScriptRoot/benchmark-info.el") }
     [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$probe")
     [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
-    [IO.File]::WriteAllText("$project/main.go", "package main`nfunc main() {`n    println(Good())`n    Mystery()`n}`n")
+    $main = "package main`nfunc main() {`n    println(Good())`n    Mystery()`n}`n"
+    if ($QuickInfo) {
+        $main = @'
+package main
+
+// Add returns the sum of two numbers.
+func Add(left int, right int) int { return left + right }
+
+func main() {
+    _ = Add(1, 2)
+    Mystery()
+}
+'@
+    }
+    [IO.File]::WriteAllText("$project/main.go", $main)
     [IO.File]::WriteAllText("$project/second.go", "package main`nfunc Good() int {return 1}`n")
     $calls = "    Good()`n" * ($FindUsages ? 4999 : 550)
     [IO.File]::WriteAllText("$project/many.go", "package main`nfunc many() {`n$calls}`n")
@@ -100,6 +121,7 @@ function Assert-CodeSample($Sample) {
     $fields = @('keyMs','waitMs','responseMs','collections','gcMs')
     if ($Sample.group -ceq 'usages') { $fields += 'downMs','pageMs' }
     if ($Sample.group -ceq 'find') { $fields += 'downMs','batchMs','batches','totalMs','peakMiB' }
+    if ($QuickInfo) { $fields += 'escapeMs','escapeCollections','escapeGcMs' }
     foreach ($field in $fields) {
         $value = $Sample.$field
         if ($value -isnot [ValueType] -or $value -is [bool] -or ![double]::IsFinite($value) -or $value -lt 0) {
@@ -168,6 +190,10 @@ function Get-CodeSummary($Samples) {
         $stats.PeakMiB = ($Samples.peakMiB | Measure-Object -Maximum).Maximum
         $stats.Passed = $stats.Passed -and $stats.DownP95Ms -le 50 -and $stats.BatchP95Ms -le 50
     }
+    if ($QuickInfo) {
+        $stats.EscapeP95Ms = ($Samples.escapeMs | Sort-Object)[18]
+        $stats.Passed = $stats.Passed -and $stats.EscapeP95Ms -le 50
+    }
     return $stats
 }
 
@@ -191,6 +217,7 @@ $summary = [ordered]@{
     DirectoryCounts = $counts
     Samples = $rows
 }
+if ($QuickInfo) { $summary.Warmup = $warm.samples }
 foreach ($group in $groups) {
     $summary[$group] = Get-CodeSummary ($rows | Where-Object group -EQ $group)
 }

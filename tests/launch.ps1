@@ -220,6 +220,25 @@ Test-LaunchCase '相對路徑超出同名前綴目錄' {
 foreach ($incomplete in @('C:foo', '\foo', '/foo')) {
     Test-LaunchCase "拒絕不完整路徑 $incomplete" { Assert-LaunchRejected @('-File', $incomplete) '不完整' }
 }
+Test-LaunchCase '工作台就緒後回收門檻至少為 32 MiB' {
+    $view = Read-LaunchWindow $fromFile
+    Assert-SamePath $view.file $inputFile
+    $expected = [Math]::Max([long]$view.initialGc, [long]32MB)
+    if ($view.gcThreshold -ne $expected) { throw "預期 $expected，實際 $($view.gcThreshold)" }
+}
+Test-LaunchCase '工作台就緒後保留較高的回收門檻' {
+    $boot = Join-Path $suite 'bootstrap.el'
+    $source = [IO.File]::ReadAllText($boot)
+    try {
+        $mock = '(setq gc-cons-threshold (* 64 1024 1024))'
+        [IO.File]::WriteAllText($boot, $source.Insert($source.IndexOf("`n") + 1, $mock + [Environment]::NewLine))
+        $view = Read-LaunchWindow $fromFile
+        Assert-SamePath $view.file $inputFile
+        if ($view.initialGc -ne 64MB -or $view.gcThreshold -ne 64MB) { throw "實際 $($view.gcThreshold)" }
+    } finally {
+        [IO.File]::WriteAllText($boot, $source)
+    }
+}
 Test-LaunchCase '目前目錄與獨立行程' {
     $first = Read-LaunchWindow @()
     $second = Read-LaunchWindow @()

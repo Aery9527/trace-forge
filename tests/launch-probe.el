@@ -1,6 +1,7 @@
 ;;; code-mereology-leaf: scripts/sd-leaf-launch.md -*- lexical-binding: t; -*-
 (require 'json)
 (run-at-time 30 nil #'kill-emacs)
+(defconst traceforge-test-initial-gc gc-cons-threshold "啟動前的回收門檻。")
 
 (defun traceforge-test-font (appearance)
   "重繪後的字高受像素取整影響，先記錄實際值再用同一視窗校準。"
@@ -455,6 +456,7 @@
                (summary
                 (json-encode
                  (list :pid (emacs-pid) :gui window-system
+                       :initialGc traceforge-test-initial-gc :gcThreshold gc-cons-threshold
                        :trust traceforge-test-trust :lsp (traceforge-test-lsp)
                        :go (traceforge-test-go) :core (traceforge-test-core) :tools (traceforge-test-tool-state)
                        :windows (length (window-list nil 'no-minibuffer))

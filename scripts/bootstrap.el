@@ -223,6 +223,7 @@
     ((error quit) (message "無法啟用語言服務。%s" (error-message-string failure)))))
 
 (setq inhibit-startup-screen t
+      gc-cons-threshold (max gc-cons-threshold (* 32 1024 1024))
       inhibit-startup-echo-area-message (user-login-name)
       vc-handled-backends nil
       enable-local-variables nil

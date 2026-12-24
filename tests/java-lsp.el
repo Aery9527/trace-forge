@@ -1,5 +1,6 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-java-lsp.md -*- lexical-binding: t; -*-
 (require 'ert)
+(require 'xml)
 (require 'traceforge-java-lsp)
 
 (defconst tf-jl-script (expand-file-name "lsp-server.ps1" (file-name-directory load-file-name))
@@ -560,6 +561,1298 @@
       (should-not (file-exists-p src))
       (should (equal (tf-jl-get cache) previous))
       (should-not (file-exists-p log)))))
+
+(defconst tf-jl-pom "pom.xml" "工作台的 Maven 描述檔。")
+(defconst tf-jl-mirror "Office-1" "區分大小寫的鏡像識別。")
+(defconst tf-jl-user "settings.xml" "離線使用者設定的檔名。")
+(defconst tf-jl-global "global.xml" "離線全域設定的檔名。")
+(defconst tf-jl-repo-var "TRACEFORGE_MAVEN_REPOSITORY" "儲存庫的環境變數。")
+(defconst tf-jl-mirror-var "TRACEFORGE_MAVEN_MIRROR_ID" "鏡像的環境變數。")
+(defconst tf-jl-loading "正在匯入 Maven" "來源根尚未確認時的提示。")
+(defconst tf-jl-included "已納入 Maven 專案" "目前文件可以查詢。")
+(defconst tf-jl-unknown "無法確認" "未取得有效回覆的狀態。")
+(defconst tf-jl-outside "不屬於已匯入" "不在 Maven 來源路徑內的提示。")
+(defconst tf-jl-peer "Other.java" "第二份 Java 文件。")
+(defconst tf-jl-status "ProjectStatus" "更新後的專案狀態。")
+(defconst tf-jl-started "ServiceReady" "服務初始化完成。")
+(defconst tf-jl-update :java/projectConfigurationsUpdate "要求重新匯入的通知。")
+(defconst tf-jl-get "java.project.getSettings" "確認文件所屬模組的命令。")
+(defconst tf-jl-nature "org.eclipse.m2e.core.maven2Nature" "Maven 模組識別。")
+(defconst tf-jl-artifact "Offline / Missing artifact lab:probe:jar:1.0" "缺少本機相依套件。")
+(defconst tf-jl-plugin "org.apache.maven.plugins:maven-compiler-plugin:3.15.0" "缺少的外掛。")
+(defconst tf-jl-plan
+  (concat "CoreException: Could not calculate build plan: Plugin " tf-jl-plugin
+          " or one of its dependencies could not be resolved:\n"
+          "\tCannot access central (https://repo.maven.apache.org/maven2) in offline mode and the artifact "
+          "org.apache.maven.plugins:maven-compiler-plugin:jar:3.15.0 has not been downloaded from it before.\n")
+  "實測建置計畫錯誤。")
+(defvar tf-jl-queries nil "由新至舊的設定請求和回呼。")
+(defvar tf-jl-updates nil "由新至舊的同步通知。")
+
+(defun tf-jl-mock (request notify)
+  "只攔截 Maven 設定請求與同步，其他封包交回 REQUEST 與 NOTIFY。"
+  (list (lambda (server method params &rest options)
+          (if (not (eq method :workspace/executeCommand))
+              (apply request server method params options)
+            (push (list server params options) tf-jl-queries)
+            (list (+ 1000 (length tf-jl-queries)))))
+        (lambda (server method params)
+          (if (not (eq method tf-jl-update))
+              (funcall notify server method params)
+            (push (list server params) tf-jl-updates)))))
+
+(defmacro tf-jl-maven (&rest body)
+  "建立已核准的隔離儲存庫，使用實際 Eglot 握手執行 BODY。"
+  (declare (indent 0))
+  `(tf-jl
+     (let* ((repo (expand-file-name "資料 & $ cache" base))
+            (item (make-traceforge-maven-option
+                   :root root :repository repo :session (traceforge-trust-ui-session)))
+            (permit item)
+            (tf-jl-queries nil) (tf-jl-updates nil)
+            (mock (tf-jl-mock (symbol-function 'jsonrpc-async-request)
+                              (symbol-function 'jsonrpc-notify))))
+       (make-directory repo)
+       (with-temp-file (expand-file-name tf-jl-pom root) (insert "<project/>"))
+       (setq tf-jl-check (append tf-jl-check (list item)))
+       (cl-letf (((symbol-function 'traceforge-java-workspace-maven-allowed-p)
+                  (lambda (option) (and permit option
+                                        (eq (traceforge-trust-ui-session)
+                                            (traceforge-maven-option-session option))
+                                        (equal (traceforge-maven-option-mirror permit)
+                                               (traceforge-maven-option-mirror option))
+                                        (equal (traceforge-maven-option-repository permit)
+                                               (traceforge-maven-option-repository option)))))
+                 ((symbol-function 'traceforge-java-workspace-maven-option) (lambda () permit))
+                 ((symbol-function 'jsonrpc-async-request) (car mock))
+                 ((symbol-function 'jsonrpc-notify) (cadr mock)))
+         ,@body))))
+
+(defun tf-jl-connect ()
+  "啟動工作區並等待 Eglot 接管，不假設已匯入。"
+  (traceforge-java-lsp-start)
+  (tf-jl-until (lambda () (eglot-managed-p)))
+  (eglot-current-server))
+
+(defun tf-jl-signal (server kind)
+  "模擬 SERVER 傳入 KIND 狀態。"
+  (eglot-handle-notification server 'language/status :type kind :message "OK"))
+
+(defun tf-jl-ask ()
+  "連線並取得首次設定查詢。"
+  (let ((server (tf-jl-connect)))
+    (tf-jl-signal server tf-jl-started)
+    (should (= 1 (length tf-jl-queries)))
+    server))
+
+(defun tf-jl-sources (path)
+  "回報 Maven 專案與 Windows 原生來源目錄 PATH。"
+  (list :org.eclipse.jdt.ls.core.natureIds (vector tf-jl-nature)
+        :org.eclipse.jdt.ls.core.sourcePaths
+        (vector (subst-char-in-string ?/ ?\\ (directory-file-name path)))))
+
+(defun tf-jl-answer (value &optional query)
+  "交付設定 VALUE，QUERY 省略時使用最新查詢。"
+  (let ((call (or query (car tf-jl-queries))))
+    (should call)
+    (funcall (plist-get (nth 2 call) :success-fn) value)))
+
+(defun tf-jl-loaded (root)
+  "模擬已確認 ROOT 是來源根。"
+  (let ((server (tf-jl-ask)))
+    (tf-jl-answer (tf-jl-sources root))
+    (should (eq server (traceforge-java-lsp-server)))
+    server))
+
+(defun tf-jl-message (expected)
+  "只允許包含 EXPECTED 的匯入說明。"
+  (let ((info (traceforge-java-lsp-maven-status)))
+    (should (stringp info))
+    (should (string-search expected info))))
+
+(defun tf-jl-blocked (expected)
+  "同時確認狀態與實際查詢受阻，並顯示 EXPECTED。"
+  (tf-jl-message expected)
+  (should (stringp (traceforge-java-lsp-server)))
+  (should (string-search expected (traceforge-java-lsp-server))))
+
+(defun tf-jl-publish (server uri diagnostics)
+  "向 SERVER 注入 URI 的 DIAGNOSTICS。"
+  (eglot-handle-notification server 'textDocument/publishDiagnostics
+                             :uri uri :diagnostics diagnostics))
+
+(defun tf-jl-error-pom (server root message)
+  "模擬 SERVER 回報 ROOT 的 POM 出現 MESSAGE，nil 表示清除。"
+  (tf-jl-publish server (eglot-path-to-uri (expand-file-name tf-jl-pom root))
+                 (if message (vector (list :severity 1 :message message)) [])))
+
+(defun tf-jl-cache-dir ()
+  "從實際啟動命令回推快取目錄。"
+  (directory-file-name (file-name-directory (cadr (member "-data" (car tf-jl-commands))))))
+
+(defun tf-jl-read-settings (cache name)
+  "以 UTF-8 讀回 CACHE 內的 NAME，確認 XML 可解析。"
+  (should (file-regular-p (expand-file-name name cache)))
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix))
+      (insert-file-contents (expand-file-name name cache)))
+    (car (xml-parse-region (point-min) (point-max)))))
+
+(defun tf-jl-element (node tag)
+  "只接受 NODE 中一個 TAG 子元素，回傳其文字或唯一子元素。"
+  (let ((children (xml-get-children node tag)))
+    (should (= 1 (length children)))
+    (car (seq-remove (lambda (child) (and (stringp child) (string-blank-p child)))
+                     (xml-node-children (car children))))))
+
+(ert-deftest tf-jl-maven-approval ()
+  "許可已失效，即使收到工具清單也不啟動。"
+  (tf-jl-maven
+    (setq permit nil)
+    (tf-jl-denied "許可")
+    (should-not (file-exists-p (expand-file-name tf-jl-prefix user-emacs-directory)))))
+
+(ert-deftest tf-jl-maven-variable ()
+  "不把可能展開的儲存庫名稱寫入設定。"
+  (tf-jl-maven
+    (let ((name (expand-file-name "${user.home}" repo)))
+      (make-directory name)
+      (setf (traceforge-maven-option-repository item) name)
+      (tf-jl-denied tf-jl-repo-var)
+      (should (string-search name (traceforge-java-lsp-server)))
+      (should-not (file-exists-p (expand-file-name tf-jl-prefix user-emacs-directory))))))
+
+(ert-deftest tf-jl-maven-isolated ()
+  "根目錄和 JDK 都相同時，純 Java 與 Maven 的快取和行程記錄仍分開。"
+  (tf-jl-maven
+    (let ((plain (traceforge-java-lsp--cache root jdk)))
+      (tf-jl-connect)
+      (let ((cache (tf-jl-cache-dir)))
+        (should-not (equal plain cache))
+        (should-not (file-exists-p plain))
+        (should (eq t (tf-jl-owner (expand-file-name tf-jl-guard cache))))
+        (should (file-regular-p (expand-file-name tf-jl-record cache)))
+        (should (equal tf-jl-loopback (tf-jl-hosts-read (expand-file-name tf-jl-hosts cache))))
+        (should (member (concat "-Djdk.net.hosts.file=" (expand-file-name tf-jl-hosts cache))
+                        (car tf-jl-commands)))))))
+
+(defun tf-jl-fresh-cache ()
+  "啟動、取回快取位置並立即停止。"
+  (tf-jl-connect)
+  (prog1 (tf-jl-cache-dir) (traceforge-java-lsp-stop)))
+
+(ert-deftest tf-jl-maven-repository ()
+  "同一儲存庫大小寫不同時重用，改用其他儲存庫時不重用。"
+  (tf-jl-maven
+    (let ((cache (tf-jl-fresh-cache)) (other (expand-file-name "other" base)))
+      (setf (traceforge-maven-option-repository item) (upcase repo))
+      (should (equal cache (tf-jl-fresh-cache)))
+      (make-directory other)
+      (setf (traceforge-maven-option-repository item) other)
+      (should-not (equal cache (tf-jl-fresh-cache))))))
+
+(ert-deftest tf-jl-maven-mirror-cache ()
+  "未指定與指定鏡像、識別大小寫不同都用不同快取。"
+  (tf-jl-maven
+    (let ((none (tf-jl-fresh-cache)))
+      (setf (traceforge-maven-option-mirror item) tf-jl-mirror)
+      (let ((upper (tf-jl-fresh-cache)))
+        (should-not (equal none upper))
+        (setf (traceforge-maven-option-mirror item) (downcase tf-jl-mirror))
+        (should-not (equal upper (tf-jl-fresh-cache)))))))
+
+(ert-deftest tf-jl-maven-settings ()
+  "兩份設定都離線，使用者設定保留中文、&、空白和單獨的 $。"
+  (tf-jl-maven
+    (tf-jl-connect)
+    (let* ((cache (tf-jl-cache-dir))
+           (user (tf-jl-read-settings cache tf-jl-user))
+           (global (tf-jl-read-settings cache tf-jl-global)))
+      (dolist (node (list user global))
+        (should (eq 'settings (xml-node-name node)))
+        (should (equal "true" (tf-jl-element node 'offline)))
+        (should-not (xml-get-children node 'mirrors)))
+      (should (equal repo (tf-jl-element user 'localRepository))))))
+
+(ert-deftest tf-jl-maven-mirror ()
+  "指定鏡像只寫入離線設定，不改寫儲存庫的來源記錄。"
+  (tf-jl-maven
+    (let ((origin (expand-file-name "_remote.repositories" repo)))
+      (with-temp-file origin (insert "sample.jar>Office-1="))
+      (setf (traceforge-maven-option-mirror item) tf-jl-mirror)
+      (tf-jl-connect)
+      (let* ((node (tf-jl-read-settings (tf-jl-cache-dir) tf-jl-user))
+             (mirror (tf-jl-element node 'mirrors)))
+        (should (eq 'mirror (xml-node-name mirror)))
+        (should (equal tf-jl-mirror (tf-jl-element mirror 'id)))
+        (should (equal "*" (tf-jl-element mirror 'mirrorOf)))
+        (should (equal "https://maven.invalid/" (tf-jl-element mirror 'url))))
+      (should (equal "sample.jar>Office-1=" (tf-jl-hosts-read origin))))))
+
+(defun tf-jl-unwritable (name)
+  "發布 NAME 失敗時不啟動服務。"
+  (let ((rename (symbol-function 'rename-file)))
+    (cl-letf (((symbol-function 'rename-file)
+               (lambda (from to &optional replace)
+                 (if (equal name (file-name-nondirectory to))
+                     (signal 'file-error '("模擬設定寫入失敗"))
+                   (funcall rename from to replace)))))
+      (tf-jl-denied name))))
+
+(ert-deftest tf-jl-maven-user-error ()
+  "使用者設定寫入失敗時保留編輯。"
+  (tf-jl-maven (tf-jl-unwritable tf-jl-user)))
+
+(ert-deftest tf-jl-maven-global-error ()
+  "全域設定寫入失敗時保留編輯。"
+  (tf-jl-maven (tf-jl-unwritable tf-jl-global)))
+
+(ert-deftest tf-jl-maven-lock ()
+  "取得鎖以前不發布 Maven 設定。"
+  (tf-jl-maven
+    (cl-letf (((symbol-function 'file-locked-p) (lambda (_) "owner")))
+      (tf-jl-denied tf-jl-busy))
+    (should-not (directory-files-recursively user-emacs-directory "\\.xml\\'"))))
+
+(ert-deftest tf-jl-maven-init ()
+  "只指定根 POM，保留觸發文件、類別查詢及專案內搜尋。"
+  (tf-jl-maven
+    (tf-jl-connect)
+    (let* ((packet (tf-jl-packet log "initialize"))
+           (opts (plist-get packet :initializationOptions))
+           (settings (plist-get (plist-get opts :settings) :java)))
+      (should (member "-Djava.import.generatesMetadataFilesAtProjectRoot=false" (car tf-jl-commands)))
+      (should (equal (plist-get opts :projectConfigurations)
+                     (vector (eglot-path-to-uri (expand-file-name tf-jl-pom root)))))
+      (should (equal (plist-get opts :triggerFiles) (vector (eglot-path-to-uri buffer-file-name))))
+      (should (eq (plist-get (plist-get opts :extendedClientCapabilities) :classFileContentsSupport) t))
+      (should (eq (plist-get (plist-get settings :signatureHelp) :enabled) t))
+      (should (equal "projectOnly" (plist-get (plist-get settings :search) :scope)))
+      (should (equal [] (plist-get (plist-get settings :project) :referencedLibraries)))
+      (should (eq :false (plist-get (plist-get settings :telemetry) :enabled))))))
+
+(ert-deftest tf-jl-maven-config ()
+  "初始化及工作區回覆皆使用相同的隔離匯入選項。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-connect))
+           (cache (tf-jl-cache-dir))
+           (opts (plist-get (tf-jl-packet log "initialize") :initializationOptions))
+           (settings (plist-get (plist-get opts :settings) :java))
+           (reply (eglot-handle-request server 'workspace/configuration :items [(:section "java")]))
+           (imports (plist-get settings :import))
+           (gradle (plist-get imports :gradle))
+           (maven (plist-get imports :maven))
+           (config (plist-get settings :configuration))
+           (paths (plist-get config :maven)))
+      (should (eq (plist-get maven :enabled) t))
+      (should (eq (plist-get gradle :enabled) :false))
+      (should (eq (plist-get (plist-get gradle :wrapper) :enabled) :false))
+      (dolist (tool (list maven gradle))
+        (should (eq t (plist-get (plist-get tool :offline) :enabled))))
+      (should (eq :false (plist-get (plist-get settings :autobuild) :enabled)))
+      (should (equal "disabled" (plist-get config :updateBuildConfiguration)))
+      (should (equal (expand-file-name tf-jl-user cache) (plist-get paths :userSettings)))
+      (should (equal (expand-file-name tf-jl-global cache) (plist-get paths :globalSettings)))
+      (dolist (key '(:updateSnapshots :downloadSources))
+        (should (eq :false (plist-get (plist-get settings :maven) key))))
+      (should (equal (vector settings)
+                     (json-parse-string (jsonrpc--json-encode reply) :object-type 'plist))))))
+
+(ert-deftest tf-jl-maven-pending ()
+  "握手完成仍等待 ServiceReady，讀取狀態不觸發查詢。"
+  (tf-jl-maven
+    (let ((server (tf-jl-connect)))
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-signal server "Started")
+      (tf-jl-blocked tf-jl-loading)
+      (should (eq 'starting (traceforge-java-lsp-status)))
+      (should-not tf-jl-queries)
+      (should-error (traceforge-java-lsp-maven-reload) :type 'user-error)
+      (should-not tf-jl-updates))))
+
+(ert-deftest tf-jl-maven-early ()
+  "文件接管前先收到 ServiceReady，待接管後只查一次。"
+  (tf-jl-maven
+    (let ((tf-jl-behavior "normal"))
+      (traceforge-java-lsp-start)
+      (let ((server (traceforge-link-server (traceforge-service-owner))))
+        (should-not (eglot-managed-p))
+        (tf-jl-signal server tf-jl-started)
+        (should-not tf-jl-queries)
+        (tf-jl-until (lambda () (eglot-managed-p)))
+        (should (= 1 (length tf-jl-queries)))
+        (tf-jl-answer (tf-jl-sources root))
+        (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-request ()
+  "非同步核對目前檔案的專案性質和來源路徑。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-ask))
+           (query (car tf-jl-queries)))
+      (should (eq server (car query)))
+      (should (equal (plist-get (cadr query) :command) tf-jl-get))
+      (should (equal (plist-get (cadr query) :arguments)
+                     (vector (eglot-path-to-uri buffer-file-name)
+                             ["org.eclipse.jdt.ls.core.natureIds" "org.eclipse.jdt.ls.core.sourcePaths"])))
+      (should (equal 10 (plist-get (nth 2 query) :timeout)))
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-signal server tf-jl-started)
+      (tf-jl-signal server tf-jl-status)
+      (should (= 1 (length tf-jl-queries))))))
+
+(ert-deftest tf-jl-maven-source ()
+  "以不分大小寫的目錄邊界確認來源後才提供服務，並通知工作台。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-ask)) (before tf-jl-events))
+      (tf-jl-answer (tf-jl-sources (upcase root)))
+      (should (eq 'ready (traceforge-java-lsp-status)))
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-message tf-jl-included)
+      (should (> tf-jl-events before)))))
+
+(ert-deftest tf-jl-maven-other-nature ()
+  "來源根相符，但不是 Maven 專案。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (tf-jl-answer (plist-put (tf-jl-sources root) :org.eclipse.jdt.ls.core.natureIds
+                             ["org.eclipse.jdt.core.javanature"]))
+    (tf-jl-blocked tf-jl-outside)))
+
+(ert-deftest tf-jl-maven-other-path ()
+  "只有共同字首的來源根不含目前文件。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (tf-jl-answer (tf-jl-sources (substring root 0 -2)))
+    (tf-jl-blocked tf-jl-outside)))
+
+(ert-deftest tf-jl-maven-empty-paths ()
+  "服務明確回覆沒有來源根。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (tf-jl-answer (plist-put (tf-jl-sources root) :org.eclipse.jdt.ls.core.sourcePaths []))
+    (tf-jl-blocked tf-jl-outside)))
+
+(ert-deftest tf-jl-maven-incomplete ()
+  "來源根欄位遺失時，不推斷不屬於專案。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (tf-jl-answer (list :org.eclipse.jdt.ls.core.natureIds (vector tf-jl-nature)))
+    (tf-jl-blocked tf-jl-unknown)))
+
+(ert-deftest tf-jl-maven-not-found ()
+  "查不到專案不代表確定未列入。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn)
+             '(:code -32001 :message "sample does not exist"))
+    (tf-jl-blocked tf-jl-unknown)
+    (tf-jl-message "根 POM")
+    (tf-jl-message "模組")))
+
+(ert-deftest tf-jl-maven-query-timeout ()
+  "設定查詢逾時允許重試，遲到的回覆無效。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (funcall (plist-get (nth 2 (car tf-jl-queries)) :timeout-fn))
+    (tf-jl-blocked tf-jl-unknown)
+    (tf-jl-message "重新")
+    (tf-jl-answer (tf-jl-sources root))
+    (tf-jl-blocked tf-jl-unknown)
+    (traceforge-java-lsp-maven-reload)
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-maven-later-file ()
+  "後加入的第二份文件獨立確認，第一份仍能使用。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (should (eq server (tf-jl-connect)))
+      (should (= 2 (length tf-jl-queries)))
+      (should (equal (eglot-path-to-uri buffer-file-name)
+                     (aref (plist-get (cadar tf-jl-queries) :arguments) 0)))
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources (expand-file-name "unrelated/" root)))
+      (tf-jl-blocked tf-jl-outside)
+      (with-current-buffer first
+        (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-plan ()
+  "就緒後收到建置計畫錯誤立即阻擋，清除後恢復，不因每筆診斷重查。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root)) (before tf-jl-events))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (tf-jl-blocked tf-jl-plugin)
+      (tf-jl-message "匯入失敗")
+      (tf-jl-message "Java")
+      (should (> tf-jl-events before))
+      (tf-jl-error-pom server root nil)
+      (should (eq server (traceforge-java-lsp-server)))
+      (should (= 1 (length tf-jl-queries))))))
+
+(ert-deftest tf-jl-maven-missing ()
+  "缺少一般相依套件時仍可查詢，沒有個人設定檔時不提鏡像。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-artifact)
+      (tf-jl-message "lab:probe:jar:1.0")
+      (should-not (string-search tf-jl-mirror-var (traceforge-java-lsp-maven-status)))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-hint ()
+  "缺件且有個人設定檔才提示兩個變數。"
+  (tf-jl-maven
+    (setf (traceforge-maven-option-settings item) t)
+    (let ((server (tf-jl-loaded root)))
+      (should-not (string-search tf-jl-repo-var (traceforge-java-lsp-maven-status)))
+      (tf-jl-error-pom server root tf-jl-artifact)
+      (tf-jl-message tf-jl-repo-var)
+      (tf-jl-message tf-jl-mirror-var)
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-plan-first ()
+  "查詢失敗時保留較早抵達的外掛診斷，即使缺件列在前面。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-ask)) (uri (eglot-path-to-uri (expand-file-name tf-jl-pom root))))
+      (tf-jl-publish server uri (vector (list :severity 1 :message tf-jl-artifact)
+                                        (list :severity 1 :message tf-jl-plan)))
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) '(:code -32001))
+      (tf-jl-blocked tf-jl-plugin)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-blocked tf-jl-unknown))))
+
+(ert-deftest tf-jl-maven-warning ()
+  "相同文句的警告不阻擋。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root)) (uri (eglot-path-to-uri (expand-file-name tf-jl-pom root))))
+      (tf-jl-publish server uri (vector (list :severity 2 :message tf-jl-plan)))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-text ()
+  "不明錯誤僅以有長度上限的單行文字顯示。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root))
+           (raw (concat "Unknown %s\n\t" (make-string 3000 ?x))))
+      (tf-jl-error-pom server root raw)
+      (tf-jl-message "Unknown %s")
+      (let ((text (traceforge-java-lsp-maven-status)))
+        (should (< (length text) 1024))
+        (should-not (string-match-p "[\n\r\t]" text)))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-uri ()
+  "略過非本機、專案外、跳脫與其他檔案的診斷，不開啟文件。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root))
+           (prefix (eglot-path-to-uri root))
+           (files (buffer-list)))
+      (dolist (uri (list "file://example.org/share/pom.xml" "https://example.org/pom.xml"
+                         (eglot-path-to-uri (expand-file-name tf-jl-pom base))
+                         (concat prefix "%2E%2E/pom.xml") (concat prefix "other.xml")))
+        (tf-jl-publish server uri (vector (list :severity 1 :message tf-jl-plan))))
+      (tf-jl-message tf-jl-included)
+      (should-not (seq-find (lambda (buf) (and (buffer-file-name buf) (not (memq buf files))))
+                            (buffer-list))))))
+
+(defun tf-jl-child (root)
+  "建立含子 POM 的子模組並開啟來源檔。"
+  (let ((path (expand-file-name "app/" root)))
+    (make-directory path)
+    (with-temp-file (expand-file-name tf-jl-pom path) (insert "<project/>"))
+    (tf-jl-open path tf-jl-peer)))
+
+(ert-deftest tf-jl-maven-root-only ()
+  "根 POM 的建置錯誤不阻擋從未回報診斷的子模組。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (setq second (tf-jl-child root))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources (file-name-directory buffer-file-name)))
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-message tf-jl-plugin)
+      (with-current-buffer first (tf-jl-blocked tf-jl-plugin)))))
+
+(ert-deftest tf-jl-maven-child-only ()
+  "子 POM 的錯誤不阻擋根目錄的來源。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-child root))
+      (tf-jl-connect)
+      (let ((path (file-name-directory buffer-file-name)))
+        (tf-jl-answer (tf-jl-sources path))
+        (tf-jl-error-pom server path tf-jl-plan))
+      (tf-jl-blocked tf-jl-plugin)
+      (with-current-buffer first (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-initial-timeout ()
+  "初次等候有上限，遲到的 ServiceReady 仍可觸發來源確認。"
+  (tf-jl-maven
+    (should (= 60 traceforge-java-lsp--import-timeout))
+    (let* ((traceforge-java-lsp--import-timeout 0.1)
+           (server (tf-jl-connect)))
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-maven-status) ""))))
+      (tf-jl-blocked tf-jl-unknown)
+      (tf-jl-message "重新")
+      (tf-jl-signal server tf-jl-started)
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-reload ()
+  "即使目前是子模組也只送根 POM，收到狀態後再核對所有分頁。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root))
+          (uri (eglot-path-to-uri (expand-file-name tf-jl-pom root))))
+      (setq second (tf-jl-child root))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources (file-name-directory buffer-file-name)))
+      (traceforge-java-lsp-maven-reload)
+      (should (equal (list (list server (list :identifiers (vector (list :uri uri))))) tf-jl-updates))
+      (tf-jl-blocked tf-jl-loading)
+      (with-current-buffer first (tf-jl-blocked tf-jl-loading))
+      (should-error (traceforge-java-lsp-maven-reload) :type 'user-error)
+      (should (= 1 (length tf-jl-updates)))
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-signal server tf-jl-status)
+      (should (= 4 (length tf-jl-queries)))
+      (tf-jl-blocked tf-jl-loading)
+      (dolist (query (seq-take tf-jl-queries 2)) (tf-jl-answer (tf-jl-sources root) query))
+      (should (eq server (traceforge-java-lsp-server)))
+      (with-current-buffer first (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-reload-pom ()
+  "更新後的首筆 POM 診斷觸發核對，後續診斷不重複觸發。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-error-pom server root tf-jl-artifact)
+      (should (= 2 (length tf-jl-queries)))
+      (should (stringp (traceforge-java-lsp-server)))
+      (tf-jl-answer (tf-jl-sources root))
+      (tf-jl-error-pom server root nil)
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-signal server tf-jl-status)
+      (should (= 3 (length tf-jl-queries)))
+      (tf-jl-blocked tf-jl-loading))))
+
+(ert-deftest tf-jl-maven-reload-timeout ()
+  "重新載入逾時後，遲到通知本身不代表已納入。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root)) (traceforge-java-lsp--import-timeout 0.05))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-maven-status) ""))))
+      (tf-jl-blocked tf-jl-unknown)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-previous ()
+  "更新後收到舊一輪其他分頁的回覆，不得提早放行。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (let ((old (car tf-jl-queries)))
+        (with-current-buffer first (traceforge-java-lsp-maven-reload))
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-answer (tf-jl-sources root) old)
+        (tf-jl-blocked tf-jl-loading)
+        (should (= 4 (length tf-jl-queries)))))))
+
+(ert-deftest tf-jl-maven-recheck ()
+  "等待路徑重查時拒絕並行，重查成功才通知服務。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (let (deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (traceforge-java-lsp-maven-reload)
+        (should deliver)
+        (should-error (traceforge-java-lsp-maven-reload) :type 'user-error)
+        (should-not tf-jl-updates)
+        (funcall deliver tf-jl-check nil)
+        (should (= 1 (length tf-jl-updates)))))))
+
+(ert-deftest tf-jl-maven-recheck-lost ()
+  "重查只缺 JDK 時提示原因，保留可用服務。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) (problem "找不到 JDK") (message-log-max t))
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (funcall callback nil problem))))
+        (traceforge-java-lsp-maven-reload))
+      (should-not tf-jl-updates)
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-message tf-jl-included)
+      (should (string-search problem (or (current-message) ""))))))
+
+(ert-deftest tf-jl-maven-recheck-timeout ()
+  "重查未回呼時限時解除等待，之後才到的回報不做更新。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (should (= 15 traceforge-java-lsp--recheck-timeout))
+    (let ((traceforge-java-lsp--recheck-timeout 0.05) deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (traceforge-java-lsp-maven-reload)
+        (should deliver)
+        (sleep-for 0.2)
+        (funcall deliver tf-jl-check nil)
+        (should-not tf-jl-updates))
+      (traceforge-java-lsp-maven-reload)
+      (should (= 1 (length tf-jl-updates))))))
+
+(ert-deftest tf-jl-maven-recheck-close ()
+  "發起重查的文件關閉後，另一份文件立即可重試。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (setq second (tf-jl-open root tf-jl-peer))
+    (tf-jl-connect)
+    (tf-jl-answer (tf-jl-sources root))
+    (cl-letf (((symbol-function 'traceforge-java-workspace-check) #'ignore))
+      (traceforge-java-lsp-maven-reload))
+    (kill-buffer second)
+    (with-current-buffer first (traceforge-java-lsp-maven-reload))
+    (should (= 1 (length tf-jl-updates)))))
+
+(defun tf-jl-obsolete (server buffers)
+  "確認 SERVER 停止且所有 BUFFERS 得到同一則操作說明。"
+  (should-not (jsonrpc-running-p server))
+  (let ((reason (traceforge-java-lsp-server)))
+    (should (stringp reason))
+    (should (string-search "重新" reason))
+    (dolist (buffer buffers)
+      (with-current-buffer buffer
+        (should (equal reason (traceforge-java-lsp-server)))
+        (should-not (traceforge-java-lsp-maven-status))))))
+
+(ert-deftest tf-jl-maven-delete ()
+  "根 POM 移除後開啟新分頁不共用舊服務，既有和新分頁都有提示。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (delete-file (expand-file-name tf-jl-pom root))
+      (setq permit nil tf-jl-check (seq-take tf-jl-check 4)
+            second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second))
+      (should (= 1 (length tf-jl-commands))))))
+
+(ert-deftest tf-jl-maven-transition ()
+  "不能把核准的 Maven 分頁交給已存在的純 Java 行程。"
+  (tf-jl-maven
+    (let ((old tf-jl-check) server)
+      (setq tf-jl-check (seq-take old 4) server (tf-jl-ready))
+      (setq tf-jl-check old second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second)))))
+
+(ert-deftest tf-jl-maven-check-failed ()
+  "子 POM 無效使舊許可失效，即使這次沒收到工具也要停止服務。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) (reason "Maven 設定無法使用。pom.xml 檔案或目錄類型不符"))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq permit nil) (funcall callback nil reason))))
+        (traceforge-java-lsp-start))
+      (tf-jl-obsolete server (list first second))
+      (should (string-search reason (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-new-mirror ()
+  "重新核對得到不同鏡像，不能向原服務送出更新。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq permit (copy-traceforge-maven-option item))
+      (setf (traceforge-maven-option-mirror permit) tf-jl-mirror)
+      (setq tf-jl-check (append (seq-take tf-jl-check 4) (list permit)))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-obsolete server (list first))
+      (should-not tf-jl-updates))))
+
+(ert-deftest tf-jl-maven-personal ()
+  "個人設定檔出現時共用連線，缺件提示依最新核對結果更新。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq permit (copy-traceforge-maven-option item))
+      (setf (traceforge-maven-option-settings permit) t)
+      (setq tf-jl-check (append (seq-take tf-jl-check 4) (list permit))
+            second (tf-jl-open root tf-jl-peer))
+      (should (eq server (tf-jl-connect)))
+      (tf-jl-answer (tf-jl-sources root))
+      (tf-jl-error-pom server root tf-jl-artifact)
+      (tf-jl-message tf-jl-mirror-var)
+      (should (= 1 (length tf-jl-commands))))))
+
+(ert-deftest tf-jl-maven-stop ()
+  "停用時停止握手中的 Maven，重複停止無作用。"
+  (tf-jl-maven
+    (let ((tf-jl-behavior "hold"))
+      (traceforge-java-lsp-start)
+      (let ((server (traceforge-link-server (traceforge-service-owner))))
+        (tf-jl-blocked tf-jl-loading)
+        (traceforge-java-lsp-maven-stop)
+        (traceforge-java-lsp-maven-stop)
+        (tf-jl-obsolete server (list first))))))
+
+(ert-deftest tf-jl-maven-stop-query ()
+  "服務結束後忽略遲到的通知與來源根回覆。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (traceforge-java-lsp-stop)
+      (let ((before tf-jl-events))
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-answer (tf-jl-sources root))
+        (should (= before tf-jl-events))
+        (should-not (traceforge-java-lsp-maven-status))
+        (should (stringp (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-stop-check ()
+  "停止時取消同步前的路徑查詢，遲到回覆不通知服務。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (let (deliver cancelled)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback)))
+                ((symbol-function 'traceforge-java-workspace-cancel)
+                 (lambda () (setq cancelled t))))
+        (traceforge-java-lsp-maven-reload)
+        (traceforge-java-lsp-stop)
+        (should cancelled)
+        (funcall deliver tf-jl-check nil)
+        (should-not tf-jl-updates)))))
+
+(ert-deftest tf-jl-maven-revoke ()
+  "信任撤銷後舊工作階段回覆無效。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (traceforge-trust-update (list (cons root 'preview)))
+    (tf-jl-answer (tf-jl-sources root))
+    (should-not (traceforge-java-lsp-maven-status))
+    (should (string-search "信任" (traceforge-java-lsp-server)))))
+
+(ert-deftest tf-jl-maven-pure ()
+  "純 Java 不處理 Maven 通知，停用 Maven 不停止原連線。"
+  (tf-jl-maven
+    (setq tf-jl-check (seq-take tf-jl-check 4))
+    (let ((server (tf-jl-ready)))
+      (tf-jl-signal server tf-jl-started)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-error-pom server root tf-jl-plan)
+      (traceforge-java-lsp-maven-stop)
+      (should-not (traceforge-java-lsp-maven-status))
+      (should-not tf-jl-queries)
+      (should (eq server (traceforge-java-lsp-server)))
+      (should-error (traceforge-java-lsp-maven-reload) :type 'user-error)
+      (should-not tf-jl-updates))))
+
+(ert-deftest tf-jl-maven-recheck-mode ()
+  "發起同步的分頁切換模式，不影響下一份分頁重新核對。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (setq second (tf-jl-open root tf-jl-peer))
+    (tf-jl-connect)
+    (tf-jl-answer (tf-jl-sources root))
+    (cl-letf (((symbol-function 'traceforge-java-workspace-check) #'ignore))
+      (traceforge-java-lsp-maven-reload))
+    (fundamental-mode)
+    (with-current-buffer first (traceforge-java-lsp-maven-reload))
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-maven-file-changed ()
+  "檔名不同時捨棄原始來源查詢的回覆。"
+  (tf-jl-maven
+    (tf-jl-ask)
+    (let ((before tf-jl-events) (buffer-file-name (expand-file-name tf-jl-peer root)))
+      (tf-jl-answer (tf-jl-sources root))
+      (should (= before tf-jl-events))
+      (should (stringp (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-reload-failed ()
+  "若通知無法送出要解除等待，允許重試。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (let ((notify (symbol-function 'jsonrpc-notify)))
+      (cl-letf (((symbol-function 'jsonrpc-notify)
+                 (lambda (server method params)
+                   (if (eq method tf-jl-update) (error "無法傳送")
+                     (funcall notify server method params)))))
+        (traceforge-java-lsp-maven-reload)))
+    (tf-jl-blocked tf-jl-unknown)
+    (traceforge-java-lsp-maven-reload)
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-maven-recheck-expired ()
+  "重查逾時後才收到撤銷許可的失敗，仍要停止連線並通知所有分頁。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) (traceforge-java-lsp--recheck-timeout 0.05)
+          (problem "Maven 設定無法使用。鏡像已失效") deliver)
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources root))
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (traceforge-java-lsp-maven-reload)
+        (should deliver)
+        (sleep-for 0.2)
+        (should (jsonrpc-running-p server))
+        (setq permit nil)
+        (funcall deliver nil problem))
+      (tf-jl-obsolete server (list first second))
+      (should (string-search problem (traceforge-java-lsp-server)))
+      (should-not tf-jl-updates))))
+
+(defconst tf-jl-model "POM model error" "未列入外掛分類的 POM 錯誤。")
+(defconst tf-jl-absent '(:code -32001 :message "sample does not exist") "查不到專案。")
+
+(defun tf-jl-unconfirmed (reason)
+  "應先列出 POM 錯誤，再列出來源核對結果 REASON。"
+  (tf-jl-blocked reason)
+  (tf-jl-blocked tf-jl-model)
+  (let ((info (traceforge-java-lsp-maven-status)))
+    (should (equal info (traceforge-java-lsp-server)))
+    (should (< (string-search tf-jl-model info) (string-search reason info)))))
+
+(ert-deftest tf-jl-maven-report-unknown ()
+  "專案不存在時也要先顯示 POM 問題。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-error-pom server root tf-jl-model)
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) tf-jl-absent)
+      (tf-jl-unconfirmed tf-jl-unknown)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-blocked tf-jl-unknown)
+      (should-not (string-search tf-jl-model (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-report-outside ()
+  "來源不符時，後到的 POM 問題同樣要顯示。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-answer (tf-jl-sources (expand-file-name "src" root)))
+      (tf-jl-error-pom server root tf-jl-model)
+      (tf-jl-unconfirmed tf-jl-outside)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-blocked tf-jl-outside)
+      (should-not (string-search tf-jl-model (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-report-nearest ()
+  "上層問題以最接近的為準，本模組問題優先。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root)) (middle (expand-file-name "outer/" root)))
+      (make-directory middle)
+      (with-temp-file (expand-file-name tf-jl-pom middle) (insert "<project/>"))
+      (setq second (tf-jl-child middle))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources (file-name-directory buffer-file-name)))
+      (tf-jl-error-pom server root "parent")
+      (tf-jl-error-pom server middle "middle")
+      (tf-jl-message "middle")
+      (should-not (string-search "parent" (traceforge-java-lsp-maven-status)))
+      (tf-jl-error-pom server (file-name-directory buffer-file-name) tf-jl-model)
+      (tf-jl-message tf-jl-model)
+      (should-not (string-search "middle" (traceforge-java-lsp-maven-status)))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-report-timeout ()
+  "沒有 ServiceReady 時，逾時後仍可顯示根 POM 問題。"
+  (tf-jl-maven
+    (let* ((traceforge-java-lsp--import-timeout 0.1)
+           (server (tf-jl-connect)))
+      (tf-jl-error-pom server root tf-jl-model)
+      (sleep-for 0.25)
+      (tf-jl-unconfirmed tf-jl-unknown))))
+
+(ert-deftest tf-jl-maven-report-loading ()
+  "重新載入期間暫時隱藏原先的問題。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (traceforge-java-lsp-maven-reload)
+      (should (equal tf-jl-loading (traceforge-java-lsp-server)))
+      (should (equal tf-jl-loading (traceforge-java-lsp-maven-status))))))
+
+(ert-deftest tf-jl-maven-defer-status ()
+  "重新載入後先收到 POM，再收到兩次專案狀態，合併成一筆補查。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-signal server tf-jl-status)
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-answer (tf-jl-sources root))
+      (should (= 3 (length tf-jl-queries)))
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources (expand-file-name "src" root)))
+      (tf-jl-blocked tf-jl-outside))))
+
+(ert-deftest tf-jl-maven-defer-error ()
+  "上一筆回覆失敗時，仍執行等待中的核對。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-signal server tf-jl-status)
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) tf-jl-absent)
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-defer-timeout ()
+  "上一筆逾時後仍要核對新狀態。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-signal server tf-jl-status)
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :timeout-fn))
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-blocked tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-defer-next ()
+  "第二次核對時又收到狀態，仍只保留下一次要求。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (dotimes (i 2)
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-answer (tf-jl-sources root))
+        (should (= (+ i 2) (length tf-jl-queries)))
+        (tf-jl-blocked tf-jl-loading))
+      (tf-jl-answer (tf-jl-sources root))
+      (should (= 3 (length tf-jl-queries)))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-maven-defer-stop ()
+  "服務停止時取消等待中的補查。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-signal server tf-jl-status)
+      (traceforge-java-lsp-stop)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (= 1 (length tf-jl-queries))))))
+
+(ert-deftest tf-jl-maven-defer-old ()
+  "其他文件發起新一輪匯入，舊回覆不得補查。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (let ((old (car tf-jl-queries)))
+        (tf-jl-signal server tf-jl-status)
+        (should (= 3 (length tf-jl-queries)))
+        (with-current-buffer first
+          (tf-jl-answer (tf-jl-sources root))
+          (traceforge-java-lsp-maven-reload))
+        (tf-jl-answer (tf-jl-sources root) old)
+        (should (= 3 (length tf-jl-queries)))
+        (tf-jl-blocked tf-jl-loading)))))
+
+(defconst tf-jl-parent-error
+  (concat "Project build error: Non-resolvable parent POM for lab:sample:1.0: The following "
+          "artifacts could not be resolved: lab:unknown-parent:pom:1.0 (absent): Cannot "
+          "access central (https://repo.maven.apache.org/maven2) in offline mode and the "
+          "artifact lab:unknown-parent:pom:1.0 has not been downloaded from it before. and "
+          "'parent.relativePath' points at no local POM")
+  "隔離樣本缺少父 POM 時的實際回報。")
+
+(ert-deftest tf-jl-maven-report-parent ()
+  "離線缺少父 POM 時回報完整座標，不當成外掛失敗。"
+  (tf-jl-maven
+    (setf (traceforge-maven-option-settings item) t)
+    (let ((server (tf-jl-ask)))
+      (tf-jl-error-pom server root tf-jl-parent-error)
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) tf-jl-absent)
+      (tf-jl-blocked tf-jl-unknown)
+      (tf-jl-blocked "lab:unknown-parent:pom:1.0")
+      (tf-jl-message tf-jl-repo-var)
+      (tf-jl-message tf-jl-mirror-var)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(defconst tf-jl-open-signal :textDocument/didOpen "服務開啟文件的通知。")
+(defconst tf-jl-close-signal :textDocument/didClose "服務關閉文件的通知。")
+(defvar tf-jl-signals nil "依送出順序記錄文件開關與當時的服務可用性。")
+(defvar tf-jl-open-error nil "模擬下一次開啟失敗。")
+
+(defmacro tf-jl-record (&rest body)
+  "執行 BODY 並記錄發給 Eglot 服務的文件開關通知。"
+  (declare (indent 0))
+  `(let ((notify (symbol-function 'jsonrpc-notify)) (tf-jl-signals nil))
+     (cl-letf (((symbol-function 'jsonrpc-notify)
+                (lambda (target method params)
+                  (when (memq method (list tf-jl-open-signal tf-jl-close-signal))
+                    (setq tf-jl-signals
+                          (append tf-jl-signals
+                                  (list (list method target (plist-get params :textDocument)
+                                              (traceforge-java-lsp-server))))))
+                  (when (and tf-jl-open-error (eq method tf-jl-open-signal))
+                    (setq tf-jl-open-error nil)
+                    (error "模擬開啟失敗"))
+                  (funcall notify target method params))))
+       ,@body)))
+
+(defun tf-jl-reopened (server &optional entries)
+  "核對目前文件在 SERVER 上的補送內容。ENTRIES 預設為全部通知。"
+  (let* ((pair (or entries tf-jl-signals))
+         (uri (eglot-path-to-uri buffer-file-name))
+         (document (nth 2 (cadr pair))))
+    (should (equal (mapcar #'car pair) (list tf-jl-close-signal tf-jl-open-signal)))
+    (dolist (signal pair)
+      (should (eq server (cadr signal)))
+      (should (equal uri (plist-get (nth 2 signal) :uri)))
+      (should (equal tf-jl-loading (nth 3 signal))))
+    (should (equal (plist-get document :text) (buffer-substring-no-properties (point-min) (point-max))))
+    (should (eq server (traceforge-java-lsp-server)))))
+
+(ert-deftest tf-jl-maven-restore-cleared ()
+  "先清除建置失敗，確認已納入後才補送一次。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-error-pom server root nil)
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-confirmed ()
+  "先確認已納入，建置失敗清除時才補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-blocked tf-jl-plugin)
+        (should-not tf-jl-signals)
+        (tf-jl-error-pom server root nil)
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-parent ()
+  "父 POM 離線缺件修復後，跨重新載入保留補送需求。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-error-pom server root tf-jl-parent-error)
+      (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) tf-jl-absent)
+      (tf-jl-record
+        (traceforge-java-lsp-maven-reload)
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-before-open ()
+  "接管文件時已有建置失敗，首次來源確認前清除。"
+  (tf-jl-maven
+    (traceforge-java-lsp-start)
+    (let ((server (traceforge-link-server (traceforge-service-owner))))
+      (should-not (eglot-managed-p))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (tf-jl-until (lambda () (eglot-managed-p)))
+      (tf-jl-record
+        (tf-jl-error-pom server root nil)
+        (tf-jl-signal server tf-jl-started)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-before-query ()
+  "接管後、首次核對前收到及清除問題。"
+  (tf-jl-maven
+    (let ((server (tf-jl-connect)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (tf-jl-signal server tf-jl-started)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-files ()
+  "同一模組兩份已接管文件各收到一組完整通知。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources root))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (should (= 4 (length tf-jl-signals)))
+        (dolist (buffer (list first second))
+          (with-current-buffer buffer
+            (let* ((uri (eglot-path-to-uri buffer-file-name))
+                   (events (seq-filter (lambda (e) (equal uri (plist-get (nth 2 e) :uri)))
+                                       tf-jl-signals)))
+              (tf-jl-reopened server events))))))))
+
+(ert-deftest tf-jl-maven-restore-module ()
+  "上層建置失敗後只補送根目錄文件，子模組不受影響。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (setq second (tf-jl-child root))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources (file-name-directory buffer-file-name)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (with-current-buffer first (tf-jl-reopened server))
+        (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-restore-dirty ()
+  "補送包含未儲存內容，游標、復原紀錄、主模式、捲動位置與磁碟不變。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (unwind-protect
+          (progn
+            (goto-char (point-max))
+            (insert "// 未儲存\n")
+            (let ((undo buffer-undo-list) (pos (point)) (start (window-start))
+                  (tick (buffer-chars-modified-tick)) (mode major-mode)
+                  (file buffer-file-name))
+              (tf-jl-record
+                (tf-jl-error-pom server root tf-jl-plan)
+                (tf-jl-error-pom server root nil)
+                (tf-jl-reopened server))
+              (should (buffer-modified-p))
+              (should (eq undo buffer-undo-list))
+              (should (eq mode major-mode))
+              (should (= tick (buffer-chars-modified-tick)))
+              (should (= pos (point)))
+              (should (= start (window-start)))
+              (with-temp-buffer
+                (insert-file-contents file)
+                (should (equal (buffer-string) "class Test {}\n")))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest tf-jl-maven-restore-again ()
+  "同一檔案再次失敗、恢復時可以再次補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (dotimes (_ 2)
+        (tf-jl-record
+          (tf-jl-error-pom server root tf-jl-plan)
+          (tf-jl-error-pom server root nil)
+          (tf-jl-reopened server))))))
+
+(ert-deftest tf-jl-maven-restore-open-error ()
+  "補送開啟失敗後禁止自動重試，手動載入可恢復。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) (tf-jl-open-error t))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (tf-jl-blocked tf-jl-unknown)
+        (tf-jl-message "重新")
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-blocked tf-jl-unknown)
+        (should (= 2 (length tf-jl-signals))))
+      (tf-jl-record
+        (traceforge-java-lsp-maven-reload)
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-deferred ()
+  "有待處理的來源確認時，最後一次回覆才可補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-ask)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-signal server tf-jl-status)
+        (tf-jl-error-pom server root nil)
+        (tf-jl-answer (tf-jl-sources root))
+        (should-not tf-jl-signals)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
+
+(ert-deftest tf-jl-maven-restore-new-file ()
+  "修復後新開的分頁不需要補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (tf-jl-error-pom server root nil)
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (tf-jl-record
+        (tf-jl-answer (tf-jl-sources root))
+        (should-not tf-jl-signals)
+        (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-maven-restore-artifact ()
+  "一般缺件和警告都不觸發補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-artifact)
+        (tf-jl-error-pom server root nil)
+        (tf-jl-publish server (eglot-path-to-uri (expand-file-name tf-jl-pom root))
+                       (vector (list :severity 2 :message tf-jl-plan)))
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)))))
+
+(ert-deftest tf-jl-maven-restore-plain ()
+  "純 Java 不補送開關通知。"
+  (tf-jl
+    (let ((server (tf-jl-ready)))
+      (tf-jl-record
+        (tf-jl-error-pom server root tf-jl-plan)
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)))))
+
+(ert-deftest tf-jl-maven-restore-stop ()
+  "服務結束後的清除通知不補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (traceforge-java-lsp-stop)
+      (tf-jl-record
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)))))
+
+(ert-deftest tf-jl-maven-restore-revoke ()
+  "信任失效後的清除通知不補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (traceforge-trust-update (list (cons root 'preview)))
+      (tf-jl-record
+        (tf-jl-error-pom server root nil)
+        (should-not tf-jl-signals)))))
+
+(ert-deftest tf-jl-maven-restore-rename ()
+  "文件名稱已不同時不補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (let ((buffer-file-name (expand-file-name tf-jl-peer root)))
+        (tf-jl-record
+          (tf-jl-error-pom server root nil)
+          (should-not tf-jl-signals))))))
+
+(ert-deftest tf-jl-maven-report-long ()
+  "截短診斷前先辨認離線缺少父 POM 的訊息。"
+  (tf-jl-maven
+    (setf (traceforge-maven-option-settings item) t)
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root (replace-regexp-in-string "lab:sample" (make-string 550 ?x)
+                                                            tf-jl-parent-error t t))
+      (tf-jl-message tf-jl-mirror-var)
+      (should (< (length (traceforge-java-lsp-maven-status)) 1024)))))
+
+(ert-deftest tf-jl-maven-restore-joined ()
+  "建置失敗期間才加入同模組的第二份文件也要補送。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (tf-jl-error-pom server root tf-jl-plan)
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-record
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-reopened server)))))
 
 (defun tf-jl-run ()
   "在 Windows 原生視窗執行 Java 服務測試。"

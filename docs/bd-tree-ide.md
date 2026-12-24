@@ -30,7 +30,8 @@
     - [位置清單](../lisp/sd-leaf-locations.md): 整理候選位置，顯示可供選取的程式碼摘要。
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。
     - [程式碼補全](../lisp/sd-leaf-completion.md): 在受信任的編輯分頁取得、選擇及套用語言服務的候選項目。
-    - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
+    - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
+    - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。

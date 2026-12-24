@@ -24,8 +24,11 @@
 (defconst traceforge-code--problem-columns 100 "診斷說明單行欄數上限。")
 (defconst traceforge-code--problem-lines 10 "診斷說明行數上限。")
 
+(defconst traceforge-code--tool-id "ActivateProblemsViewToolWindow" "問題清單在工作台的動作。")
+
 (defconst traceforge-code--commands
-  '(("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
+  `((,traceforge-code--tool-id traceforge-code-problems :keys ("M-6"))
+    ("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
     ("GotoDeclaration" traceforge-code-declaration :context editor
      :keys ("C-b" "C-<mouse-1>" "<mouse-2>"))
     ("FindUsages" traceforge-code-find-usages :context editor :keys ("M-<f7>"))
@@ -151,13 +154,20 @@
 (declare-function traceforge-completion-basic "traceforge-completion" ())
 (declare-function traceforge-completion-stop "traceforge-completion" ())
 
-(defun traceforge-code--completion ()
-  "只從啟動端指定的位置載入補全模組。"
-  (unless (featurep 'traceforge-completion)
+(declare-function traceforge-problems-toggle "traceforge-problems" (id state))
+(declare-function traceforge-problems-stop "traceforge-problems" ())
+
+(defun traceforge-code--load (feature)
+  "只從啟動端指定的位置載入 FEATURE。"
+  (unless (featurep feature)
     (unless (and (stringp traceforge-lsp-directory) (file-name-absolute-p traceforge-lsp-directory))
-      (user-error "未指定補全模組目錄"))
+      (user-error "未指定程式開發模組目錄"))
     (let ((native-comp-jit-compilation nil))
-      (load (expand-file-name "traceforge-completion.el" traceforge-lsp-directory) nil t t))))
+      (load (expand-file-name (concat (symbol-name feature) ".el") traceforge-lsp-directory) nil t t))))
+
+(defun traceforge-code--completion ()
+  "在手動查詢或輸入停頓後載入補全。"
+  (traceforge-code--load 'traceforge-completion))
 
 (defun traceforge-code--auto-state ()
   "記下受管編輯區、文件、信任期間及其服務，避免在其他位置補全。"
@@ -216,6 +226,12 @@
   (traceforge-code--completion)
   (traceforge-completion-basic))
 
+(defun traceforge-code-problems ()
+  "切換目前分頁的 Problems 工具窗。"
+  (interactive)
+  (traceforge-code--load 'traceforge-problems)
+  (traceforge-problems-toggle traceforge-code--tool-id #'traceforge-code--problem-state))
+
 (defun traceforge-code--stop ()
   "工作台停用時卸下程式導覽入口。"
   (traceforge-code-mode -1))
@@ -225,6 +241,7 @@
   (pcase-dolist (`(,id ,command . ,properties) traceforge-code--commands)
     (traceforge-actions-register id command properties)
     (push id traceforge-code--installed))
+  (traceforge-workbench-register-bottom traceforge-code--tool-id "Problems" "\ue7ba")
   (unless traceforge-navigation-mode
     (traceforge-navigation-mode 1)
     (setq traceforge-code--navigation t))
@@ -237,6 +254,9 @@
   "只撤回本次啟用的項目。"
   (remove-hook 'post-self-insert-hook #'traceforge-code--typed)
   (traceforge-code--clear-auto)
+  (when (member traceforge-code--tool-id traceforge-code--installed)
+    (when (featurep 'traceforge-problems) (traceforge-problems-stop))
+    (traceforge-workbench-unregister-bottom traceforge-code--tool-id))
   (when traceforge-code--installed
     (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)
@@ -555,23 +575,29 @@
             ((not (memq backend disabled)) (setq pending 'waiting) nil))))
         pending)))
 
-(defun traceforge-code--unavailable (fallback)
-  "顯示服務未就緒原因，服務仍可用則顯示 FALLBACK。"
+(defun traceforge-code--reason (fallback)
+  "回傳服務未就緒原因，服務仍可用則回傳 FALLBACK。"
   (let ((server (traceforge-lsp-server)))
-    (message "%s" (if (stringp server) server fallback))))
+    (if (stringp server) server fallback)))
+
+(defun traceforge-code--problem-state ()
+  "取得目前文件的診斷狀態或無法檢查的原因，不主動發起檢查。"
+  (if (bound-and-true-p flymake-mode)
+      (or (traceforge-code--check-state) (traceforge-code--reason "沒有可用的錯誤檢查結果"))
+    (traceforge-code--reason "未啟用錯誤檢查")))
 
 (defun traceforge-code--no-problem (step)
   "依檢查狀態提示 STEP 巡覽或原地查看未取得問題的原因。"
-  (pcase (traceforge-code--check-state)
+  (pcase (traceforge-code--problem-state)
     ('reported (traceforge-code--hint (if step "No errors found in this file" "游標位置沒有問題")))
     ('waiting (traceforge-code--hint "Error analysis is in progress"))
-    (_ (traceforge-code--unavailable "沒有可用的錯誤檢查結果"))))
+    (reason (message "%s" reason))))
 
 (defun traceforge-code--problem (step)
   "以 STEP 指定的方向巡覽問題，nil 表示只顯示目前位置的說明。"
   (unless traceforge-code-mode (user-error "尚未啟用程式導覽"))
   (cond
-   ((not (bound-and-true-p flymake-mode)) (traceforge-code--unavailable "未啟用錯誤檢查"))
+   ((not (bound-and-true-p flymake-mode)) (traceforge-code--no-problem step))
    ((and step (not (traceforge-code--problem-move step))) (traceforge-code--no-problem step))
    (t (traceforge-code--explain))))
 

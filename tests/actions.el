@@ -542,6 +542,11 @@
   (should (equal (traceforge-actions-name "ReplaceInPath") "Replace in Files…"))
   (should (equal (traceforge-actions-key-name "C-S-r") "Ctrl+Shift+R")))
 
+(ert-deftest tf-actions-label-problems ()
+  "Problems 沿用 Windows 版名稱與快捷鍵標籤。"
+  (should (equal (traceforge-actions-name "ActivateProblemsViewToolWindow") "Problems"))
+  (should (equal (traceforge-actions-key-name "M-6") "Alt+6")))
+
 (ert-deftest tf-actions-label-find-tool ()
   "搜尋結果工具視窗的名稱不含省略號。"
   (should (equal (traceforge-actions-name "ActivateFindToolWindow") "Find"))

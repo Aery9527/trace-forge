@@ -41,6 +41,7 @@ flowchart LR
 Project 支援目錄展開和收合、上下鍵選取、Enter 和雙擊開檔。Alt+1 在編輯區將焦點切至專案樹，在專案樹內則收合並返回編輯區。
 分頁清單依分頁列由左至右排列。新分頁插在中央編輯區目前分頁的右邊，沒有對應分頁時加在最右邊。重開既有檔案只切換分頁，不重新排列。關閉目前分頁後切換到左鄰，沒有左鄰才選右鄰，最後一頁關閉後顯示歡迎頁。關閉背景分頁不切換目前分頁。關閉分頁須保留未儲存檔案的確認和取消流程。切換主題同步更新工具區。Alt+左右鍵巡覽分頁，Ctrl+F4 關閉使用中的分頁，Shift+Escape 收合目前工具視窗，Escape 將焦點移回編輯區。
 隱藏原生選單列，由頂欄的主選單按鈕開啟選單。保留縮放與關閉視窗的操作。若已註冊 ShowSettings，在 File 選單和頂欄的齒輪提供 Settings 入口，兩者都透過動作表開啟。專案樹本身處理 Enter 和 Escape，其他共用操作由動作表處理。
+View 的 Tool Windows 子選單依序列出已登記的 Project、Find 和 Problems，顯示目前快捷鍵，並從動作表執行。Project 不再直接列在 View 下。
 View 在最近檔案入口前列出已註冊的 Error Description，顯示目前第一組快捷鍵並由動作表檢查情境。主選單在 File 與 View 之間加入 Edit，透過 Find Usages 子選單依序提供 Find Usages 和 Show Usages。Navigate 依序列出 Back、Forward、Next Highlighted Error、Previous Highlighted Error、Declaration or Usages（`GotoDeclaration`）、Implementation(s) 和 Type Declaration。兩組選單只顯示已註冊的動作，空群組不顯示。執行時由動作表檢查情境。沒有歷史時尚未灰化返回與前進。
 若已註冊 CodeCompletion，在 Navigate 與 Tools 之間提供 Code → Code Completion → Basic，沿用目前鍵位與編輯區情境。
 開啟時依目前方案建立原生按鍵映射選單，動作右側顯示第一組快捷鍵的 Windows 名稱。沒有鍵位或沒有對應動作時留白。各項使用獨立事件，依完整路徑執行，取消或收到無效路徑時不執行命令。

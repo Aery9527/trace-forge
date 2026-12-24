@@ -1,6 +1,8 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-code.md -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'traceforge-code)
+(defconst tf-code-tools-lazy (not (or (featurep 'traceforge-problems) (featurep 'flymake)))
+  "載入動作入口不應載入問題清單或檢查後端。")
 (defconst tf-code-passive (not (or (featurep 'eglot) (featurep 'traceforge-go-lsp)))
   "導覽入口不應載入語言服務。")
 (require 'traceforge-find)
@@ -1408,6 +1410,76 @@
      (should (functionp tf-code-reporter))
      (redisplay t)
      (tf-code-tips ,@body)))
+
+(defconst tf-code-tool-id "ActivateProblemsViewToolWindow" "Problems 的全域動作。")
+(defconst tf-code-tool-key "M-6" "目前問題工具窗的預設鍵位。")
+
+(ert-deftest tf-code-tool-bindings ()
+  "啟用即顯示入口，鍵位可改綁與移除，不提早載入工具。"
+  (tf-code
+    (should tf-code-tools-lazy)
+    (traceforge-code-mode 1)
+    (should (eq 'global (cdr (assoc tf-code-tool-id (traceforge-actions-catalog)))))
+    (should (equal (assoc "Problems" (traceforge-workbench-tools)) (cons "Problems" tf-code-tool-id)))
+    (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+      (traceforge-actions-select profile)
+      (should (equal (traceforge-actions-keys tf-code-tool-id) (list tf-code-tool-key)))
+      (should (eq (key-binding (kbd tf-code-tool-key)) #'traceforge-code-problems)))
+    (traceforge-actions-copy tf-code-profile)
+    (traceforge-actions-bind tf-code-tool-id '("C-6"))
+    (should (eq (key-binding (kbd "C-6")) #'traceforge-code-problems))
+    (traceforge-actions-bind tf-code-tool-id nil)
+    (should-not (traceforge-actions-keys tf-code-tool-id))
+    (traceforge-code-mode -1)
+    (should-not (assoc "Problems" (traceforge-workbench-tools)))
+    (should-not (assoc tf-code-tool-id (traceforge-actions-catalog)))
+    (should-not (featurep 'traceforge-problems))))
+
+(ert-deftest tf-code-tool-conflict ()
+  "同名動作既有的下方工具不可被撤回。"
+  (tf-code-workspace
+    (traceforge-actions-register tf-code-tool-id #'ignore nil)
+    (unwind-protect
+        (progn
+          (traceforge-workbench-register-bottom tf-code-tool-id "外部" "!")
+          (should-error (traceforge-code-mode 1) :type 'user-error)
+          (should (assoc "外部" (traceforge-workbench-tools)))
+          (should-not traceforge-navigation-mode))
+      (traceforge-workbench-unregister-bottom tf-code-tool-id)
+      (traceforge-actions-unregister tf-code-tool-id))))
+
+(ert-deftest tf-code-tool-dispatch ()
+  "首次按鍵才從指定目錄載入，提供目前分頁的狀態函式，停止時收回。"
+  (tf-code-problems
+    (let* ((traceforge-lsp-directory base) (count 0) state stopped
+           (expected (expand-file-name "traceforge-problems.el" base)))
+      (should-not (featurep 'traceforge-problems))
+      (unwind-protect
+          (cl-letf* ((loader (symbol-function 'load))
+                     ((symbol-function 'load)
+                      (lambda (path &rest args)
+                        (if (not (equal path expected)) (apply loader path args)
+                          (cl-incf count) (provide 'traceforge-problems))))
+                     ((symbol-function 'traceforge-problems-toggle)
+                      (lambda (id reader) (should (equal id tf-code-tool-id)) (setq state reader)))
+                     ((symbol-function 'traceforge-problems-stop) (lambda () (setq stopped t))))
+            (execute-kbd-macro (kbd tf-code-tool-key))
+            (traceforge-actions-execute tf-code-tool-id)
+            (should (= count 1))
+            (should (eq (funcall state) 'waiting))
+            (tf-code-report)
+            (should (eq (funcall state) 'reported))
+            (setq-local flymake-diagnostic-functions nil)
+            (should (equal (funcall state) "沒有可用的錯誤檢查結果"))
+            (flymake-mode -1)
+            (should (equal (funcall state) "未啟用錯誤檢查"))
+            (dolist (reason '("未信任" "已斷線" "不支援此文件"))
+              (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () reason)))
+                (should (equal reason (funcall state)))))
+            (should-not tf-code-requests)
+            (traceforge-code-mode -1)
+            (should stopped))
+        (setq features (delq 'traceforge-problems features))))))
 
 (ert-deftest tf-code-problem-priority ()
   "只走最高等級，反向也環繞，不改動文件或原先的環繞設定。"

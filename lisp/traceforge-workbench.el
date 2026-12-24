@@ -950,7 +950,10 @@
 (defun traceforge-workbench--view-menu ()
   "建立工具窗、搜尋與介面入口。"
   (traceforge-workbench--submenu
-   "View" (list (traceforge-workbench--menu-item "Project" #'traceforge-workbench-project "ActivateProjectToolWindow")
+   "View" (list (traceforge-workbench--action-menu
+                 "Tool Windows" '(("ActivateProjectToolWindow" . "Project")
+                                  ("ActivateFindToolWindow" . "Find")
+                                  ("ActivateProblemsViewToolWindow" . "Problems")))
                 (when (traceforge-workbench--search-available-p)
                   (traceforge-workbench--menu-item traceforge-workbench--search-label #'traceforge-workbench--search
                                                    traceforge-workbench--search-id))

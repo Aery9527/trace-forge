@@ -89,7 +89,7 @@
             (traceforge-actions-register id #'ignore '(:keys ("C-M-<f7>" "<f9>")))
             (should (equal "Ctrl+Alt+F7" (tf-wb-hint labels)))
             (should (equal "Ctrl+F4" (tf-wb-hint '("File" "Close Tab"))))
-            (should (equal "Alt+1" (tf-wb-hint '("View" "Project"))))
+            (should (equal "Alt+1" (tf-wb-hint '("View" "Tool Windows" "Project"))))
             (traceforge-actions-copy "選單")
             (traceforge-actions-bind id '("C-k C-j"))
             (should (equal "Ctrl+K, Ctrl+J" (tf-wb-hint labels)))
@@ -2674,6 +2674,32 @@
             (should (equal calls (list find))))
         (dolist (id (list show find))
           (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id)))))))
+
+(ert-deftest tf-workbench-tools-menu ()
+  "View 只在 Tool Windows 內依序顯示已登記的工具，沿用動作表與目前鍵位。"
+  (tf-workspace t
+    (let* ((id "ActivateProblemsViewToolWindow") (path '("View" "Tool Windows" "Problems"))
+           (state (traceforge-actions-snapshot)) called)
+      (unwind-protect
+          (progn
+            (let ((view (cdr (assoc "View" (tf-wb-groups)))))
+              (should-not (assoc "Project" view))
+              (should (equal (mapcar #'car (cdr (assoc "Tool Windows" view))) '("Project"))))
+            (traceforge-actions-register id (lambda () (interactive) (setq called t)) '(:keys ("M-6")))
+            (traceforge-actions-register tf-wb-bottom-id #'ignore '(:keys ("M-3")))
+            (let ((view (cdr (assoc "View" (tf-wb-groups)))))
+              (should (equal (mapcar #'car (cdr (assoc "Tool Windows" view)))
+                             '("Project" "Find" "Problems"))))
+            (should (equal "Alt+6" (tf-wb-hint path)))
+            (traceforge-actions-copy "工具窗選單")
+            (traceforge-actions-bind id '("C-6"))
+            (should (equal "Ctrl+6" (tf-wb-hint path)))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu path))))
+              (traceforge-workbench-menu))
+            (should called))
+        (traceforge-actions-restore state)
+        (dolist (item (list tf-wb-bottom-id id))
+          (when (assoc item (traceforge-actions-catalog)) (traceforge-actions-unregister item)))))))
 
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"

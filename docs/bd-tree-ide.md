@@ -25,6 +25,7 @@
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作與型別宣告，撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。
+    - [位置清單](../lisp/sd-leaf-locations.md): 整理候選位置，顯示可供選取的程式碼摘要。
     - [程式開發](../lisp/sd-leaf-code.md): 提供宣告跳轉、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

@@ -31,9 +31,9 @@
     - [Go 語言服務](../lisp/sd-leaf-go-lsp.md): 在已核對的模組中共用 Eglot 連線與接收診斷。
     - [Python 工作區檢查](../lisp/sd-leaf-python-workspace.md): 在信任範圍內選取 Python 工作區，核對語言服務、直譯器及套件目錄。
     - [Python 語言服務](../lisp/sd-leaf-python-lsp.md): 設定並啟動 basedpyright，讓同一工作區的 Python 文件共用 Eglot 連線。
-    - [Java 工作區檢查](../lisp/sd-leaf-java-workspace.md): 辨認純 Java 與 Maven 工作區，核對外部工具、儲存庫與本次匯入許可。
-    - [Java 語言服務](../lisp/sd-leaf-java-lsp.md): 按工作區和匯入設定隔離 JDT LS，處理 Java 連線、Maven 匯入與重新載入。
-    - [Maven 操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並透過動作表同步或重新載入 Maven。
+    - [Java 工作區檢查](../lisp/sd-leaf-java-workspace.md): 辨認純 Java、Maven 與 Gradle 工作區，核對工具、相依來源與本次許可。
+    - [Java 語言服務](../lisp/sd-leaf-java-lsp.md): 按工作區和匯入設定隔離 JDT LS，處理 Java 連線、Maven 和 Gradle 匯入與重新載入。
+    - [Java 建置專案操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並從動作表同步 Maven 或 Gradle。
     - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作、型別宣告、文件說明與參數，撤銷過期查詢。
@@ -80,13 +80,23 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
-    Action --> Maven[Maven 操作]
-    Maven -->|要求核對或授權| Check[Java 工作區檢查]
-    Maven -->|啟用或重新載入| Java[Java 語言服務]
-    Java -->|取得已核准的工具與儲存庫| Check
-    Java -->|匯入狀態| Maven
+    Action -->|依工作區分派| Build[Java 建置專案操作]
+    Build -->|核對或授權 Maven 或 Gradle| Check[Java 工作區檢查]
+    Build -->|啟用或重新載入| Java[Java 語言服務]
+    Java -->|取得已核准的工具與相依來源| Check
+    Java -->|匯入狀態| Build
 ```
 
 ## Maven 匯入目標
 
 在受信任工作台，以根目錄的 `pom.xml` 匯入單一或多模組專案。依[離線試驗](java-maven-trial.md)，載入時可能執行外掛並寫入專案與本機儲存庫。先提供可略過的載入入口，使用者明確確認後才啟用。許可只適用於本視窗持續信任的這段期間。沿用 IDEA 的 Ctrl+Shift+O 與動作名稱，首次只支援離線，須已開啟 Java 原始檔。與 IDEA 自動匯入、下載、工具視窗及動作情境的差異須逐項驗收。
+
+## Gradle 匯入目標
+
+以下為待實作的組合目標。目前遇到 Gradle 標記仍不啟動 Java 服務。
+
+受信任的工作台開啟 Java 檔案後，依根目錄的 `settings.gradle` 或 `settings.gradle.kts` 提示 Load Gradle Project，允許略過。只有建置檔時不開放，以免意外採用工作台上層的設定。支援以 Groovy 或 Kotlin DSL 描述的 Java 專案。根目錄同時有 Maven 與 Gradle 標記時停止匯入，提示另開明確的專案根。
+
+依[離線試驗](java-gradle-trial.md)，匯入會執行建置腳本並啟動背景行程。採用明確指定的本機 Gradle 8.5，在專用快取離線匯入。載入前另行確認執行範圍及風險。本視窗持續信任且設定相同時，重新載入與服務重啟可執行修改後的腳本。停止服務後，已開始的工作仍可能繼續。
+
+比照 IDEA 2026.3.2 的 `ExternalSystem.ProjectRefreshAction`，Maven 和 Gradle 共用 Ctrl+Shift+O 與個人改鍵。動作搜尋依工作區顯示 Sync Maven Changes 或 Sync Gradle Changes。由 Java 服務分別回報檔案歸屬及建置問題。缺少相依套件時，保留已納入專案且可查詢的模組。工具視窗、自動匯入及實際操作差異須另行驗收。

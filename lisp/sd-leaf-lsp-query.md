@@ -45,6 +45,7 @@ flowchart LR
 
 - `traceforge-lsp-query-locations` 接受原始結果與欄位換算函式，回傳 `(目標清單 . 略過筆數)`。支援單筆、向量及空值。保留有效項目的次序與重複項目。空結果回傳空清單和零。非空結果全部無效時，錯誤只說明位置無效與筆數。
 - `traceforge-location` 保留本機檔名、起點、終點及換算函式。起訖皆為從零開始的 `(行 . 欄)`，各欄位限 0 到 2,147,483,647 的整數。終點可與起點相同。[LocationLink](https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.17/types/locationLink.md) 採用 `targetSelectionRange`。本模組容許缺少 `targetRange`，不檢查兩者包含關係。一般位置使用 `range`。
+- 同一次解析保留前一筆有效位置的 URI 和檔名。URI 完全相同時共用已解碼的檔名字串，仍分別核對範圍。略過的項目不更新這筆紀錄。檔名字串不可就地修改。下一次解析重新解碼。
 - 只接受無主機名稱的 `file:///` 磁碟路徑，磁碟冒號也可寫為 `%3A`。按 UTF-8 解碼一次，拒絕反斜線、編碼後的斜線、查詢字串、片段、錯誤編碼與不合法的 Windows 路徑區段。只檢查字串，不查詢磁碟、裝置名稱、映射、連結或檔案內容。實際開啟才依[協商的欄位編碼](https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.17/types/position.md)定位。
 
 ## 限制與錯誤

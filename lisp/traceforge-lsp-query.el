@@ -233,8 +233,8 @@ KIND 限於 definition、references、implementation 或 typeDefinition。
            (natnump column) (<= column traceforge-lsp-query--max-coordinate)
            (cons line column)))))
 
-(defun traceforge-lsp-query--location (item coding)
-  "取出 ITEM 中的有效檔名與範圍，保留 CODING 到實際跳轉時再換算。"
+(defun traceforge-lsp-query--location (item coding previous)
+  "解析 ITEM 的範圍並保留 CODING，僅重用 PREVIOUS 中完全相同 URI 的檔名。"
   (when-let* (((plistp item))
               (linked (if (plist-member item :targetUri) 'link 'plain))
               (range (plist-get item (if (eq linked 'link) :targetSelectionRange :range)))
@@ -244,18 +244,22 @@ KIND 限於 definition、references、implementation 或 typeDefinition。
               ((or (< (car start) (car end))
                    (and (= (car start) (car end)) (<= (cdr start) (cdr end)))))
               (uri (plist-get item (if (eq linked 'link) :targetUri :uri)))
-              (file (traceforge-lsp-query--file uri)))
+              (file (if (equal uri (car previous)) (cdr previous)
+                      (traceforge-lsp-query--file uri))))
+    (setcar previous uri)
+    (setcdr previous file)
     (make-traceforge-location :file file :start start :end end :coding coding)))
 
 (defun traceforge-lsp-query-locations (raw coding)
   "解析 RAW 並保留欄位換算函式 CODING，回傳 (目標清單 . 略過筆數)。
-空結果沒有目標。若有資料但全數無效，則回報錯誤。"
+空結果沒有目標。若有資料但全數無效，則回報錯誤。
+同一次解析的檔名字串可能共用，呼叫端不可就地修改。"
   (cl-check-type coding function)
   (save-match-data
     (let ((items (cond ((null raw) nil) ((vectorp raw) raw) (t (list raw))))
-          (skipped 0) targets)
+          (previous (cons nil nil)) (skipped 0) targets)
       (seq-doseq (item items)
-        (if-let* ((location (traceforge-lsp-query--location item coding)))
+        (if-let* ((location (traceforge-lsp-query--location item coding previous)))
             (push location targets)
           (cl-incf skipped)))
       (when (and (null targets) (> skipped 0)) (user-error "位置無效，共 %d 筆" skipped))

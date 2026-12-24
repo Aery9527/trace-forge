@@ -624,6 +624,65 @@
     (should (equal (mapcar #'traceforge-location-start (car result))
                    '((1 . 5) (1 . 9) (1 . 5) (1 . 5))))))
 
+(defmacro tf-lq-count-files (&rest body)
+  "執行 BODY 時以 files 記錄每次進入 URI 驗證與解碼的原始字串，最新在前。"
+  (declare (indent 0))
+  `(let ((decode (symbol-function 'traceforge-lsp-query--file)) files)
+     (cl-letf (((symbol-function 'traceforge-lsp-query--file)
+                (lambda (uri) (push uri files) (funcall decode uri))))
+       ,@body)))
+
+(ert-deftest tf-lq-reuse-many ()
+  "同檔 500 處只解碼一次，每處保留自己的起點。"
+  (tf-lq-count-files
+    (let ((raw (make-vector 500 nil)))
+      (dotimes (line 500)
+        (let ((pos (list :line line :character 0)))
+          (aset raw line (list :uri (copy-sequence tf-lq-uri) :range (list :start pos :end pos)))))
+      (let ((parsed (tf-lq-parse raw)))
+        (should (zerop (cdr parsed)))
+        (should (equal files (list tf-lq-uri)))
+        (should (equal (mapcar (lambda (item) (car (traceforge-location-start item))) (car parsed))
+                       (number-sequence 0 499)))
+        (should (cl-every (lambda (item) (equal tf-lq-path (traceforge-location-file item))) (car parsed)))))))
+
+(ert-deftest tf-lq-reuse-last ()
+  "只保留前一個有效 URI，換檔後回到原路徑仍須解碼。"
+  (tf-lq-count-files
+    (let* ((other "file:///D:/peer.go")
+           (parsed (tf-lq-parse (vector (tf-lq-item) (tf-lq-item) (tf-lq-item other) (tf-lq-item)))))
+      (should (equal files (list tf-lq-uri other tf-lq-uri)))
+      (should (equal (mapcar #'traceforge-location-file (car parsed))
+                     (list tf-lq-path tf-lq-path "D:/peer.go" tf-lq-path))))))
+
+(ert-deftest tf-lq-reuse-case ()
+  "URI 只有大小寫不同也重新解碼。"
+  (tf-lq-count-files
+    (let* ((lower (downcase tf-lq-uri))
+           (parsed (tf-lq-parse (vector (tf-lq-item) (tf-lq-item lower)))))
+      (should (equal files (list lower tf-lq-uri)))
+      (should (equal (mapcar #'traceforge-location-file (car parsed))
+                     (list tf-lq-path (downcase tf-lq-path)))))))
+
+(ert-deftest tf-lq-reuse-skip ()
+  "無效範圍與壞 URI 各略過一筆，後續連結仍使用自己的選取範圍。"
+  (tf-lq-count-files
+    (let* ((bad "file:///D:/%ff") (point (list :start tf-lq-end :end tf-lq-end))
+           (link (list :targetUri tf-lq-uri :targetSelectionRange point))
+           (raw (vector (tf-lq-item) (list :uri tf-lq-uri :range nil) (tf-lq-item bad) link))
+           (result (tf-lq-parse raw)))
+      (should (= 2 (cdr result)))
+      (should (equal files (list bad tf-lq-uri)))
+      (should (equal (mapcar #'traceforge-location-file (car result)) (list tf-lq-path tf-lq-path)))
+      (should (equal (mapcar #'traceforge-location-start (car result)) '((1 . 5) (1 . 9)))))))
+
+(ert-deftest tf-lq-reuse-reset ()
+  "兩次解析同一份回覆仍各自核對 URI。"
+  (tf-lq-count-files
+    (let ((raw (vector (tf-lq-item))))
+      (should (equal (tf-lq-parse raw) (tf-lq-parse raw)))
+      (should (equal files (list tf-lq-uri tf-lq-uri))))))
+
 (ert-deftest tf-lq-locations-order ()
   "混合回應依原順序保留有效項目及重複項目，不修改原始輸入。"
   (let* ((link '(:targetUri "file:///D:/other.go"

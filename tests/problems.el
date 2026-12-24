@@ -132,6 +132,20 @@
         (should (equal (tf-pr-selected panel) (nth index lines)))
         (should (= (window-point editor) 1))))))
 
+(ert-deftest tf-pr-narrowed ()
+  "縮限起點在第二行中間。排除起點已隱藏的警告，保留原文件行欄。"
+  (tf-pr
+    (tf-pr-report (cons '(5 6 :error "第二欄") tf-pr-rows))
+    (narrow-to-region 5 (point-max))
+    (let ((text (tf-pr-text (tf-pr-open))))
+      (should (string-match-p "第二欄.*2:2" text))
+      (should (string-match-p "錯誤.*8:1" text))
+      (should-not (string-search "警告" text))
+      (execute-kbd-macro [f4])
+      (should (eq (selected-window) editor))
+      (should (= (point) 5))
+      (should (= (point-min) 5)))))
+
 (ert-deftest tf-pr-navigation ()
   "診斷前插入一行後，Enter 和 F4 前往最新位置，返回一次即回原位。"
   (tf-pr

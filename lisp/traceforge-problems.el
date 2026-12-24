@@ -82,16 +82,23 @@
            (row (concat "  " (traceforge-problems--icon category) "  " label suffix)))
       (propertize row 'tf-problem overlay 'tf-key key 'mouse-face 'highlight 'pointer 'hand))))
 
+(defun traceforge-problems--visible-p (overlay)
+  "只保留起點在文件可見範圍內的診斷標記 OVERLAY。"
+  (and (overlay-get overlay 'flymake-diagnostic)
+       (<= (point-min) (overlay-start overlay) (point-max))))
+
 (defun traceforge-problems--rows (source)
   "讀取 SOURCE 可見範圍內的實際診斷標記。無結果時回傳原因字串。"
   (if (not source) "Open file in editor to see problems"
     (with-current-buffer source
       (save-excursion
         (let ((items (and flymake-mode
-                          (seq-filter (lambda (ov) (overlay-get ov 'flymake-diagnostic))
+                          (seq-filter #'traceforge-problems--visible-p
                                       (overlays-in (point-min) (point-max))))))
-          (or (mapcar #'traceforge-problems--row (sort items #'traceforge-problems--before))
-              (traceforge-problems--empty)))))))
+          (save-restriction
+            (widen)
+            (or (mapcar #'traceforge-problems--row (sort items #'traceforge-problems--before))
+                (traceforge-problems--empty))))))))
 
 (defun traceforge-problems--index (rows)
   "在更新後的 ROWS 找回相同診斷，否則保留最接近的選取列。"

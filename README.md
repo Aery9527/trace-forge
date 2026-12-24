@@ -487,7 +487,7 @@ Git Branch: feature/auth
 | Node.js LTS | Mermaid.js / Preview 工具 | 文件預覽必要 |
 | Go + gopls | Go Symbol Navigation | 按需 |
 | JDK + jdtls | Java Symbol Navigation | 按需 |
-| basedpyright | Python Symbol Navigation | 按需 |
+| basedpyright 1.40.3、Node.js 20.13.1 以上與 Python | Python 語言服務 | 按需 |
 
 - Language Server 可以分別安裝；缺少某一個 Language Server（例如 jdtls）不會讓其他語言（例如 Go）的導航失效。
 
@@ -543,6 +543,18 @@ pwsh -NoProfile -File .\scripts\install-go-mode.ps1
 - 若要移除，關閉使用該套件的 TraceForge 視窗，將上述版本目錄移出 `packages`。要修復損壞的安裝，可先移出並保留原目錄，再執行安裝指令。
 - 安裝過程無需 C 或 C++ 編譯器，也不會一併安裝 Go 或 gopls。
 - 可執行 `pwsh -NoProfile -File .\tests\go-install.ps1` 驗證安裝流程。測試使用本機回送位址和替身封裝，需要專用的 GNU Emacs 31.1。
+
+### 安裝 Python 語言服務
+
+可先安裝 [basedpyright 1.40.3](https://pypi.org/project/basedpyright/1.40.3/)。目前只提供安裝命令，工作台尚未接入 Python 語言服務。
+
+```powershell
+pwsh -NoProfile -File .\scripts\install-basedpyright.ps1
+```
+
+[安裝器](scripts/sd-leaf-basedpyright-install.md) 從 PyPI 下載固定版本的 wheel，核對 SHA-256 後將檔案放在 `%LOCALAPPDATA%\TraceForge\tools\basedpyright-1.40.3`。已有安裝時只在本機逐檔核對。若檔案不符，會停止並保留原目錄。請先確認並移走有衝突的目錄，再執行安裝。
+
+安裝命令不執行 Node.js、Python、pip 或 npm。執行服務時，請另備 [Node.js](https://nodejs.org/en/download) 20.13.1 以上與 [Python](https://www.python.org/downloads/windows/) 直譯器。已在隔離目錄以 Node.js 26.13.0 啟動 `basedpyright/langserver.index.js --stdio`，指定 Python 3.12.10，確認服務能初始化、回報診斷、補全及查詢定義與用法。
 
 ### 編輯 Go 程式
 
@@ -817,6 +829,12 @@ Apply 會保存設定並保持視窗開啟，OK 會保存並關閉。一般設�
 - 位元組碼快取位於 `%LOCALAPPDATA%\TraceForge\cache\byte-code\`。編譯失敗、逾時或快取損壞時會改用整組原始碼，可在 `*Messages*` 查看原因。舊版本快取會保留。如需釋放空間或重建損壞的快取，請先關閉所有 TraceForge 視窗，再刪除 `byte-code` 資料夾。
 
 ### 驗證啟動
+
+[Python 語言服務安裝測試](tests/basedpyright-install.ps1) 已通過 15 項。重跑時只用本機測試封裝，暫存目錄須允許建立接合點。
+
+```powershell
+pwsh -NoProfile -File .\tests\basedpyright-install.ps1
+```
 
 先依[安裝 Go 編輯套件](#安裝-go-編輯套件)準備 go-mode 1.6.0。啟動測試、Go 編輯測試、Go 模組目錄測試、語言服務測試、自動啟動測試與啟動量測都需要這份本機套件。請在桌面工作階段執行下列指令。測試會在暫存目錄建立專案，開啟原生視窗並自動退出。若使用其他安裝目錄，請加入 `-EmacsHome`。
 

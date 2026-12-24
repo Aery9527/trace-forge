@@ -21,6 +21,7 @@
     - [專案信任提示](../lisp/sd-leaf-trust-ui.md): 顯示安全模式，確認目前專案的信任選擇。
     - [補全套件安裝](../scripts/sd-leaf-completion-install.md): 在專用套件目錄一起安裝指定版本的 Company 與 Posframe。
     - [Go 編輯套件安裝](../scripts/sd-leaf-go-install.md): 在 TraceForge 的套件目錄安裝指定版本的 go-mode。
+    - [Python 語言服務安裝](../scripts/sd-leaf-basedpyright-install.md): 安裝與核對 TraceForge 專用的 basedpyright。
     - [Go 編輯](../lisp/sd-leaf-go.md): 為 Go 程式與模組定義提供本機編輯模式。
     - [Go 模組目錄檢查](../lisp/sd-leaf-go-workspace.md): 在信任範圍內核對 Go 檔案與模組目錄。
     - [Go 語言服務](../lisp/sd-leaf-go-lsp.md): 在已核對的模組中共用 Eglot 連線與接收診斷。

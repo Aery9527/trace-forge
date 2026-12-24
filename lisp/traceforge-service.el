@@ -379,12 +379,17 @@
                        (eq link (traceforge-service-owner))
                        (traceforge-service--eligible-p profile))
             (user-error "請重新檢查 %s 工作區再連線" (traceforge-profile-label profile)))
-          (let ((process-environment (funcall (traceforge-profile-environment profile) tools)))
-            (setq child (make-process :name name
-                                      :command (funcall (traceforge-profile-command profile) tools)
-                                      :connection-type 'pipe :coding 'utf-8-emacs-unix
-                                      :noquery t :stderr stderr))
-            (setf (traceforge-link-process link) child)))
+          (let* ((process-environment (funcall (traceforge-profile-environment profile) tools))
+                 (command (funcall (traceforge-profile-command profile) tools))
+                 (coding (traceforge-workspace-coding command)))
+            (unless coding
+              (user-error "Windows 系統字碼頁無法表示 %s 服務啟動命令" (traceforge-profile-label profile)))
+            ;; Windows 以寫入端編碼傳遞命令列。送出第一筆協定訊息前須切回 UTF-8。
+            (setq child (make-process :name name :command command :connection-type 'pipe
+                                      :coding (cons 'utf-8-emacs-unix coding) :noquery t :stderr stderr))
+            (setf (traceforge-link-process link) child)
+            (set-process-coding-system child 'utf-8-emacs-unix 'utf-8-emacs-unix)
+            child))
       (unless child (kill-buffer stderr)))))
 
 (defun traceforge-service--connect (link tools)

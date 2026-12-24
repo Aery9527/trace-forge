@@ -215,6 +215,24 @@
       (let ((process-environment environment)) (tf-pl-check-env python data profile))
       (dolist (key tf-pl-poison) (should (equal (getenv key) "forbidden"))))))
 
+(ert-deftest tf-pl-command-encoding ()
+  "非 ASCII 工具路徑可啟動。協定另以 UTF-8 傳送設定及文件並接收診斷。"
+  (tf-pl
+    (let* ((word (seq-find (lambda (s) (traceforge-workspace-coding (list s)))
+                           '("服務" "あ" "한" "Ж" "é" "ñ" "server")))
+           (entry (expand-file-name (concat word " [A]/langserver.index.js") base))
+           (extra (expand-file-name "套件😀" packages)))
+      (make-directory (file-name-directory entry) t)
+      (copy-file script entry)
+      (setf (nth 2 tf-pl-check) entry (nth 4 tf-pl-check) extra)
+      (goto-char (point-max))
+      (insert "# 中文😀\n")
+      (set-buffer-modified-p nil)
+      (let ((analysis (plist-get (aref (tf-pl-config root) 1) :analysis)))
+        (should (equal (plist-get analysis :extraPaths) (vector extra))))
+      (tf-pl-until (lambda () (flymake-diagnostics)))
+      (should (string-search "Python 測試診斷" (flymake-diagnostic-text (car (flymake-diagnostics))))))))
+
 (defun tf-pl-run ()
   "在 Windows 原生視窗執行Python 服務測試。"
   (prefer-coding-system 'utf-8)

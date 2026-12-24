@@ -106,6 +106,42 @@
       (traceforge-service-stop go)
       (should (equal tf-sv-cancelled (list first second))))))
 
+(ert-deftest tf-sv-command-argument ()
+  "伺服器須以完整的非 ASCII 參數建立日誌並寫入初始化要求。"
+  (let ((tf-sv-delayed t))
+    (tf-sv
+      (let* ((tf-sv-delayed nil)
+             (word (seq-find (lambda (s) (traceforge-workspace-coding (list s)))
+                             '("測試" "あ" "한" "Ж" "é" "ñ" "arg")))
+             (path (expand-file-name (concat word " [A].log") base)))
+        (setf (nth 1 a) path)
+        (with-current-buffer first (traceforge-service-start go))
+        (tf-sv-server first go)
+        (should (file-exists-p path))
+        (with-temp-buffer
+          (insert-file-contents path)
+          (should (equal (plist-get (json-parse-buffer :object-type 'plist) :method)
+                         "initialize")))))))
+
+(ert-deftest tf-sv-command-refused ()
+  "無法傳遞的命令不得建立行程或遺留錯誤緩衝區，分頁保留原因。"
+  (let ((tf-sv-delayed t))
+    (tf-sv
+      (let ((tf-sv-delayed nil) (w32-ansi-code-page 950)
+            (before (buffer-list)) called)
+        (setf (nth 1 a) (expand-file-name "private-😀.log" base))
+        (with-current-buffer first
+          (cl-letf (((symbol-function 'make-process)
+                     (lambda (&rest _) (setq called t) (error "不應啟動"))))
+            (traceforge-service-start go))
+          (should-not called)
+          (let ((hint (traceforge-service-server go)))
+            (should (string-search "Windows 系統字碼頁無法表示" hint))
+            (should (string-search "go" hint))
+            (should-not (string-search "private" hint))))
+        (dolist (buf (seq-difference (buffer-list) before))
+          (should-not (string-match-p "stderr" (buffer-name buf))))))))
+
 (defun tf-sv-run ()
   "在 Windows 原生視窗執行連線歸屬測試。"
   (prefer-coding-system 'utf-8)

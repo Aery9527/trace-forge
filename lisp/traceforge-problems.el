@@ -70,17 +70,33 @@
     ('flymake-note (propertize "ⓘ" 'face 'font-lock-comment-face))
     (_ (propertize "●" 'face 'error))))
 
-(defun traceforge-problems--row (overlay)
-  "在來源分頁建立 OVERLAY 的單行顯示，保留原始資訊供定位與複製。"
-  (pcase-let* ((key (traceforge-problems--key overlay))
-               (`(,pos ,category ,raw) key)
-               (text (replace-regexp-in-string "[[:cntrl:]]+" " " (substring-no-properties raw)))
-               (label (truncate-string-to-width text 240 nil nil "…")))
-    (goto-char pos)
-    (let* ((line (line-number-at-pos)) (column (1+ (- pos (line-beginning-position))))
-           (suffix (propertize (format "  %d:%d" line column) 'face 'shadow))
-           (row (concat "  " (traceforge-problems--icon category) "  " label suffix)))
-      (propertize row 'tf-problem overlay 'tf-key key 'mouse-face 'highlight 'pointer 'hand))))
+(defun traceforge-problems--label (raw)
+  "將 RAW 轉為單行，只有超寬訊息才需要截斷。"
+  (let ((text (substring-no-properties raw)))
+    (when (string-match-p "[[:cntrl:]]" text)
+      (setq text (replace-regexp-in-string "[[:cntrl:]]+" " " text)))
+    (if (<= (string-width text) 240) text (truncate-string-to-width text 240 nil nil "…"))))
+
+(defun traceforge-problems--row (overlay line column)
+  "建立 OVERLAY 在 LINE 行 COLUMN 欄的顯示，保留原始資訊供定位與複製。"
+  (let* ((key (traceforge-problems--key overlay))
+         (label (traceforge-problems--label (nth 2 key)))
+         (suffix (propertize (format "  %d:%d" line column) 'face 'shadow))
+         (row (concat "  " (traceforge-problems--icon (cadr key)) "  " label suffix)))
+    (add-text-properties 0 (length row)
+                         (list 'tf-problem overlay 'tf-key key 'mouse-face 'highlight 'pointer 'hand) row)
+    row))
+
+(defun traceforge-problems--ordered (items)
+  "按位置走訪 ITEMS，只計算前後兩筆之間的行數。"
+  (let ((line 1) (previous (point-min)) rows)
+    (dolist (overlay (sort items #'traceforge-problems--before))
+      (goto-char (overlay-start overlay))
+      (let ((start (line-beginning-position)))
+        (cl-incf line (count-lines previous start))
+        (setq previous start)
+        (push (traceforge-problems--row overlay line (1+ (- (point) start))) rows)))
+    (nreverse rows)))
 
 (defun traceforge-problems--visible-p (overlay)
   "只保留起點在文件可見範圍內的診斷標記 OVERLAY。"
@@ -97,7 +113,7 @@
                                       (overlays-in (point-min) (point-max))))))
           (save-restriction
             (widen)
-            (or (mapcar #'traceforge-problems--row (sort items #'traceforge-problems--before))
+            (or (traceforge-problems--ordered items)
                 (traceforge-problems--empty))))))))
 
 (defun traceforge-problems--index (rows)
@@ -140,7 +156,8 @@
   "只重建仍可見的內容。"
   (traceforge-problems--cancel)
   (when-let* ((window (traceforge-problems--window)))
-    (traceforge-problems--render window)))
+    (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))))
+      (traceforge-problems--render window))))
 
 (defun traceforge-problems--schedule (&rest _)
   "合併 Flymake 通知、信任變更與編輯區檔案的狀態更新。"
@@ -152,7 +169,8 @@
   (when (and (traceforge-problems--window)
              (not (eq (traceforge-problems--source)
                       (buffer-local-value 'flymake--diagnostics-buffer-source traceforge-problems--panel))))
-    (traceforge-problems--schedule)))
+    (traceforge-problems--cancel)
+    (setq traceforge-problems--timer (run-at-time 0 nil #'traceforge-problems--update))))
 
 (defun traceforge-problems--selected ()
   "只交付目前可見來源仍有效的標記，失效時更新內容。"

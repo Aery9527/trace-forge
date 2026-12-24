@@ -3,7 +3,7 @@
 # 只供隔離 GUI 測試，以標準輸入輸出模擬語言服務。
 param(
     [Parameter(Mandatory)][string]$Log,
-    [ValidateSet('normal', 'hold', 'refuse', 'die', 'crash', 'ask', 'definition')][string]$Behavior = 'normal'
+    [ValidateSet('normal', 'hold', 'refuse', 'die', 'crash', 'ask', 'definition', 'navigation')][string]$Behavior = 'normal'
 )
 $ErrorActionPreference = 'Stop'
 $stream = [Console]::OpenStandardInput()
@@ -65,7 +65,13 @@ if ($Behavior -eq 'refuse') {
     Send-Reply @{ id=$request.id; error=@{ code=-32002; message='測試拒絕初始化' } }
     exit 0
 }
-Send-Reply @{ id=$request.id; result=@{ capabilities=@{ textDocumentSync=1 } } }
+$capabilities = @{ textDocumentSync=1 }
+if ($Behavior -eq 'navigation') {
+    $capabilities.referencesProvider = $true
+    $capabilities.implementationProvider = @{}
+    $capabilities.typeDefinitionProvider = $true
+}
+Send-Reply @{ id=$request.id; result=@{ capabilities=$capabilities } }
 while ($null -ne ($message = Read-Message)) {
     if ($Behavior -eq 'definition' -and $message.method -eq 'textDocument/definition') { exit 3 }
     if ($message.method -eq 'textDocument/didOpen') {

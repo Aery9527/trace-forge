@@ -37,8 +37,15 @@
   '(:codeActionProvider :codeLensProvider :executeCommandProvider :documentFormattingProvider
     :documentRangeFormattingProvider :inlayHintProvider :semanticTokensProvider
     :completionProvider :hoverProvider :signatureHelpProvider :documentHighlightProvider
-    :documentSymbolProvider :implementationProvider :referencesProvider :renameProvider)
+    :documentSymbolProvider :renameProvider :documentOnTypeFormattingProvider
+    :callHierarchyProvider :declarationProvider :typeHierarchyProvider :workspaceSymbolProvider)
   "此階段不應啟用的能力。")
+(defconst tf-gl-navigation '(:referencesProvider :implementationProvider :typeDefinitionProvider)
+  "應由使用者主動查詢的三種能力。")
+(defconst tf-gl-navigation-methods
+  '("textDocument/references" "textDocument/implementation" "textDocument/typeDefinition")
+  "不應因游標操作自動傳送的位置查詢。")
+(defconst tf-gl-idle 0.8 "開檔、移動游標後等待背景要求的秒數。")
 (defvar tf-gl-program nil "模擬的語言服務執行檔。")
 (defvar tf-gl-driver nil "模擬的 Go 執行檔。")
 (defvar tf-gl-log nil "假伺服器的通訊記錄。")
@@ -438,7 +445,7 @@
     (should (= 1 (length tf-gl-calls)))))
 
 (ert-deftest tf-gl-capabilities ()
-  "保持現有對應，只接收定義與診斷，不登記 Eglot 檔案監看。"
+  "保持現有對應、位置查詢與診斷，不登記 Eglot 檔案監看。"
   (tf-gl
     (let* ((mapping (copy-tree eglot-server-programs))
            (server (tf-gl-ready))
@@ -454,12 +461,30 @@
       (should-not (or eglot-autoreconnect eglot-sync-connect eglot-autoshutdown eglot-extend-to-xref))
       (should-not (memq :definitionProvider eglot-ignored-server-capabilities))
       (should-not (memq :diagnosticProvider eglot-ignored-server-capabilities))
+      (dolist (cap tf-gl-navigation) (should-not (memq cap eglot-ignored-server-capabilities)))
       (dolist (cap tf-gl-ignored) (should (memq cap eglot-ignored-server-capabilities)))
       (with-current-buffer (jsonrpc-events-buffer server)
         (should-not (string-search "package demo" (buffer-string))))
       (cl-letf (((symbol-function 'project-files) (lambda (&rest _) (ert-fail "同步列舉檔案"))))
         (eglot-register-capability server 'workspace/didChangeWatchedFiles "extra"
                                    :watchers [(:globPattern "**/*.go")])))))
+
+(ert-deftest tf-gl-navigation-passive ()
+  "服務支援位置查詢時，開檔、移動游標與短暫閒置都不送出相關要求。"
+  (tf-gl
+    (setq tf-gl-behavior "navigation")
+    (tf-gl-ready)
+    (dolist (cap tf-gl-navigation)
+      (should (eglot-server-capable cap)))
+    (execute-kbd-macro (kbd "<right>"))
+    (should (> (point) (point-min)))
+    (let ((end (+ (float-time) tf-gl-idle)))
+      (while (< (float-time) end)
+        (read-event nil nil 0.05)))
+    (should (tf-gl-opens))
+    (should (eq (traceforge-go-lsp-status) 'ready))
+    (dolist (request (tf-gl-read))
+      (should-not (member (plist-get request :method) tf-gl-navigation-methods)))))
 
 (defun tf-gl-answer (id)
   "讀取測試伺服器收到的 ID 回應。"

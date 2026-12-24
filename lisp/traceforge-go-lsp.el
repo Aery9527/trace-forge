@@ -106,9 +106,8 @@
   '(:codeActionProvider :codeLensProvider :executeCommandProvider :documentFormattingProvider
     :documentRangeFormattingProvider :documentOnTypeFormattingProvider :inlayHintProvider
     :semanticTokensProvider :completionProvider :hoverProvider :signatureHelpProvider
-    :documentHighlightProvider :documentSymbolProvider :implementationProvider
-    :referencesProvider :renameProvider :callHierarchyProvider :declarationProvider
-    :typeDefinitionProvider :typeHierarchyProvider :workspaceSymbolProvider)
+    :documentHighlightProvider :documentSymbolProvider :renameProvider
+    :callHierarchyProvider :declarationProvider :typeHierarchyProvider :workspaceSymbolProvider)
   "Go 分頁暫不採用的伺服器能力。")
 
 (cl-defmethod project-root ((project (head traceforge-go)))

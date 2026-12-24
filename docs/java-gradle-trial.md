@@ -108,3 +108,13 @@ Gradle 的 [Tooling API](https://docs.gradle.org/current/userguide/tooling_api.h
 - Kotlin DSL 的根建置檔含 `val broken: Int = false`，提示包含檔名、第一行與布林值不符 `Int` 的原因。另一輪使用不存在的 Gradle 外掛，提示包含 `lab.nonexistent`、版本 `0.0.1` 及找不到外掛的說明。兩輪都收到根建置檔及根目錄的通知。
 
 前兩輪的 daemon 都收到指定的唯讀相依快取。後三輪未指定，建置腳本確認 `GRADLE_RO_DEP_CACHE` 不存在。六個 daemon 都因閒置退出。十二份 JVM 記錄的 TLSHandshake 皆為零，可辨認的 IP 只有 `127.0.0.1`。各輪服務日誌均有 `UnknownHostException: services.gradle.org`。
+
+### 工作台載入與同步
+
+Windows 原生 Emacs 31.1 使用同一組工具版本與雙模組樣本。工作台有獨立的信任記錄、Gradle 分發目錄與相依快取副本。試驗程式信任本輪產生的專案，透過提示列的滑鼠命令與 Emacs 鍵盤巨集操作[載入視窗](../lisp/sd-leaf-maven.md)，未直接呼叫匯入授權介面。定義與補全透過 Eglot 查詢。這次沒有測試實體滑鼠或 Windows 傳遞快捷鍵。
+
+- 開啟 `Main.java` 後顯示 **Load Gradle Project** 和 **Skip**。點載入再按 Esc，回到原分頁，沒有許可、服務連線或建置腳本執行記錄。重新開窗後按 Tab，等候超過一秒才按 Enter，服務確認檔案屬於 Gradle 專案。可查到另一個模組的 `Helper`，查不到外部套件的 `Tools.greet`。
+- 在工作台的 `app/build.gradle` 加入套件來源與 `lab:tools:1.0`，按 Ctrl+S，再按 Ctrl+Shift+O。兩個按鍵分別執行儲存與共用同步，焦點仍在建置檔。切回原 Java 分頁後，四項診斷中與相依有關的兩項消失。定義指向唯讀副本中的 `tools-1.0.jar`，補全列出 `greet()` 和 `green()`。
+- 停用建置操作後觀察三秒，選項、匯入狀態與共用鍵位均已撤除，沒有新增腳本執行記錄。兩次建置使用同一個 daemon，之後因閒置退出。相依副本六份檔案內容未變，沒有新增鎖檔。兩份 JFR 的 TLSHandshake 均為零，記錄到的通訊 IP 只有 `127.0.0.1`。服務日誌仍有 `UnknownHostException: services.gradle.org`。
+
+上述結果取自完整跑完的第三輪。第一輪錄製探針在 Java 模組載入前展開欄位寫入，初始化失敗，沒有啟動 Java。第二輪改在產生命令後附加錄製參數，已驗證首次匯入，但探針誤讀空的定義陣列而提前結束。該輪 JDT LS 的 JFR 為空，不能據此判定連線。第三輪先檢查陣列是否為空，並等候錄製結束。

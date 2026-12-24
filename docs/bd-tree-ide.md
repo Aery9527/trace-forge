@@ -93,7 +93,7 @@ flowchart LR
 
 ## Gradle 匯入目標
 
-以下為待實作的組合目標。目前遇到 Gradle 標記仍不啟動 Java 服務。
+工作台已接入建置專案辨認、載入確認與手動同步。Gradle 的效能與 IDEA 操作比對尚未驗收。
 
 受信任的工作台開啟 Java 檔案後，依根目錄的 `settings.gradle` 或 `settings.gradle.kts` 提示 Load Gradle Project，允許略過。只有建置檔時不開放，以免意外採用工作台上層的設定。支援以 Groovy 或 Kotlin DSL 描述的 Java 專案。根目錄同時有 Maven 與 Gradle 標記時停止匯入，提示另開明確的專案根。
 

@@ -19,6 +19,8 @@
 (defconst tf-mv-pass "Maven 驗收" "複製的鍵位方案名稱。")
 (defvar tf-mv-item nil "工作區核對後提供的選項。")
 (defvar tf-mv-allowed nil "模擬已核准的選項。")
+(defvar traceforge-java-workspace--option)
+(defvar tf-mv-g-enabled nil "工作區是否開啟 Gradle 辨認。")
 (defvar tf-mv-enabled nil "工作區是否已開啟辨認。")
 (defvar tf-mv-events nil "依反向順序記錄要求和目標分頁。")
 (defvar tf-mv-states nil "模擬各分頁的匯入狀態。")
@@ -131,6 +133,7 @@
           (create-lockfiles nil) (make-backup-files nil)
           (traceforge-lsp-mode t) (traceforge-lsp-auto-start t)
           (traceforge-trust-changed-hook nil) (traceforge-trust-ui-session-hook nil)
+          (traceforge-actions-build-system-function nil)
           (traceforge-lsp-state-hook nil) (first nil))
      (unwind-protect
          (progn
@@ -157,19 +160,27 @@
      (require 'traceforge-java-workspace)
      (require 'traceforge-java-lsp)
      (let ((tf-mv-events nil) (tf-mv-item nil) (tf-mv-enabled nil) (tf-mv-allowed nil)
+           (tf-mv-g-enabled nil) (option-reader (symbol-function 'traceforge-java-workspace-option))
            (tf-mv-states nil) (tf-mv-general nil) (tf-mv-start nil)
            (tf-mv-log nil) (original (symbol-function 'message)))
        (cl-letf (((symbol-function 'traceforge-java-workspace-maven-enable)
                   (lambda (on) (setq tf-mv-enabled on) (unless on (setq tf-mv-allowed nil))))
-                 ((symbol-function 'traceforge-java-workspace-maven-option) (lambda () tf-mv-item))
-                 ((symbol-function 'traceforge-java-workspace-maven-allow) #'tf-mv-grant)
-                 ((symbol-function 'traceforge-java-workspace-maven-allowed-p)
+                 ((symbol-function 'traceforge-java-workspace-gradle-enable)
+                  (lambda (on) (setq tf-mv-g-enabled on) (unless on (setq tf-mv-allowed nil))))
+                 ((symbol-function 'traceforge-java-workspace-option)
+                  (lambda ()
+                    (let ((traceforge-java-workspace--option tf-mv-item)) (funcall option-reader))))
+                 ((symbol-function 'traceforge-java-workspace-allow) #'tf-mv-grant)
+                 ((symbol-function 'traceforge-java-workspace-allowed-p)
                   (lambda (item) (and item (eq item tf-mv-allowed))))
-                 ((symbol-function 'traceforge-java-lsp-status) (lambda () tf-mv-general))
-                 ((symbol-function 'traceforge-java-lsp-maven-status)
+                 ((symbol-function 'traceforge-java-lsp-import-status)
                   (lambda () (alist-get (current-buffer) tf-mv-states)))
-                 ((symbol-function 'traceforge-java-lsp-maven-stop) (lambda () (tf-mv-note 'stop)))
-                 ((symbol-function 'traceforge-java-lsp-maven-reload) (lambda () (tf-mv-note 'reload)))
+                 ((symbol-function 'traceforge-java-lsp-import-stop)
+                  (lambda ()
+                    (should-not (or tf-mv-enabled tf-mv-g-enabled))
+                    (tf-mv-note 'stop)))
+                 ((symbol-function 'traceforge-java-lsp-import-reload) (lambda () (tf-mv-note 'reload)))
+                 ((symbol-function 'traceforge-java-lsp-status) (lambda () tf-mv-general))
                  ((symbol-function 'traceforge-lsp-prepare-java) #'tf-mv-prepare)
                  ((symbol-function 'traceforge-lsp-restart-java) #'tf-mv-start)
                  ((symbol-function 'message)
@@ -212,10 +223,13 @@
                 ((symbol-function 'directory-files) reject))
         (traceforge-maven-mode 1)))
     (should (assoc tf-mv-sync (traceforge-actions-catalog)))
+    (should (equal "Sync Changes" (traceforge-actions-name tf-mv-sync)))
     (should-not (or (featurep 'traceforge-java-workspace) (featurep 'traceforge-java-lsp)))
     (require 'traceforge-java-workspace)
     (should traceforge-java-workspace--enabled)
+    (should traceforge-java-workspace--gradle)
     (traceforge-maven-mode -1)
+    (should-not traceforge-java-workspace--gradle)
     (should-not traceforge-java-workspace--enabled)))
 
 (ert-deftest tf-mv-enable ()
@@ -245,7 +259,7 @@
     (should (equal (traceforge-actions-keys tf-mv-sync) (list tf-mv-key)))))
 
 (ert-deftest tf-mv-disable ()
-  "停用時撤銷辨認、動作與服務，只呼叫 Maven 的停止介面。"
+  "停用時撤銷辨認、動作與服務，只停止建置專案的連線。"
   (tf-mv
     (let ((fail (lambda () (ert-fail "不可直接停止語言服務"))))
       (cl-letf (((symbol-function 'traceforge-java-lsp-stop) fail)
@@ -496,10 +510,13 @@
   "重查失敗且舊狀態不變時不提示成功。"
   (tf-mv
     (setq tf-mv-states (list (cons first tf-mv-included)))
-    (cl-letf (((symbol-function 'traceforge-java-lsp-maven-reload)
+    (cl-letf (((symbol-function 'traceforge-java-lsp-import-reload)
                (lambda () (message "Maven 無法重新載入。查詢失敗"))))
       (tf-mv-action)
       (should (tf-mv-message-p "查詢失敗"))
+      ;; 訊息由新到舊排列，立即失敗的原因要留在要求訊息之前。
+      (should (< (cl-position "Maven 無法重新載入。查詢失敗" tf-mv-log :test #'equal)
+                 (cl-position "已要求重新載入 Maven" tf-mv-log :test #'equal)))
       (should-not (tf-mv-message-p tf-mv-included)))))
 
 (ert-deftest tf-mv-tree ()
@@ -914,8 +931,470 @@
     (execute-kbd-macro [return])
     (tf-mv-cancelled home)))
 
+(defconst tf-mv-g-load "Load Gradle Project" "Gradle 載入按鈕。")
+(defconst tf-mv-g-name "Sync Gradle Changes" "Gradle 同步動作名稱。")
+(defconst tf-mv-g-file "settings.gradle.kts" "Gradle 根設定檔。")
+(defconst tf-mv-g-state "已納入 Gradle 專案" "已確認 Gradle 來源歸屬。")
+(defconst tf-mv-g-busy "正在匯入 Gradle" "Gradle 匯入進度。")
+(defconst tf-mv-g-change "專案的建置系統已變更，請關閉並重新開啟 Java 文件，再同步" "變更系統時的處理方式。")
+
+(defun tf-mv-g-file (root name)
+  "在 ROOT 下建立 NAME，回傳檔名。"
+  (let ((file (expand-file-name name root)))
+    (make-directory (file-name-directory file) t)
+    (with-temp-file file (insert "// initial\n"))
+    file))
+
+(defun tf-mv-g-root (root)
+  "將測試工作台 ROOT 切換為 Gradle。"
+  (rename-file (expand-file-name tf-mv-pom root) (expand-file-name tf-mv-g-file root)))
+
+(defun tf-mv-g-option (root &optional fields)
+  "建立 ROOT 的 Gradle 選項，FIELDS 可指定不同的工具與根檔名。"
+  (make-traceforge-gradle-option
+   :root root :session (traceforge-trust-ui-session)
+   :java (or (plist-get fields :java) "C:/Program Files/測試 JDK/bin/java.exe")
+   :home (or (plist-get fields :home) "C:/工具 目錄/gradle-8.5/")
+   :settings (or (plist-get fields :settings) tf-mv-g-file)
+   :build (plist-get fields :build) :cache (plist-get fields :cache)))
+
+(defmacro tf-mv-gradle (&rest body)
+  "在已辨認 Gradle、尚未授權的測試工作台執行 BODY。"
+  (declare (indent 0))
+  `(tf-mv
+     (tf-mv-g-root root)
+     (setq tf-mv-item (tf-mv-g-option root))
+     ,@body))
+
+(defun tf-mv-g-dialog ()
+  "透過載入提示開啟 Gradle 的確認視窗。"
+  (tf-mv-change)
+  (tf-mv-link tf-mv-g-load)
+  (tf-mv-wait)
+  (should (frame-parent))
+  (should (string-search tf-mv-g-load (buffer-string))))
+
+(defun tf-mv-g-ready (source)
+  "模擬已獲准且 SOURCE 已納入 Gradle。"
+  (setq tf-mv-allowed tf-mv-item tf-mv-general 'ready
+        tf-mv-states (list (cons source tf-mv-g-state))))
+
+(ert-deftest tf-mv-g-enable ()
+  "重複啟用時同時開放兩個系統，停用後先撤銷再停止。"
+  (tf-mv
+    (traceforge-maven-mode 1)
+    (should (and tf-mv-enabled tf-mv-g-enabled))
+    (traceforge-maven-mode -1)
+    (should-not (or tf-mv-enabled tf-mv-g-enabled))
+    (should (equal '(stop) (mapcar #'car tf-mv-events)))))
+
+(ert-deftest tf-mv-g-late-failure ()
+  "最後一個監聽無法裝上時也要完整回復。"
+  (tf-mv-home
+    (require 'traceforge-java-workspace)
+    (let ((add (symbol-function 'add-hook))
+          (hooks traceforge-lsp-state-hook))
+      (cl-letf (((symbol-function 'add-hook)
+                 (lambda (hook &rest args)
+                   (when (eq hook 'traceforge-workbench-stop-hook) (error "停止監聽失敗"))
+                   (apply add hook args))))
+        (should-error (traceforge-maven-mode 1)))
+      (should-not traceforge-maven-mode)
+      (should-not traceforge-actions-build-system-function)
+      (should-not (or traceforge-java-workspace--enabled traceforge-java-workspace--gradle))
+      (should (equal hooks traceforge-lsp-state-hook))
+      (dolist (id tf-mv-ids) (should-not (assoc id (traceforge-actions-catalog)))))))
+
+(ert-deftest tf-mv-g-name-memory ()
+  "動作名稱只讀有效選項，不查服務或磁碟。"
+  (tf-mv-gradle
+    (let ((reject (lambda (&rest _) (ert-fail "只可讀取已知的選項"))))
+      (cl-letf (((symbol-function 'file-exists-p) reject)
+                ((symbol-function 'file-regular-p) reject)
+                ((symbol-function 'directory-files) reject)
+                ((symbol-function 'traceforge-java-lsp-import-status) reject))
+        (should (equal tf-mv-g-name (traceforge-actions-name tf-mv-sync)))))
+    (should-not tf-mv-events)))
+
+(ert-deftest tf-mv-g-name-revoke ()
+  "撤銷信任後，舊選項不能提供動作名稱。"
+  (tf-mv-gradle
+    (should (equal tf-mv-g-name (traceforge-actions-name tf-mv-sync)))
+    (traceforge-trust-update (list (cons root 'preview)))
+    (should (equal "Sync Changes" (traceforge-actions-name tf-mv-sync)))))
+
+(ert-deftest tf-mv-g-name-root ()
+  "工作台根切換後不沿用舊名稱。"
+  (tf-mv-gradle
+    (should (equal tf-mv-g-name (traceforge-actions-name tf-mv-sync)))
+    (cl-letf (((symbol-function 'traceforge-workbench-root) (lambda () base)))
+      (should (equal "Sync Changes" (traceforge-actions-name tf-mv-sync))))))
+
+(ert-deftest tf-mv-g-name-disable ()
+  "停用後不再提供工作區的名稱。"
+  (tf-mv-gradle
+    (should (equal tf-mv-g-name (traceforge-actions-name tf-mv-sync)))
+    (traceforge-maven-mode -1)
+    (should-not traceforge-actions-build-system-function)
+    (should (equal "Sync Changes" (traceforge-actions-name tf-mv-sync)))))
+
+(ert-deftest tf-mv-g-name-replaced ()
+  "停用不影響其他模組後來設定的提供者。"
+  (tf-mv-gradle
+    (should (equal tf-mv-g-name (traceforge-actions-name tf-mv-sync)))
+    (let ((traceforge-actions-build-system-function (lambda () 'maven)))
+      (traceforge-maven-mode -1)
+      (should (equal "Sync Maven Changes" (traceforge-actions-name tf-mv-sync))))))
+
+(defun tf-mv-search-by (name)
+  "開啟實際動作搜尋視窗，依 NAME 找到同步鍵並執行。"
+  (traceforge-search-mode 1)
+  (traceforge-actions-execute "GotoAction")
+  (erase-buffer)
+  (insert (downcase name))
+  (tf-mv-wait)
+  (should (frame-parent))
+  (with-current-buffer traceforge-search--results
+    (should (string-search name (buffer-string)))
+    (should (string-search "Ctrl+Shift+O" (buffer-string))))
+  (call-interactively (key-binding [return]))
+  (tf-mv-wait))
+
+(ert-deftest tf-mv-g-search-maven ()
+  "開啟搜尋視窗仍能取得 Maven 選項並執行共用同步。"
+  (tf-mv
+    (setq tf-mv-item (tf-mv-option root) tf-mv-allowed tf-mv-item
+          tf-mv-states (list (cons first tf-mv-included)) tf-mv-general 'ready)
+    (tf-mv-search-by "Sync Maven Changes")
+    (should (eq home (selected-frame)))
+    (should (equal (car tf-mv-events) (cons 'reload first)))))
+
+(ert-deftest tf-mv-g-search-gradle ()
+  "開啟搜尋視窗仍能取得 Gradle 選項並執行共用同步。"
+  (tf-mv-gradle
+    (tf-mv-g-ready first)
+    (tf-mv-search-by tf-mv-g-name)
+    (should (eq home (selected-frame)))
+    (should (equal (car tf-mv-events) (cons 'reload first)))
+    (should (tf-mv-message-p "已要求重新載入 Gradle"))
+    (should-not (tf-mv-message-p tf-mv-g-state))))
+
+(ert-deftest tf-mv-g-specific ()
+  "兩個 Maven 專用動作在 Gradle 根目錄不準備 Java。"
+  (tf-mv-gradle
+    (dolist (id (list tf-mv-reload tf-mv-all))
+      (let ((err (should-error (traceforge-actions-execute id) :type 'user-error)))
+        (should (string-search tf-mv-g-name (error-message-string err)))))
+    (should-not tf-mv-events)))
+
+(ert-deftest tf-mv-g-mixed ()
+  "根目錄同時有 POM 和 Gradle 建置檔時不選邊。"
+  (tf-mv
+    (tf-mv-g-file root "build.gradle.kts")
+    (tf-mv-reject "混用")))
+
+(ert-deftest tf-mv-g-missing ()
+  "只有建置檔時明示需要 settings.gradle。"
+  (tf-mv
+    (rename-file pom (expand-file-name "build.gradle" root))
+    (tf-mv-reject "settings.gradle")))
+
+(ert-deftest tf-mv-g-two-settings ()
+  "兩份根設定檔不能用來同步。"
+  (tf-mv-gradle
+    (tf-mv-g-file root "settings.gradle")
+    (tf-mv-reject "重複")))
+
+(ert-deftest tf-mv-g-two-builds ()
+  "兩份根建置檔不能用來同步。"
+  (tf-mv-gradle
+    (tf-mv-g-file root "build.gradle")
+    (tf-mv-g-file root "build.gradle.kts")
+    (tf-mv-reject "重複")))
+
+(defun tf-mv-dirty (root name)
+  "在 ROOT 修改 NAME，再回到原始碼。"
+  (tf-mv-g-file root name)
+  (let ((tab (tf-mv-open root name)))
+    (insert "// 未儲存\n")
+    (tf-mv-open root tf-mv-main)
+    tab))
+
+(defun tf-mv-g-block (root name)
+  "有未儲存的 NAME 時不能同步 ROOT，且不寫入磁碟。"
+  (let ((tab (tf-mv-dirty root name)))
+    (tf-mv-reject "儲存")
+    (should (buffer-modified-p tab))
+    (with-temp-buffer
+      (insert-file-contents (buffer-file-name tab))
+      (should (equal "// initial\n" (buffer-string))))))
+
+(ert-deftest tf-mv-g-dirty-groovy ()
+  "未儲存的子模組 Groovy 腳本阻止同步。"
+  (tf-mv-gradle (tf-mv-g-block root "app/PLUGIN.GRADLE")))
+
+(ert-deftest tf-mv-g-dirty-kotlin ()
+  "未儲存的子模組 Kotlin 腳本阻止同步。"
+  (tf-mv-gradle (tf-mv-g-block root "app/Build.gradle.KTS")))
+
+(ert-deftest tf-mv-g-dirty-properties ()
+  "未儲存的 Gradle 屬性檔阻止同步。"
+  (tf-mv-gradle (tf-mv-g-block root "gradle.Properties")))
+
+(ert-deftest tf-mv-g-dirty-versions ()
+  "未儲存的版本目錄阻止同步。"
+  (tf-mv-gradle (tf-mv-g-block root "gradle/libs.versions.toml")))
+
+(ert-deftest tf-mv-g-unrelated-pom ()
+  "Gradle 同步不受其他子目錄未儲存的 POM 影響。"
+  (tf-mv-gradle
+    (tf-mv-dirty root "other/pom.xml")
+    (tf-mv-g-ready first)
+    (tf-mv-action)
+    (should (equal (car tf-mv-events) (cons 'reload first)))))
+
+(ert-deftest tf-mv-g-unrelated-build ()
+  "Maven 同步不受其他子目錄未儲存的 Gradle 建置檔影響。"
+  (tf-mv
+    (tf-mv-dirty root "other/build.gradle")
+    (setq tf-mv-states (list (cons first tf-mv-included)))
+    (tf-mv-action)
+    (should (equal (car tf-mv-events) (cons 'reload first)))))
+
+(ert-deftest tf-mv-g-stale ()
+  "磁碟已換回 Maven 時，不能使用舊 Gradle 選項。"
+  (tf-mv-gradle
+    (rename-file (expand-file-name tf-mv-g-file root) pom)
+    (tf-mv-reject tf-mv-g-change)))
+
+(ert-deftest tf-mv-g-switched-prepare ()
+  "非同步準備完成時系統改變，即使新選項有效也應取消。"
+  (tf-mv
+    (traceforge-actions-execute tf-mv-all)
+    (tf-mv-g-root root)
+    (setq tf-mv-item (tf-mv-g-option root))
+    (tf-mv-wait)
+    (should (tf-mv-message-p tf-mv-g-change))
+    (should (equal '(prepare) (mapcar #'car tf-mv-events)))
+    (should-not (frame-parent))))
+
+(ert-deftest tf-mv-g-switched-wait ()
+  "非同步等待工作區時改為 Maven，不接續確認。"
+  (tf-mv-gradle
+    (setq tf-mv-item nil)
+    (tf-mv-action)
+    (should (= 1 (tf-mv-count 'restart)))
+    (rename-file (expand-file-name tf-mv-g-file root) pom)
+    (setq tf-mv-item (tf-mv-option root))
+    (tf-mv-change)
+    (should (tf-mv-message-p tf-mv-g-change))
+    (should-not (frame-parent))
+    (should-not tf-mv-allowed)))
+
+(ert-deftest tf-mv-g-wrong-result ()
+  "Gradle 重新檢查立即回報 Maven 舊選項，不開啟錯誤的確認視窗。"
+  (tf-mv-gradle
+    (setq tf-mv-item nil tf-mv-start (lambda () (setq tf-mv-item (tf-mv-option root))))
+    (tf-mv-action)
+    (should (= 1 (tf-mv-count 'restart)))
+    (should (tf-mv-message-p tf-mv-g-change))
+    (should-not (frame-parent))
+    (should-not tf-mv-allowed)))
+
+(ert-deftest tf-mv-g-intent ()
+  "手動同步尚無選項的 Gradle 專案，重查後顯示確認。"
+  (tf-mv-gradle
+    (setq tf-mv-item nil)
+    (tf-mv-action)
+    (should (= 1 (tf-mv-count 'restart)))
+    (setq tf-mv-item (tf-mv-g-option root))
+    (tf-mv-change)
+    (should (frame-parent))
+    (should (string-search tf-mv-g-load (buffer-string)))
+    (should-not tf-mv-allowed)))
+
+(ert-deftest tf-mv-g-banner ()
+  "提示列使用 Gradle 名稱，略過後仍能用共用快捷鍵載入。"
+  (tf-mv-gradle
+    (tf-mv-change)
+    (should (string-search "Gradle '測試 A' build scripts found" (tf-mv-header)))
+    (should (string-search tf-mv-g-load (tf-mv-header)))
+    (should (eq first (current-buffer)))
+    (tf-mv-link tf-mv-skip)
+    (setq tf-mv-item (tf-mv-g-option root))
+    (tf-mv-change)
+    (should-not (string-search tf-mv-g-load (tf-mv-header)))
+    (execute-kbd-macro (kbd tf-mv-key))
+    (tf-mv-wait)
+    (should (frame-parent))
+    (should (string-search tf-mv-g-load (buffer-string)))
+    (execute-kbd-macro [escape])
+    (tf-mv-cancelled home)))
+
+(ert-deftest tf-mv-g-reshow ()
+  "相同專案及信任期間內，任一工具或建置選項變動後都再次提示。"
+  (tf-mv-gradle
+    (let ((original tf-mv-item))
+      (tf-mv-change)
+      (tf-mv-link tf-mv-skip)
+      (dolist (fields '((:cache "c:/deps/") (:home "c:/g/") (:java "c:/jdk/bin/java.exe")
+                        (:settings "settings.gradle") (:build "build.gradle")))
+        (setq tf-mv-item (tf-mv-g-option root fields))
+        (tf-mv-change)
+        (should (string-search tf-mv-g-load (tf-mv-header)))
+        (setq tf-mv-item original)
+        (tf-mv-change)
+        (should-not (string-search tf-mv-g-load (tf-mv-header)))))))
+
+(defun tf-mv-g-read ()
+  "逐行捲動，合併所有可見的確認文字，並檢查按鈕保持可見。"
+  (execute-kbd-macro [home])
+  (let ((seen (string-join (butlast (split-string (buffer-string) "\n") 2)))
+        previous (remaining 100))
+    (while (and (> remaining 0) (not (equal (buffer-string) previous)))
+      (setq previous (buffer-string))
+      (redisplay t)
+      (let ((size (window-text-pixel-size nil (point-min) (point-max) t 4000)))
+        (should (<= (car size) (window-body-width nil t)))
+        (should (<= (cdr size) (window-body-height nil t))))
+      (should (string-search "Cancel" previous))
+      (execute-kbd-macro [down])
+      (let ((line (car (last (split-string (buffer-string) "\n") 3))))
+        (setq seen (concat seen "\n" line)))
+      (cl-decf remaining))
+    (should (> remaining 0))
+    (replace-regexp-in-string "[ \n]" "" seen)))
+
+(ert-deftest tf-mv-g-details ()
+  "確認包含實際路徑、兩份根檔名和執行風險。"
+  (tf-mv-gradle
+    (tf-mv-g-file root "build.gradle")
+    (setq tf-mv-item (tf-mv-g-option root '(:build "build.gradle" :cache "C:/相依 快取/")))
+    (tf-mv-g-dialog)
+    (let ((text (tf-mv-g-read)))
+      (dolist (part (list root "C:/相依 快取/" tf-mv-g-file "build.gradle"
+                          (traceforge-gradle-option-java tf-mv-item)
+                          (traceforge-gradle-option-home tf-mv-item)
+                          "Gradle 8.5" "建置腳本" "外掛" "讀寫專案內外" "連網" "啟動其他程式"
+                          "離線" "沙箱" "本視窗" "信任" "設定相同" "同步" "重啟服務"
+                          "修改後" "沒有修改" "不再詢問" "停止服務" "仍可能繼續"))
+        (should (string-search (string-replace " " "" part) text))))
+    (should-not tf-mv-allowed)))
+
+(ert-deftest tf-mv-g-optional ()
+  "未指定快取和根建置檔時不捏造路徑。"
+  (tf-mv-gradle
+    (tf-mv-g-dialog)
+    (let ((text (tf-mv-g-read)))
+      (should (string-search "唯讀相依快取未設定" text))
+      (should (string-search "根建置檔無" text))
+      (should-not (string-search "Maven" text)))))
+
+(ert-deftest tf-mv-g-small ()
+  "主視窗較小時可捲到超長的相依快取路徑及根檔名。"
+  (tf-mv-gradle
+    (let ((width (frame-width)) (height (frame-height))
+          (cache (concat "C:/deps/" (make-string 140 ?長) "/尾端/")))
+      (unwind-protect
+          (progn
+            (set-frame-size home 85 23)
+            (setq tf-mv-item (tf-mv-g-option root (list :cache cache)))
+            (tf-mv-g-dialog)
+            (should (string-search "捲動" (buffer-string)))
+            (let ((text (tf-mv-g-read)))
+              (should (string-search cache text))
+              (should (string-search tf-mv-g-file text))))
+        (when (frame-parent) (execute-kbd-macro [escape]))
+        (set-frame-size home width height)))))
+
+(ert-deftest tf-mv-g-cancel ()
+  "Gradle 預設選取 Cancel，取消不授權。"
+  (tf-mv-gradle
+    (tf-mv-g-dialog)
+    (tf-mv-wait 1.05)
+    (execute-kbd-macro [return])
+    (tf-mv-cancelled home)))
+
+(ert-deftest tf-mv-g-grant ()
+  "明確載入時只授權原本選項一次，並重啟原始碼分頁。"
+  (tf-mv-gradle
+    (tf-mv-g-dialog)
+    (tf-mv-accept)
+    (should (eq first (current-buffer)))
+    (should (eq tf-mv-item tf-mv-allowed))
+    (should (equal '(restart allow prepare) (mapcar #'car tf-mv-events)))
+    (should (eq first (cdar tf-mv-events)))))
+
+(ert-deftest tf-mv-g-switch-dialog ()
+  "確認期間磁碟改回 Maven，不能將舊要求轉給新系統。"
+  (tf-mv-gradle
+    (tf-mv-g-dialog)
+    (rename-file (expand-file-name tf-mv-g-file root) pom)
+    (tf-mv-accept)
+    (tf-mv-cancelled home)
+    (should (tf-mv-message-p tf-mv-g-change))))
+
+(ert-deftest tf-mv-g-dirty-dialog ()
+  "開啟確認後修改設定檔，載入前再次檢查。"
+  (tf-mv-gradle
+    (let ((file (tf-mv-open root tf-mv-g-file)))
+      (tf-mv-g-dialog)
+      (with-current-buffer file (insert "// 尚未儲存"))
+      (tf-mv-accept)
+      (tf-mv-cancelled home)
+      (should (tf-mv-message-p "儲存")))))
+
+(ert-deftest tf-mv-g-restart ()
+  "有效許可遇到未連線文件，直接重查且不再授權。"
+  (tf-mv-gradle
+    (setq tf-mv-allowed tf-mv-item)
+    (tf-mv-action)
+    (should (equal '(restart prepare) (mapcar #'car tf-mv-events)))
+    (should-not (frame-parent))))
+
+(ert-deftest tf-mv-g-state ()
+  "進度不能略過，已納入時清除進度並提示一次。"
+  (tf-mv-gradle
+    (tf-mv-g-ready first)
+    (setf (alist-get first tf-mv-states) tf-mv-g-busy)
+    (tf-mv-change)
+    (should (string-search tf-mv-g-busy (tf-mv-header)))
+    (should-not (string-search tf-mv-hide (tf-mv-header)))
+    (setf (alist-get first tf-mv-states) tf-mv-g-state)
+    (tf-mv-change)
+    (should (tf-mv-message-p tf-mv-g-state))
+    (should-not (string-search "Gradle" (tf-mv-header)))
+    (setq tf-mv-log nil)
+    (tf-mv-change)
+    (should-not (tf-mv-message-p tf-mv-g-state))))
+
+(ert-deftest tf-mv-g-loading ()
+  "匯入中不發送重複同步要求。"
+  (tf-mv-gradle
+    (tf-mv-g-ready first)
+    (setq tf-mv-general 'starting)
+    (setf (alist-get first tf-mv-states) tf-mv-g-busy)
+    (tf-mv-action)
+    (should (tf-mv-message-p tf-mv-g-busy))
+    (should (zerop (tf-mv-count 'reload)))))
+
+(ert-deftest tf-mv-g-issue ()
+  "缺件與失敗可分別關閉，恢復時不誤報同步成功。"
+  (tf-mv-gradle
+    (tf-mv-g-ready first)
+    (dolist (state '("Gradle 缺件。tools" "Gradle 匯入失敗。build.gradle"))
+      (setf (alist-get first tf-mv-states) state)
+      (tf-mv-change)
+      (should (string-search state (tf-mv-header)))
+      (tf-mv-link tf-mv-hide)
+      (tf-mv-change)
+      (should-not (string-search state (tf-mv-header))))
+    (setf (alist-get first tf-mv-states) tf-mv-g-state)
+    (tf-mv-change)
+    (should-not (tf-mv-message-p tf-mv-g-state))))
+
 (defun tf-mv-run ()
-  "以 Windows 原生視窗執行 Maven 操作測試。"
+  "以 Windows 原生視窗執行 Maven 和 Gradle 操作測試。"
   (prefer-coding-system 'utf-8)
   (setq message-log-max t vc-handled-backends nil)
   (traceforge-appearance-apply (traceforge-appearance-defaults))

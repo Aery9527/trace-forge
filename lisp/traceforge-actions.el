@@ -33,6 +33,9 @@
     (user-error "名稱不可留白"))
   (substring-no-properties name))
 
+(defvar traceforge-actions-build-system-function nil
+  "無參數函式，只讀記憶中的建置系統。傳回 maven、gradle 或 nil。")
+
 (defconst traceforge-actions--names
   '(("EditorDuplicate" . "Duplicate Line or Selection")
     ("EditorDeleteLine" . "Delete Line") ("EditorJoinLines" . "Join Lines")
@@ -68,7 +71,7 @@
     ("ShowErrorDescription" . "Error Description")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
     ("ShowTrustProjectDialog" . "Trust Project…")
-    ("ExternalSystem.ProjectRefreshAction" . "Sync Maven Changes")
+    ("ExternalSystem.ProjectRefreshAction" . "Sync Changes")
     ("Maven.SyncIncrementally" . "Sync All Maven Projects")
     ("Maven.Reimport" . "Reload All Maven Projects")
 
@@ -77,11 +80,16 @@
   "已對照的動作名稱，沒有對應項目時顯示識別碼。")
 
 (defun traceforge-actions-name (id)
-  "依識別碼 ID 查詢動作名稱，不需先註冊。"
-  (let ((key (traceforge-actions--name id)))
-    (if-let* ((name (cdr (assoc key traceforge-actions--names))))
-        (copy-sequence name)
-      key)))
+  "依識別碼 ID 查詢動作名稱，不需先註冊。共用同步動作依目前建置系統命名。"
+  (let* ((key (traceforge-actions--name id))
+         (name (cdr (assoc key traceforge-actions--names))))
+    (when (and (equal key "ExternalSystem.ProjectRefreshAction")
+               traceforge-actions-build-system-function)
+      (setq name (pcase (funcall traceforge-actions-build-system-function)
+                   ('maven "Sync Maven Changes")
+                   ('gradle "Sync Gradle Changes")
+                   (_ name))))
+    (if name (copy-sequence name) key)))
 
 (defconst traceforge-actions-double-shift "<traceforge-double-shift>"
   "工作台連按 Shift 的單一鍵位名稱。")

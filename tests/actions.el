@@ -591,12 +591,68 @@
   (should (equal "Alt+F7" (traceforge-actions-key-name "M-<f7>"))))
 
 (ert-deftest tf-actions-maven-labels ()
-  "未註冊時也顯示 Maven 同步與重新載入的名稱及 Windows 快捷鍵。"
+  "無提供者時顯示通用同步名稱，保留 Maven 專用名稱與 Windows 快捷鍵。"
   (should (equal (traceforge-actions-key-name "C-S-o") "Ctrl+Shift+O"))
-  (dolist (pair '(("ExternalSystem.ProjectRefreshAction" . "Sync Maven Changes")
+  (dolist (pair '(("ExternalSystem.ProjectRefreshAction" . "Sync Changes")
                   ("Maven.SyncIncrementally" . "Sync All Maven Projects")
                   ("Maven.Reimport" . "Reload All Maven Projects")))
     (should (equal (traceforge-actions-name (car pair)) (cdr pair)))))
+
+(defconst tf-action-sync "ExternalSystem.ProjectRefreshAction" "建置系統共用的同步動作。")
+
+(ert-deftest tf-actions-sync-maven ()
+  "已知是 Maven 時採用 Maven 的同步名稱。"
+  (let ((traceforge-actions-build-system-function (lambda () 'maven)))
+    (should (equal "Sync Maven Changes" (traceforge-actions-name tf-action-sync)))))
+
+(ert-deftest tf-actions-sync-gradle ()
+  "已知是 Gradle 時採用 Gradle 的同步名稱。"
+  (let ((traceforge-actions-build-system-function (lambda () 'gradle)))
+    (should (equal "Sync Gradle Changes" (traceforge-actions-name tf-action-sync)))))
+
+(ert-deftest tf-actions-sync-nil ()
+  "已設定提供者但尚無工作區選項時，沿用共用名稱。"
+  (let ((traceforge-actions-build-system-function #'ignore))
+    (should (equal "Sync Changes" (traceforge-actions-name tf-action-sync)))))
+
+(ert-deftest tf-actions-sync-other ()
+  "不猜測未知建置系統的名稱。"
+  (let ((traceforge-actions-build-system-function (lambda () 'other)))
+    (should (equal "Sync Changes" (traceforge-actions-name tf-action-sync)))))
+
+(ert-deftest tf-actions-sync-query ()
+  "只在查詢共用動作名稱時讀取一次目前類型。"
+  (let* ((systems '(maven gradle))
+         (traceforge-actions-build-system-function (lambda () (pop systems))))
+    (should (equal "Reload All Maven Projects" (traceforge-actions-name "Maven.Reimport")))
+    (should (equal "Sync All Maven Projects" (traceforge-actions-name "Maven.SyncIncrementally")))
+    (should (equal "Basic" (traceforge-actions-name tf-action-complete)))
+    (should (equal systems '(maven gradle)))
+    (should (equal "Sync Maven Changes" (traceforge-actions-name tf-action-sync)))
+    (should (equal systems '(gradle)))
+    (should (equal "Sync Gradle Changes" (traceforge-actions-name tf-action-sync)))
+    (should-not systems)))
+
+(ert-deftest tf-actions-sync-copy ()
+  "改動顯示文字不影響下一次查詢。"
+  (let ((traceforge-actions-build-system-function (lambda () 'gradle)))
+    (aset (traceforge-actions-name tf-action-sync) 0 ?x)
+    (should (equal "Sync Gradle Changes" (traceforge-actions-name tf-action-sync)))))
+
+(ert-deftest tf-actions-sync-rebind ()
+  "從 Maven 切換至 Gradle 時，改鍵與動作識別碼維持不變。"
+  (tf-with-actions
+    (let ((traceforge-actions-build-system-function (lambda () 'maven)))
+      (traceforge-actions-register tf-action-sync #'ignore '(:keys ("C-S-o")))
+      (traceforge-actions-copy tf-action-copy)
+      (traceforge-actions-bind tf-action-sync '("C-S-r"))
+      (should (equal "Sync Maven Changes" (traceforge-actions-name tf-action-sync)))
+      (setq traceforge-actions-build-system-function (lambda () 'gradle))
+      (should (equal "Sync Gradle Changes" (traceforge-actions-name tf-action-sync)))
+      (should (equal (traceforge-actions-find "C-S-r") (list tf-action-sync)))
+      (should-not (traceforge-actions-find "C-S-o"))
+      (traceforge-actions-reset tf-action-sync)
+      (should (equal (traceforge-actions-keys tf-action-sync) '("C-S-o"))))))
 
 (ert-deftest tf-actions-info-labels ()
   "顯示快速文件和參數提示的選單名稱及 Windows 快捷鍵。"

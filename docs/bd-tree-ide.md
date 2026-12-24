@@ -99,4 +99,4 @@ flowchart LR
 
 依[離線試驗](java-gradle-trial.md)，匯入會執行建置腳本並啟動背景行程。採用明確指定的本機 Gradle 8.5，在專用快取離線匯入。載入前另行確認執行範圍及風險。本視窗持續信任且設定相同時，重新載入與服務重啟可執行修改後的腳本。停止服務後，已開始的工作仍可能繼續。
 
-比照 IDEA 2026.3.2 的 `ExternalSystem.ProjectRefreshAction`，Maven 和 Gradle 共用 Ctrl+Shift+O 與個人改鍵。動作搜尋依工作區顯示 Sync Maven Changes 或 Sync Gradle Changes。由 Java 服務分別回報檔案歸屬及建置問題。缺少相依套件時，保留已納入專案且可查詢的模組。工具視窗、自動匯入及實際操作差異須另行驗收。
+比照 IDEA 2026.3.2 的 `ExternalSystem.ProjectRefreshAction`，Maven 和 Gradle 共用 Ctrl+Shift+O 與個人改鍵。動作搜尋依工作區顯示 Sync Maven Changes 或 Sync Gradle Changes，類型未知時顯示 Sync Changes。IDEA 依待同步通知啟用動作，TraceForge 目前保留手動入口。待工具視窗或專案樹提供獨立的載入與完整重新載入，且可追蹤根目錄及子模組的建置檔變更後，再比對啟用條件。由 Java 服務分別回報檔案歸屬及建置問題。缺少相依套件時，保留已納入專案且可查詢的模組。工具視窗、自動匯入及實際操作差異須另行驗收。

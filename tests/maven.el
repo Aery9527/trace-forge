@@ -515,16 +515,16 @@
       (should (eq origin (selected-window))))))
 
 (ert-deftest tf-mv-search ()
-  "在動作搜尋輸入名稱，顯示同步快捷鍵，確認後要求同步。"
+  "沒有工作區選項時，從通用名稱找出同步鍵並要求同步。"
   (tf-mv
     (traceforge-search-mode 1)
     (setq tf-mv-states (list (cons first tf-mv-included)))
     (traceforge-actions-execute "GotoAction")
     (erase-buffer)
-    (insert "sync maven changes")
+    (insert "sync changes")
     (tf-mv-wait)
     (with-current-buffer traceforge-search--results
-      (should (string-search "Sync Maven Changes" (buffer-string)))
+      (should (string-search "Sync Changes" (buffer-string)))
       (should (string-search "Ctrl+Shift+O" (buffer-string))))
     (call-interactively (key-binding [return]))
     (tf-mv-wait)

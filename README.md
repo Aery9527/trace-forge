@@ -589,7 +589,7 @@ pwsh -NoProfile -File .\scripts\install-jdtls.ps1
 | `TRACEFORGE_MAVEN_REPOSITORY` | 專案外、本機固定磁碟上已存在的儲存庫。使用完整長檔名。不可含分號、`${`、接合點或符號連結。指定無效位置時不回退。 |
 | `TRACEFORGE_MAVEN_MIRROR_ID` | 套件來自鏡像時，填入原本的識別，大小寫須相同。長度 1 到 128，以英數開頭，其餘可用英數、點、底線和連字號。只供離線比對來源，不提供公司鏡像連線與認證。 |
 
-若 `Ctrl+Shift+O` 沒有反應，按 `Ctrl+Shift+A` 搜尋 **Sync Maven Changes**，或在 Settings → Keymap 改鍵。也可搜尋 **Sync All Maven Projects** 或 **Reload All Maven Projects**。已有 Maven 連線時，三個動作目前都通知服務更新根 POM，尚未區分增量同步和完整重新載入，也沒有 Maven 工具窗。
+若 `Ctrl+Shift+O` 沒有反應，按 `Ctrl+Shift+A` 搜尋 **Sync Changes**，或在 Settings → Keymap 改鍵。IDEA 只在有待同步通知時啟用此動作，TraceForge 目前隨時可用。也可搜尋 **Sync All Maven Projects** 或 **Reload All Maven Projects**。已有 Maven 連線時，三個動作目前都通知服務更新根 POM，尚未區分增量同步和完整重新載入，也沒有 Maven 工具窗。
 
 [離線整合與效能量測](lisp/sd-leaf-maven-perf.md)使用含兩個子模組的測試專案，已驗證更新相依、跨模組查詢、撤銷信任及服務中斷後的恢復。首次開窗含載入 Java 模組約 1.4 秒，首次匯入另需約 7.5 秒。首次開窗曾有 157.997 毫秒的計時器間隔，未達 150 毫秒目標。後續 20 次開窗 P95 為 53.532 毫秒。實體 `Ctrl+Shift+O`、實體滾輪、Emacs 30、大型專案、公司鏡像、認證及增刪模組尚未驗證。
 

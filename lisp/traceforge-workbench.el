@@ -26,7 +26,7 @@
 (defvar traceforge-workbench--extension nil "目前顯示擴充工具的視窗。")
 (defvar traceforge-workbench--project nil "Project 的視窗，收合時為 nil。")
 (defvar traceforge-workbench--tree nil "專案樹緩衝區，收合時保留展開狀態。")
-(defvar traceforge-workbench--tabs nil "依開啟順序排列的檔案緩衝區。")
+(defvar traceforge-workbench--tabs nil "依分頁列由左至右排列的檔案緩衝區。")
 (defvar traceforge-workbench--buffers nil "只屬於這個工作台的工具緩衝區。")
 (defvar traceforge-workbench--installed nil "由工作台成功註冊的動作識別碼。")
 (defvar traceforge-workbench--previous nil "啟用前的布局和工具列設定。")
@@ -409,7 +409,7 @@
     (push (cons (copy-sequence buffer-file-name) (cdr entry)) traceforge-workbench--history)))
 
 (defun traceforge-workbench-tabs ()
-  "列出仍開啟的檔案，維持開啟順序。"
+  "依分頁列由左至右的順序列出仍開啟的檔案。"
   (seq-filter #'buffer-live-p traceforge-workbench--tabs))
 
 (defun traceforge-workbench--status ()
@@ -519,7 +519,10 @@
     (switch-to-buffer buffer)
     (traceforge-workbench--sync-notice)
     (unless (memq buffer traceforge-workbench--tabs)
-      (setq traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list buffer))))
+      (let* ((tabs (traceforge-workbench-tabs))
+             (anchor (or (memq previous tabs) (last tabs))))
+        (if anchor (push buffer (cdr anchor)) (push buffer tabs))
+        (setq traceforge-workbench--tabs tabs)))
     (traceforge-workbench--decorate)
     (traceforge-workbench--remember)
     (when (and traceforge-workbench--bar-file
@@ -592,8 +595,9 @@
   (let* ((current (window-buffer traceforge-workbench--editor))
          (target (or buffer current))
          (tabs (traceforge-workbench-tabs))
-         (next (or (cadr (memq target tabs)) (car (last (remq target tabs))))))
-    (when (and (memq target tabs) (traceforge-workbench--kill-file target))
+         (index (cl-position target tabs))
+         (next (and index (nth (if (zerop index) 1 (1- index)) tabs))))
+    (when (and index (traceforge-workbench--kill-file target))
       (setq traceforge-workbench--tabs (delq target tabs))
       (when (eq target current)
         (if next (traceforge-workbench--select next) (traceforge-workbench--welcome)))

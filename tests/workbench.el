@@ -160,6 +160,91 @@
         (should (eq major-mode 'traceforge-workbench-welcome-mode))
         (should (string-search "Project" (buffer-string)))))))
 
+(defmacro tf-wb-three-files (&rest body)
+  "在雙檔專案中另建 THIRD，執行 BODY 後清理新檔的緩衝區。"
+  (declare (indent 0))
+  `(tf-workspace t
+     (let ((third (expand-file-name "丙.txt" root)))
+       (with-temp-file third (insert "丙"))
+       (unwind-protect (progn ,@body)
+         (when-let* ((buffer (get-file-buffer third)))
+           (kill-buffer buffer))))))
+
+(defun tf-wb-tab-files ()
+  "按分頁列順序列出檔案路徑。"
+  (mapcar #'buffer-file-name (traceforge-workbench-tabs)))
+
+(ert-deftest tf-workbench-placement-insert ()
+  "從專案樹開檔緊接中央分頁，切換、重開與最近紀錄不改變排列。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (traceforge-workbench-open first)
+    (traceforge-workbench-project)
+    (should (eq (selected-window) traceforge-workbench--project))
+    (traceforge-workbench-open third)
+    (should (equal (tf-wb-tab-files) (list first third other)))
+    (should (equal (traceforge-workbench-history) (list third first other)))
+    (traceforge-workbench-open other)
+    (should (equal (tf-wb-tab-files) (list first third other)))
+    (should (equal (traceforge-workbench-history) (list other third first)))
+    (traceforge-workbench-previous)
+    (should (equal buffer-file-name third))
+    (traceforge-workbench-next)
+    (should (equal buffer-file-name other))))
+
+(ert-deftest tf-workbench-placement-close ()
+  "連續開檔後關閉中間分頁，優先選左鄰，沒有左鄰才選右鄰。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (traceforge-workbench-open third)
+    (should (equal (tf-wb-tab-files) (list first other third)))
+    (traceforge-workbench-open other)
+    (traceforge-workbench-close)
+    (should (equal (tf-wb-tab-files) (list first third)))
+    (should (equal buffer-file-name first))
+    (traceforge-workbench-close)
+    (should (equal buffer-file-name third))))
+
+(ert-deftest tf-workbench-placement-cancel ()
+  "取消關閉已修改的中間分頁或關閉背景分頁時，保留焦點與內容。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (traceforge-workbench-open third)
+    (traceforge-workbench-open other)
+    (insert "未存")
+    (let ((editor (selected-window)) (file (current-buffer)))
+      (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'cancel)))
+        (traceforge-workbench-close))
+      (should (equal (tf-wb-tab-files) (list first other third)))
+      (should (eq (selected-window) editor))
+      (should (eq (current-buffer) file))
+      (traceforge-workbench-close (get-file-buffer first))
+      (should (equal (tf-wb-tab-files) (list other third)))
+      (should (eq (selected-window) editor))
+      (should (eq (current-buffer) file))
+      (should (buffer-modified-p))
+      (should (string-prefix-p "未存" (buffer-string))))))
+
+(ert-deftest tf-workbench-placement-detached ()
+  "中央顯示非分頁緩衝區時，從專案樹開啟的新分頁加到最後。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (traceforge-workbench-project)
+      (traceforge-workbench-open third)
+      (should (equal (tf-wb-tab-files) (list first other third))))))
+
+(ert-deftest tf-workbench-placement-killed ()
+  "直接刪除目前緩衝區後仍可開檔，不保留失效分頁。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (kill-buffer (current-buffer))
+    (traceforge-workbench-project)
+    (traceforge-workbench-open third)
+    (should (equal (tf-wb-tab-files) (list first third)))
+    (should (seq-every-p #'buffer-live-p traceforge-workbench--tabs))))
+
 (ert-deftest tf-workbench-close-cancel ()
   "取消或寫檔失敗時保留內容、焦點與分頁。"
   (tf-workspace t

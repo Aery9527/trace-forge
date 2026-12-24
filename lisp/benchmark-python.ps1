@@ -100,14 +100,23 @@ function Start-PythonSession([string]$Report, [string]$Kind) {
     }
 }
 
-# 等待探針原子發布的檔案。逾時保留本次量測資料。
+# 等待探針原子發布的檔案。僅對 Windows 共用或鎖定衝突短暫重試。
 function Wait-PythonReport([string]$Path, [int]$Seconds) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (![IO.File]::Exists($Path)) {
         if ($timer.Elapsed.TotalSeconds -gt $Seconds) { throw "等待量測資料逾時 $Path" }
         Start-Sleep -Milliseconds 25
     }
-    return [IO.File]::ReadAllText($Path)
+    $limit = [Math]::Min($Seconds * 1000.0, $timer.Elapsed.TotalMilliseconds + 1000)
+    while ($true) {
+        try { return [IO.File]::ReadAllText($Path) } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin 32,33) { throw }
+            if ($timer.Elapsed.TotalMilliseconds + 25 -gt $limit) { throw }
+            Start-Sleep -Milliseconds 25
+            if ($timer.Elapsed.TotalMilliseconds -ge $limit) { throw }
+        }
+    }
 }
 
 # 明確核對分組及數值，避免欄位遺漏時以零通過。

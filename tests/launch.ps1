@@ -47,7 +47,8 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-plugins.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
-    foreach ($module in 'traceforge-lsp.el','traceforge-go-workspace.el','traceforge-go-lsp.el') {
+    foreach ($module in 'traceforge-lsp.el','traceforge-go-workspace.el','traceforge-go-lsp.el',
+                          'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
@@ -360,6 +361,40 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     }
 }
 $settings = Join-Path $local 'TraceForge/settings.json'
+Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供鍵位' {
+    $flags = @('-NoPlugins','-NoLsp')
+    $editor = Read-LaunchWindow ($flags + $fromFile)
+    $tree = Read-LaunchWindow $flags
+    if (!$editor.code.declaration -or !$editor.code.history -or
+        $tree.code.declaration -or !$tree.code.history) {
+        throw '程式導覽預設鍵位或適用範圍錯誤'
+    }
+}
+Test-LaunchCase '還原宣告的自訂快捷鍵並解除前進鍵' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["GotoDeclaration","C-k C-b"],["Forward"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow $fromFile
+        if (!$view.code.custom -or $view.diagnostic) { throw "程式導覽鍵位未還原 $($view.diagnostic)" }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
+Test-LaunchCase '舊設定占用 Ctrl+B 時保留原檔與預設工作台' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["EditorDuplicate","C-b"]]]]]}'
+    try {
+        [IO.File]::WriteAllText($settings, $data)
+        $before = [IO.File]::ReadAllBytes($settings)
+        $view = Read-LaunchWindow $fromFile
+        $bytes = [IO.File]::ReadAllBytes($settings)
+        if (!$view.code.declaration -or !$view.code.history -or !$view.duplicate -or !$view.skip -or
+            $view.appearance.theme -ne 'Islands Dark' -or ![Linq.Enumerable]::SequenceEqual($before, $bytes) -or
+            $view.diagnostic -notmatch 'GotoDeclaration' -or $view.diagnostic -notmatch 'EditorDuplicate' -or
+            $view.diagnostic -notmatch 'C-b') { throw "程式導覽衝突處理失敗 $($view.diagnostic)" }
+    } finally {
+        [IO.File]::Delete($settings)
+    }
+}
 Test-LaunchCase '未曾保存時保留原始鍵位和設定入口' {
     $view = Read-LaunchWindow $fromFile
     if (!$view.settings -or !$view.duplicate -or [IO.File]::Exists($settings)) { throw '初始鍵位或入口錯誤' }
@@ -868,10 +903,11 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
-               'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp')
+               'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp',
+               'lsp-query','navigation','code')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
-$lastCore = Join-Path $sourceDir 'traceforge-lsp.el'
+$lastCore = Join-Path $sourceDir 'traceforge-code.el'
 
 # 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
 function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
@@ -974,6 +1010,17 @@ function Assert-LaunchMissing($View) {
     Assert-SamePath $state.checks[0] (Join-Path $suite 'check-go-workspace.ps1')
     Assert-SamePath $state.workspace (Join-Path $sourceDir 'traceforge-go-workspace.el')
     Assert-SamePath $state.server (Join-Path $sourceDir 'traceforge-go-lsp.el')
+}
+
+Test-LaunchCache '停用自動連線時 Ctrl+B 提示原因且可繼續輸入' {
+    $null = Copy-LaunchGoMode
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'code-off' @('-NoLsp','-File',$goFile)
+    Assert-LaunchLsp $view 'trusted' -Off
+    Assert-LaunchPassive $view
+    if (!$view.code.declaration -or $view.codeOff -cne '語言服務自動啟動已停用') {
+        throw "Ctrl+B 提示或編輯狀態錯誤 $($view.codeOff)"
+    }
 }
 
 Test-LaunchCache '未信任時只進入安全預覽，不查詢 Go 服務' {
@@ -1099,7 +1146,7 @@ Test-LaunchCache '延後載入的 Go 模組損壞時仍可編輯且只提示一�
 }
 
 # 只暫時改名本次測試建立的副本，確認兩類缺檔顯示不同結果。
-foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el') {
+foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-code.el') {
     Test-LaunchCache "缺少 $moduleName 時依模組角色回報" {
         $null = Copy-LaunchGoMode
         Set-LaunchChoice $workspace 'trusted'
@@ -1108,8 +1155,8 @@ foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el') {
         [IO.File]::Move($module, $aside)
         try {
             $view = Read-LaunchLsp 'missing'
-            if ($moduleName -eq 'traceforge-lsp.el') {
-                if ($view.text -notlike '*初始化失敗*traceforge-lsp.el*' -or $view.windows -ne 1) {
+            if ($moduleName -ne 'traceforge-go-workspace.el') {
+                if ($view.text -notlike "*初始化失敗*$moduleName*" -or $view.windows -ne 1) {
                     throw "核心錯誤未顯示 $($view.text)"
                 }
             } else {

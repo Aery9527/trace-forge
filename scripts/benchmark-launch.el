@@ -24,10 +24,13 @@
          (consp header) (stringp (car header)) (string-search "Safe mode" (car header)) t)))
 
 (defun traceforge-benchmark-go-p ()
-  "確認文字檔啟動時 Go 與協調器就緒，編輯套件主檔及語言服務都未載入。"
+  "確認文字檔啟動時導覽鍵位和協調器已就緒，Go 套件主檔及語言服務未載入。"
   (and (autoloadp (symbol-function 'go-mode))
        (not (featurep 'go-mode))
-       traceforge-lsp-mode
+       traceforge-lsp-mode traceforge-code-mode traceforge-navigation-mode
+       (eq (key-binding (kbd "C-b")) 'traceforge-code-declaration)
+       (eq (key-binding (kbd "C-M-<left>")) 'traceforge-navigation-back)
+       (eq (key-binding (kbd "C-M-<right>")) 'traceforge-navigation-forward)
        (not (featurep 'eglot))
        (not (featurep 'traceforge-go-workspace))
        (not (featurep 'traceforge-go-lsp))

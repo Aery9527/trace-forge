@@ -33,6 +33,26 @@
                    (traceforge-test-action-key (car entry) (cadr entry))))
             entries))
 
+(defun traceforge-test-code ()
+  "在編輯區或專案樹核對程式導覽鍵位，並確認沒有等待中的要求。"
+  (when (and (bound-and-true-p traceforge-code-mode)
+             (bound-and-true-p traceforge-navigation-mode)
+             (not (traceforge-lsp-query-active-p)))
+    (let ((goto "GotoDeclaration"))
+      (list :declaration
+            (traceforge-test-default-keys
+             `((,goto "C-b") (,goto "C-<mouse-1>") (,goto "<mouse-2>")))
+            :history
+            (traceforge-test-default-keys
+             '(("Back" "C-M-<left>") ("Back" "<mouse-4>")
+               ("Forward" "C-M-<right>") ("Forward" "<mouse-5>")))
+            :custom
+            (and (traceforge-test-action-key goto "C-k C-b")
+                 (equal (traceforge-actions-keys goto) '("C-k C-b"))
+                 (null (traceforge-actions-keys "Forward"))
+                 (eq (key-binding (kbd "C-b")) #'ignore)
+                 (eq (key-binding (kbd "C-M-<right>")) #'ignore))))))
+
 (defun traceforge-test-navigation ()
   "確認全域導覽登記、目前實際鍵位與外部工具狀態。"
   (when (bound-and-true-p traceforge-search-mode)
@@ -76,7 +96,8 @@
     traceforge-find--document traceforge-symbols--version traceforge-text-search--target
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
-    traceforge-find-in-path--buffer traceforge-lsp--tick)
+    traceforge-find-in-path--buffer traceforge-lsp--tick traceforge-lsp-query-active-p
+    traceforge-navigation-jump traceforge-code-declaration)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -340,6 +361,21 @@
                         (progn (font-lock-ensure)
                                (eq (get-text-property (point-min) 'face) 'font-lock-keyword-face))))))
 
+(defun traceforge-test-code-off ()
+  "只在專用的停用案例實際查詢並輸入一字，隨後還原測試檔。"
+  (when (and (equal traceforge-test-lsp-case "code-off")
+             (eq (key-binding (kbd "C-b")) 'traceforge-code-declaration))
+    (let ((before (point)) (group (prepare-change-group)))
+      (unwind-protect
+          (progn
+            (activate-change-group group)
+            (call-interactively (key-binding (kbd "C-b")))
+            (let ((reason (current-message)))
+              (when (= (point) before)
+                (execute-kbd-macro "x")
+                (and (= (point) (1+ before)) (eq (char-before) ?x) reason))))
+        (cancel-change-group group)))))
+
 (defun traceforge-test-observe ()
   "從實際 GUI 的選取視窗取得可驗收狀態，結束這個測試工作階段。"
   (setq traceforge-test-trust (traceforge-test-trust-state))
@@ -361,6 +397,7 @@
                        :appearance style :navigation (traceforge-test-navigation)
                        :path (traceforge-test-find-in-path)
                        :message (current-message)
+                       :code (traceforge-test-code) :codeOff (traceforge-test-code-off)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)
                        :skip (eq (bound-and-true-p traceforge-plugins--started) 'skipped)

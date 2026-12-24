@@ -4,6 +4,7 @@
 - `depends`:
     - [工作台](sd-leaf-workbench.md): 核對發起查詢的文件分頁和編輯視窗。
     - [專案信任提示](sd-leaf-trust-ui.md): 核對發起查詢的信任期間。
+    - [專案信任選擇](sd-leaf-trust.md): 檢查本機磁碟路徑的文字格式。
 - `tags`:
 
 ## 職責與邊界
@@ -19,6 +20,8 @@ flowchart LR
     Change --> Request[要求定義位置]
     Request -->|仍在原情境| Result[交付結果或原因]
     Check -->|不可用| Result
+    Result -->|呼叫端要求解析| Parse[檢查檔名與位置範圍]
+    Parse --> Locations[有效目標與略過筆數]
     Request -->|主動取消或情境改變| Cancel[撤銷並忽略遲到回應]
 ```
 
@@ -28,7 +31,11 @@ flowchart LR
 - `traceforge-lsp-query-definition` 接受兩個函式。第一個無參數，回傳目前文件可用的服務或原因字串。第二個接收原始結果、欄位換算函式和失敗原因。成功時原因為 nil，換算函式採用發出請求時來源文件的 `eglot-move-to-linepos-function`。失敗時前兩項為 nil，原因為文字或伺服器傳回的錯誤物件。空結果與失敗分開處理。
 - 只有編輯視窗被選取時才能查詢。送出後回傳 t，之後最多交付一次。初始條件不符或送出失敗時，在回傳 nil 前交付原因。同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。結果接收者在來源緩衝區執行。參數不是函式時直接報錯，不交付結果。
 - 同一工作台一次只保留一項查詢。新要求取代前一項。`traceforge-lsp-query-cancel` 撤銷現有要求時回傳 t，沒有要求時回傳 nil。取消後不通知結果接收者。
-- 等待期間在`post-command-hook` 執行時與交付前核對工作台、信任期間、編輯視窗、文件、檔名、主模式、內容修改次數、游標位置和服務。情境不符時捨棄回應。這是工作台避免過期跳轉的保護措施。非命令造成的變化可能到下一次操作、回應或逾時才被發現。
+- 等待期間在 `post-command-hook` 執行時與交付前核對工作台、信任期間、編輯視窗、文件、檔名、主模式、內容修改次數、游標位置和服務。情境不符時捨棄回應。這是工作台避免過期跳轉的保護措施。非命令造成的變化可能到下一次操作、回應或逾時才被發現。
+
+- `traceforge-lsp-query-locations` 接受原始結果與欄位換算函式，回傳 `(目標清單 . 略過筆數)`。支援單筆、向量及空值。保留有效項目的次序與重複項目。空結果回傳空清單和零。非空結果全部無效時，錯誤只說明位置無效與筆數。
+- `traceforge-location` 保留本機檔名、起點、終點及換算函式。起訖皆為從零開始的 `(行 . 欄)`，各欄位限 0 到 2,147,483,647 的整數。終點可與起點相同。[LocationLink](https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.17/types/locationLink.md) 採用 `targetSelectionRange`。本模組容許缺少 `targetRange`，不檢查兩者包含關係。一般位置使用 `range`。
+- 只接受無主機名稱的 `file:///` 磁碟路徑，磁碟冒號也可寫為 `%3A`。按 UTF-8 解碼一次，拒絕反斜線、編碼後的斜線、查詢字串、片段、錯誤編碼與不合法的 Windows 路徑區段。只檢查字串，不查詢磁碟、裝置名稱、映射、連結或檔案內容。實際開啟才依[協商的欄位編碼](https://raw.githubusercontent.com/microsoft/language-server-protocol/gh-pages/_specifications/lsp/3.17/types/position.md)定位。
 
 ## 限制與錯誤
 

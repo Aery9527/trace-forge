@@ -384,6 +384,141 @@
         (funcall late)
         (should (= 1 (length tf-lq-received)))))))
 
+(defconst tf-lq-uri "file:///C:/%E6%B8%AC%E8%A9%A6%20A/%F0%9F%98%80+%25%23.go"
+  "同時含中文、空格與特殊字元的識別碼。")
+(defconst tf-lq-path "C:/測試 A/😀+%#.go" "解碼後的原始 Windows 檔名。")
+(defconst tf-lq-code #'eglot-move-to-utf-8-linepos "來源服務使用的欄位換算函式。")
+(defconst tf-lq-begin '(:line 1 :character 5) "名稱開頭。")
+(defconst tf-lq-end '(:line 1 :character 9) "名稱結尾。")
+(defconst tf-lq-range (list :start tf-lq-begin :end tf-lq-end) "典型定義位置。")
+(defconst tf-lq-limit 2147483647 "行欄上限。")
+(defconst tf-lq-bad-uris
+  '("https://example.invalid/a" "file://host/C:/a" "file:/C:/a" "file://C:/a"
+    "file:////host/share/a" "file:////?/C:/a" "file:///~/a" "file:///C:" "file:///C:/"
+    "file:///C:/a/" "file:///C:/a//b" "file:///C:/./a" "file:///C:/../a"
+    "file:///C:/a/%2e%2E/b" "file:///C:/a./b" "file:///C:/a%20/b"
+    "file:///C:/a:1" "file:///C:/a%3A1" "file:///C:/a#b" "file:///C:/a?b"
+    "file:///C:/a%00b" "file:///C:/a%0Db" "file:///C:/a%0ab" "file:///C:/a*b"
+    "file:///C:/a\\b" "file:///C:/a%5Cb" "file:///C:/a%2fb"
+    "file:///C:/a%" "file:///C:/a%1" "file:///C:/a%0z" "file:///C:/a%FF"
+    "file:///C:/%f0%9f" "file:///C:/%C0%80" "file:///C:/%ed%a0%80"
+    "file:///C:/%f5%80%80%80" "" nil 42)
+  "不應成為檔案位置的輸入。")
+
+(defun tf-lq-item (&optional uri)
+  "建立單筆位置，預設使用測試 URI。"
+  (list :uri (or uri tf-lq-uri) :range tf-lq-range))
+
+(defun tf-lq-parse (raw)
+  "使用來源編碼設定解析 RAW。"
+  (traceforge-lsp-query-locations raw tf-lq-code))
+
+(defun tf-lq-invalid (raw count)
+  "確認 RAW 全部無效時只顯示說明和 COUNT。"
+  (let* ((err (should-error (tf-lq-parse raw) :type 'user-error))
+         (reason (error-message-string err)))
+    (should (string-match-p "位置無效" reason))
+    (should (string-match-p (number-to-string count) reason))
+    (should-not (string-match-p "file:\\|測試\\|[a-zA-Z]:/" reason))))
+
+(ert-deftest tf-lq-locations-none ()
+  "沒有位置時清單和略過數均為空或零。"
+  (should (equal (tf-lq-parse nil) '(nil . 0)))
+  (should (equal (tf-lq-parse []) '(nil . 0))))
+
+(ert-deftest tf-lq-locations-code ()
+  "即使沒有位置也拒絕錯誤的換算函式。"
+  (should-error (traceforge-lsp-query-locations [] nil) :type 'wrong-type-argument))
+
+(ert-deftest tf-lq-locations-single ()
+  "保留來源編碼、未換算的範圍與檔名。"
+  (pcase-let ((`((,item) . 0) (tf-lq-parse (tf-lq-item))))
+    (should (traceforge-location-p item))
+    (should (equal (traceforge-location-file item) tf-lq-path))
+    (should (equal (traceforge-location-start item) '(1 . 5)))
+    (should (equal (traceforge-location-end item) '(1 . 9)))
+    (should (eq (traceforge-location-coding item) tf-lq-code))))
+
+(ert-deftest tf-lq-locations-encoding ()
+  "支援不同大小寫與未編碼中文，百分比只解一次。"
+  (dolist (case '(("FiLe:///C%3a/測試%20A/😀+%25%23.go" . "C:/測試 A/😀+%#.go")
+                  ("file:///c%3A/測試 A/%252F.go" . "c:/測試 A/%2F.go")
+                  ("file:///c:/路徑/甲.go" . "c:/路徑/甲.go")))
+    (let ((item (caar (tf-lq-parse (tf-lq-item (car case))))))
+      (should (equal (traceforge-location-file item) (cdr case))))))
+
+(ert-deftest tf-lq-locations-link ()
+  "只使用選取範圍。允許省略完整範圍。"
+  (let* ((link (list :targetUri tf-lq-uri :targetSelectionRange tf-lq-range))
+         (full (append link (list :targetRange '(:start (:line 0 :character 0)
+                                                 :end (:line 2 :character 0)))))
+         (one (tf-lq-parse (tf-lq-item))))
+    (should (equal (tf-lq-parse link) one))
+    (should (equal (tf-lq-parse (vector full)) one))
+    (tf-lq-invalid (list :targetUri tf-lq-uri :targetRange tf-lq-range) 1)))
+
+(ert-deftest tf-lq-locations-order ()
+  "混合回應依原順序保留有效項目及重複項目，不修改原始輸入。"
+  (let* ((link '(:targetUri "file:///D:/other.go"
+                 :targetSelectionRange (:start (:line 0 :character 0) :end (:line 1 :character 0))))
+         (raw (vector nil (tf-lq-item) "skip" link 17 '(invalid) (tf-lq-item)
+                      (tf-lq-item "file:///C:/a?b") (list :targetUri tf-lq-uri)))
+         (original (copy-tree raw t))
+         (result (tf-lq-parse raw)))
+    (should (= (cdr result) 6))
+    (should (equal (mapcar #'traceforge-location-file (car result))
+                   (list tf-lq-path "D:/other.go" tf-lq-path)))
+    (should (equal raw original))))
+
+(ert-deftest tf-lq-locations-malformed ()
+  "無有效目標和查無目標有不同結果。"
+  (dolist (item '(3 "test" t (:uri) (:uri "file:///C:/x") (:uri . 1)))
+    (tf-lq-invalid item 1))
+  (tf-lq-invalid (vector nil 3 "file:///C:/a") 3))
+
+(ert-deftest tf-lq-locations-uri ()
+  "拒絕非檔案、遠端、非絕對位置、無效區段或編碼。"
+  (dolist (uri tf-lq-bad-uris)
+    (ert-info ((format "URI %S" uri))
+      (tf-lq-invalid (list :uri uri :range tf-lq-range) 1))))
+
+(ert-deftest tf-lq-locations-bounds ()
+  "允許極值、空範圍、跨行終點在較小欄位。"
+  (let ((last (list :line tf-lq-limit :character tf-lq-limit)))
+    (dolist (range (list (list :start last :end last)
+                         '(:start (:line 0 :character 7) :end (:line 1 :character 0))))
+      (let ((result (tf-lq-parse (list :uri tf-lq-uri :range range))))
+        (should (equal (traceforge-location-start (caar result))
+                       (cons (plist-get (plist-get range :start) :line)
+                             (plist-get (plist-get range :start) :character))))
+        (should (zerop (cdr result)))))))
+
+(ert-deftest tf-lq-locations-bad-range ()
+  "拒絕缺值、負數、非整數、超界或終點在起點之前的範圍。"
+  (dolist (range '(nil 9 "range" (:start 0 :end 0)
+                   (:start (:line 1 :character 0))
+                   (:start (:line 0 :character -1) :end (:line 1 :character 0))
+                   (:start (:line 0 :character 0) :end (:line 1.0 :character 2))
+                   (:start (:line 0 :character 0) :end (:line 2))
+                   (:start (:line "1" :character 2) :end (:line 2 :character 0))
+                   (:start (:line 1 :character 2) :end (:line 1 :character 1))
+                   (:start (:line 1 :character 0) :end (:line 0 :character 5))
+                   (:start (:line 0 :character 0) :end (:line 2147483648 :character 0))
+                   (:start (:line 0 :character 0) :end (:line 1 :character 2147483648))))
+    (tf-lq-invalid (list :uri tf-lq-uri :range range) 1)))
+
+(ert-deftest tf-lq-locations-local ()
+  "不查詢磁碟與服務，也不展開成檔案系統長名。"
+  (let ((forbid (lambda (&rest _) (ert-fail "解析不應存取磁碟或服務")))
+        (item (tf-lq-item "file:///Z:/不存在/未儲存.go")))
+    (cl-letf (((symbol-function 'file-exists-p) forbid)
+              ((symbol-function 'file-attributes) forbid)
+              ((symbol-function 'file-regular-p) forbid)
+              ((symbol-function 'w32-long-file-name) forbid)
+              ((symbol-function 'eglot-current-server) forbid))
+      (should (equal (traceforge-location-file (caar (tf-lq-parse item)))
+                     "Z:/不存在/未儲存.go")))))
+
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"
   (prefer-coding-system 'utf-8)

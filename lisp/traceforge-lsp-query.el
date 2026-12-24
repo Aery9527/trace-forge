@@ -1,5 +1,7 @@
 ;;; traceforge-lsp-query.el --- 語言服務查詢 -*- lexical-binding: t; -*-
 (require 'cl-lib)
+(require 'url-util)
+(require 'traceforge-trust)
 (require 'traceforge-trust-ui)
 (require 'traceforge-workbench)
 
@@ -151,6 +153,63 @@
          (with-current-buffer source
            (traceforge-lsp-query--deliver callback nil (error-message-string err))))
        nil))))
+
+(cl-defstruct traceforge-location
+  "服務回報的檔名、起訖位置與來源文件的欄位移動函式。"
+  file start end coding)
+
+(defconst traceforge-lsp-query--max-coordinate 2147483647 "語言服務協定的行與欄上限。")
+
+(defun traceforge-lsp-query--file (uri)
+  "將 URI 解碼為本機 Windows 檔名，無效時回傳 nil，不存取磁碟。"
+  (let ((case-fold-search t))
+    (when (and (stringp uri)
+               (string-match-p (rx bos "file:///" (in "a-z") (or ":" "%3a") "/" nonl) uri)
+               (not (string-match-p (rx (or (any "?#\\") "%2f" "%5c" (seq "/" eos))) uri))
+               (not (string-search "%" (replace-regexp-in-string "%[0-9a-f][0-9a-f]" "" uri))))
+      (let* ((bytes (encode-coding-string (substring-no-properties uri 8) 'utf-8-unix))
+             (path (decode-coding-string (url-unhex-string bytes t) 'utf-8-unix)))
+        ;; 無效的 UTF-8 位元組可能被保留為 Emacs 的原始位元組字元。
+        (and (not (string-match-p (rx (any (#x110000 . #x3fffff))) path))
+             (ignore-error user-error (traceforge-trust-directory path))
+             path)))))
+
+(defun traceforge-lsp-query--position (value)
+  "解析 VALUE 中的零起算行號與欄位，兩者都有效才回傳數對。"
+  (when (plistp value)
+    (let ((line (plist-get value :line))
+          (column (plist-get value :character)))
+      (and (natnump line) (<= line traceforge-lsp-query--max-coordinate)
+           (natnump column) (<= column traceforge-lsp-query--max-coordinate)
+           (cons line column)))))
+
+(defun traceforge-lsp-query--location (item coding)
+  "取出 ITEM 中的有效檔名與範圍，保留 CODING 到實際跳轉時再換算。"
+  (when-let* (((plistp item))
+              (linked (if (plist-member item :targetUri) 'link 'plain))
+              (range (plist-get item (if (eq linked 'link) :targetSelectionRange :range)))
+              ((plistp range))
+              (start (traceforge-lsp-query--position (plist-get range :start)))
+              (end (traceforge-lsp-query--position (plist-get range :end)))
+              ((or (< (car start) (car end))
+                   (and (= (car start) (car end)) (<= (cdr start) (cdr end)))))
+              (uri (plist-get item (if (eq linked 'link) :targetUri :uri)))
+              (file (traceforge-lsp-query--file uri)))
+    (make-traceforge-location :file file :start start :end end :coding coding)))
+
+(defun traceforge-lsp-query-locations (raw coding)
+  "解析 RAW 並保留欄位換算函式 CODING，回傳 (目標清單 . 略過筆數)。
+空結果沒有目標。若有資料但全數無效，則回報錯誤。"
+  (cl-check-type coding function)
+  (save-match-data
+    (let ((items (cond ((null raw) nil) ((vectorp raw) raw) (t (list raw))))
+          (skipped 0) targets)
+      (seq-doseq (item items)
+        (if-let* ((location (traceforge-lsp-query--location item coding)))
+            (push location targets)
+          (cl-incf skipped)))
+      (when (and (null targets) (> skipped 0)) (user-error "位置無效，共 %d 筆" skipped))
+      (cons (nreverse targets) skipped))))
 
 (provide 'traceforge-lsp-query)
 ;;; traceforge-lsp-query.el ends here

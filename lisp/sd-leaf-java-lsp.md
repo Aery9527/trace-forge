@@ -20,8 +20,10 @@ flowchart LR
     Check -->|新工作區| Cache[準備專用快取並取得鎖]
     Cache -->|首次取得鎖| Verify[核對先前行程記錄]
     Verify -->|仍占用或失敗| Release[釋放新鎖] --> Fail
-    Verify -->|可用| Java
-    Cache -->|已持有鎖| Java[以 JDK 啟動 JDT LS]
+    Verify -->|可用| Hosts
+    Cache -->|已持有鎖| Hosts[寫入本機名稱解析檔]
+    Hosts -->|失敗| Fail
+    Hosts -->|成功| Java[以 JDK 啟動 JDT LS]
     Java --> Save[記錄行程編號和建立時間]
     Save -->|失敗| End
     Save -->|成功| Init[送出純 Java 設定與觸發檔]
@@ -40,6 +42,15 @@ flowchart LR
 - 透過標準輸入輸出使用 `java` 語言識別碼。依[固定版本啟動器](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.product/scripts/jdtls.py) 設定 Eclipse 應用程式與產品、啟動層級、模組與開放套件。指定 `-Xms128m -Xmx1G`。使用已核准的 Java 執行檔和 Equinox 啟動 jar。共用 `config_win` 設為唯讀，`-configuration` 與 `-data` 分別指向獨立目錄。握手逾時 60 秒。
 - 初始化明確送出空陣列 `projectConfigurations`、`java.project.referencedLibraries`。停用 Maven、Gradle 匯入和 Gradle wrapper，指定兩者離線。明確啟用 [`java.signatureHelp.enabled`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L984)。此版本預設停用，實測未啟用時參數提示為空。提供 `classFileContentsSupport` 讓 JDT LS 回報類別位置。關閉遙測與動態檔案監看，不要求 Eglot 掃描工作區。工作區設定查詢沿用相同選項，不載入外部設定。
 - 只提供 Windows 系統、已核准 JDK 和專用資料目錄所需的環境變數。使用獨立的使用者目錄與暫存位置。PATH 僅含 JDK 的 `bin` 與系統目錄。不繼承 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`CLASSPATH` 或父行程的搜尋路徑。
+
+### 名稱解析
+
+- 停用 Gradle 匯入及指定離線模式仍無法阻止 Buildship 啟動時檢查版本。隨 JDT LS 發行的 Buildship 3.1.12 會排程[讀取版本清單](https://github.com/eclipse-buildship/buildship/blob/master/org.eclipse.buildship.core/src/main/java/org/eclipse/buildship/core/internal/util/gradle/PublishedGradleVersionsWrapper.java)。沒有可用快取時，[下載程式](https://github.com/eclipse-buildship/buildship/blob/master/org.eclipse.buildship.core/src/main/java/org/eclipse/buildship/core/internal/util/gradle/PublishedGradleVersions.java)會向 `services.gradle.org` 要求版本資料。修正前，Maven 隔離試驗的 25 秒 JFR 記錄有該主機的 TLS 交握與讀寫事件，未確認請求內容。版本 `44cc264` 純 Java 量測的 12 個工作區都找到 Buildship 的 `versions.json`，當時未記錄連線。
+- 每次取得快取鎖後、建立 JVM 前，寫入 `offline.hosts`，兩行依序是 `127.0.0.1 localhost`、`::1 localhost`，均以 LF 結尾。與行程記錄共用同目錄暫存、改名與清理流程。名稱解析檔失敗時不啟動。重啟時重新產生內容，不刪除既有版本清單。
+- JVM 參數 `-Djdk.net.hosts.file` 指向該檔案的絕對路徑。[OpenJDK 21 的內建名稱解析](https://github.com/openjdk/jdk21u/blob/master/src/java.base/share/classes/java/net/InetAddress.java#L1377-L1397)改用此檔案。這項限制不涵蓋直接 IP、原生網路或其他行程，不能當作沙箱。
+
+- 使用 JDK 21.0.13.1，測試純 Java 及另行啟用 Maven 匯入的隔離樣本。每種各用全新快取及重用快取啟動一次。四次均使用含中文與空白的快取路徑。每次從 JVM 啟動階段錄製 25 秒 JFR，涵蓋工作區初始化後至少 10 秒。`jdk.SocketRead` 和 `jdk.SocketWrite` 的門檻為 0。四次的讀寫與 `jdk.TLSHandshake` 事件均為零，未產生 `versions.json`。只核對這四段記錄，未監測其他行程。
+- 四次均能收到型別診斷、查到跨檔定義與補全候選、開啟唯讀的 `String.java` 並返回。兩種用法清單各列出純 Java 兩筆、Maven 三筆。Maven 僅用於試驗，工作台仍不匯入建置專案。每次服務日誌各有一次 Buildship 版本查詢失敗警告，原因為 `UnknownHostException: services.gradle.org`。重用時各有一次 Eclipse 工作區復原警告，修正前的純 Java 量測日誌也有此警告。
 
 ### 快取與互斥
 

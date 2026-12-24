@@ -320,6 +320,73 @@
       (dolist (path (list one two))
         (should-not (tf-jl-owner (expand-file-name tf-jl-guard path)))))))
 
+(defconst tf-jl-hosts "offline.hosts" "Java 名稱解析使用的快取檔名。")
+(defconst tf-jl-loopback "127.0.0.1 localhost\n::1 localhost\n" "核准的完整位元組內容。")
+
+(defun tf-jl-hosts-file (root jdk)
+  "回傳 ROOT 和 JDK 對應的名稱解析檔。"
+  (expand-file-name tf-jl-hosts (traceforge-java-lsp--cache root jdk)))
+
+(defun tf-jl-hosts-read (file)
+  "按原始位元組讀回 FILE。"
+  (with-temp-buffer
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(ert-deftest tf-jl-hosts-created ()
+  "新工作區只為 localhost 提供 IPv4 與 IPv6。"
+  (tf-jl
+    (tf-jl-ready)
+    (should (equal tf-jl-loopback (tf-jl-hosts-read (tf-jl-hosts-file root jdk))))))
+
+(defun tf-jl-hosts-repair (content)
+  "預放 CONTENT，確認啟動後只剩本機位址。"
+  (tf-jl
+    (let ((file (tf-jl-hosts-file root jdk)) (coding-system-for-write 'utf-8-unix))
+      (make-directory (file-name-directory file) t)
+      (write-region content nil file nil 'silent)
+      (tf-jl-ready)
+      (should (equal tf-jl-loopback (tf-jl-hosts-read file))))))
+
+(ert-deftest tf-jl-hosts-short ()
+  "修復未寫完的名稱解析檔。"
+  (tf-jl-hosts-repair (substring tf-jl-loopback 0 -1)))
+
+(ert-deftest tf-jl-hosts-extra ()
+  "移除多餘內容。"
+  (tf-jl-hosts-repair (concat tf-jl-loopback "x")))
+
+(ert-deftest tf-jl-hosts-directory ()
+  "同名目錄阻擋建立時不啟動。"
+  (tf-jl
+    (let ((file (tf-jl-hosts-file root jdk)))
+      (make-directory file t)
+      (tf-jl-denied tf-jl-hosts)
+      (should (file-directory-p file))
+      (should-not (directory-files file nil directory-files-no-dot-files-regexp)))))
+
+(ert-deftest tf-jl-hosts-write-error ()
+  "寫入失敗不啟動，仍可編輯。"
+  (tf-jl
+    (let ((file (tf-jl-hosts-file root jdk)) (rename (symbol-function 'rename-file)))
+      (make-directory (file-name-directory file) t)
+      (write-region "old" nil file nil 'silent)
+      (cl-letf (((symbol-function 'rename-file)
+                 (lambda (&rest args)
+                   (when (equal file (nth 1 args)) (signal 'file-error '("拒絕寫入")))
+                   (apply rename args))))
+        (tf-jl-denied tf-jl-hosts))
+      (should (equal "old" (tf-jl-hosts-read file)))
+      (should (equal (list tf-jl-hosts) (directory-files (file-name-directory file) nil "offline")))
+      (should-not buffer-read-only))))
+
+(ert-deftest tf-jl-hosts-busy ()
+  "未取得鎖時不寫名稱解析檔。"
+  (tf-jl
+    (cl-letf (((symbol-function 'file-locked-p) (lambda (_) "owner")))
+      (tf-jl-denied tf-jl-busy))
+    (should-not (file-exists-p (tf-jl-hosts-file root jdk)))))
+
 (ert-deftest tf-jl-command ()
   "執行核准的 Java 與啟動器，使用唯讀共用設定與專屬快取。"
   (tf-jl
@@ -342,6 +409,7 @@
                     "-Dosgi.sharedConfiguration.area.readOnly=true"
                     "-Dosgi.configuration.cascaded=true"
                     (concat "-Duser.home=" home) (concat "-Djava.io.tmpdir=" tmp)
+                    (concat "-Djdk.net.hosts.file=" (tf-jl-hosts-file root jdk))
                     "-Xms128m" "-Xmx1G" "--add-modules=ALL-SYSTEM"
                     "--add-opens" "java.base/java.util=ALL-UNNAMED"
                     "--add-opens" "java.base/java.lang=ALL-UNNAMED"

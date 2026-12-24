@@ -89,20 +89,29 @@
   (directory-file-name (file-name-directory
                         (directory-file-name (file-name-directory (nth 1 tools))))))
 
+(defconst traceforge-java-lsp--hosts "offline.hosts" "專用的本機名稱解析檔名。")
+(defconst traceforge-java-lsp--loopback "127.0.0.1 localhost\n::1 localhost\n"
+  "僅允許 JVM 內建解析器查到 localhost 的兩個回送位址。")
+
+(defun traceforge-java-lsp--publish (file text)
+  "在 FILE 所在目錄寫入 TEXT，再改名取代 FILE。"
+  (when (file-directory-p file) (user-error "Java 快取檔案位置是目錄。%s" file))
+  (let ((coding-system-for-write 'utf-8-unix)
+        (temp (make-temp-file (concat file ".") nil ".tmp")))
+    (unwind-protect
+        (progn
+          (write-region text nil temp nil 'silent)
+          (rename-file temp file t))
+      (when (file-exists-p temp) (delete-file temp)))))
+
 (defun traceforge-java-lsp--save (tools child)
   "在核准的 TOOLS 專用快取內發布 CHILD 的識別資料。"
   (let* ((cache (traceforge-java-lsp--cache (car tools) (traceforge-java-lsp--jdk tools)))
          (file (expand-file-name traceforge-java-lsp--record cache))
          (pid (process-id child))
-         (stamp (traceforge-java-lsp--stamp pid))
-         (coding-system-for-write 'utf-8-unix))
+         (stamp (traceforge-java-lsp--stamp pid)))
     (unless stamp (user-error "無法取得 Java 行程 %s 的建立時間" pid))
-    (let ((temp (make-temp-file (concat file ".") nil ".tmp")))
-      (unwind-protect
-          (progn
-            (write-region (format "%d %d\n" pid stamp) nil temp nil 'silent)
-            (rename-file temp file t))
-        (when (file-exists-p temp) (delete-file temp))))))
+    (traceforge-java-lsp--publish file (format "%d %d\n" pid stamp))))
 
 (defclass traceforge-java-server (traceforge-eglot-server) ()
   "受工作台管理的 Eclipse JDT LS。")
@@ -150,6 +159,7 @@
           "-Dosgi.configuration.cascaded=true"
           (concat "-Duser.home=" (expand-file-name "home" cache))
           (concat "-Djava.io.tmpdir=" (expand-file-name "tmp" cache))
+          (concat "-Djdk.net.hosts.file=" (expand-file-name traceforge-java-lsp--hosts cache))
           "-Xms128m" "-Xmx1G" "--add-modules=ALL-SYSTEM"
           "--add-opens" "java.base/java.util=ALL-UNNAMED"
           "--add-opens" "java.base/java.lang=ALL-UNNAMED"
@@ -166,7 +176,11 @@
         (dolist (dir '("c" "d" "home" "tmp"))
           (make-directory (expand-file-name dir cache) t))
         (traceforge-java-lsp--lock cache))
-    (file-error (user-error "無法建立或鎖定 Java 快取。%s" (error-message-string err)))))
+    (file-error (user-error "無法建立或鎖定 Java 快取。%s" (error-message-string err))))
+  (let ((file (expand-file-name traceforge-java-lsp--hosts cache)))
+    (condition-case err
+        (traceforge-java-lsp--publish file traceforge-java-lsp--loopback)
+      (file-error (user-error "無法寫入 %s。%s" file (error-message-string err))))))
 
 (defun traceforge-java-lsp--environment (tools)
   "以 TOOLS 的核准位置和專用資料目錄建立 Java 行程環境。"

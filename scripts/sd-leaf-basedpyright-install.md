@@ -2,11 +2,12 @@
 
 - `parts`:
 - `depends`:
+    - [語言服務安裝流程](sd-leaf-tool-install.md): 下載並核對封裝，走訪安裝內容與發布新目錄。
 - `tags`:
 
 ## 職責與邊界
 
-[安裝命令](install-basedpyright.ps1) 只安裝 TraceForge 使用的 basedpyright 服務檔案。安裝期間不執行封裝內的程式，不安裝 Python 或 Node.js，不修改使用者環境及其他專案的套件。
+[安裝命令](install-basedpyright.ps1) 只安裝 TraceForge 使用的 basedpyright 服務檔案。載入相鄰的 `tool-install.ps1` 處理共用流程。安裝期間不執行封裝內的程式，不安裝 Python 或 Node.js，不修改使用者環境及其他專案的套件。
 
 ## 資料流
 

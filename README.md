@@ -546,7 +546,7 @@ pwsh -NoProfile -File .\scripts\install-go-mode.ps1
 
 ### 安裝 Python 語言服務
 
-在儲存庫根目錄安裝 [basedpyright 1.40.3](https://pypi.org/project/basedpyright/1.40.3/)。
+在儲存庫根目錄安裝 [basedpyright 1.40.3](https://pypi.org/project/basedpyright/1.40.3/)。請將安裝命令和相鄰的 [tool-install.ps1](scripts/tool-install.ps1) 保留在同一目錄。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\install-basedpyright.ps1

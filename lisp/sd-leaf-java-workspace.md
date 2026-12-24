@@ -41,7 +41,7 @@ flowchart LR
 
 - `traceforge-java-workspace-check` 接受一個回呼。回呼依序接收結果和原因，只有一項非 nil。純 Java 成功結果依序為工作區根、`java.exe`、Equinox 啟動 jar 和 `config_win/config.ini` 的完整路徑。使用正斜線，根目錄含尾端斜線。工具路徑的磁碟代號統一為小寫。`traceforge-java-workspace-cancel` 取消目前文件的查詢，不通知回呼。
 - 安裝端以 `traceforge-java-workspace-script` 指定[檢查腳本](../scripts/check-java-workspace.ps1) 的完整路徑。以 `TRACEFORGE_JAVA_PATHS` 傳遞工作台根與檔名。沿用共用查詢的編碼與上限。純 Java 成功回報狀態、深度零、根目錄各段的短檔名及三個工具路徑，失敗只回報原因代碼。
-- 從目前檔案的目錄往上查到工作台根。逐層依序檢查 `pom.xml`、`build.gradle`、`build.gradle.kts`、`settings.gradle`、`settings.gradle.kts`、`.project`、`.classpath`、`.factorypath`。未開放任一建置系統辨認時，遇到第一個同名項目就提示「尚未支援匯入」及該名稱，不讀取內容。只檢查這條路徑，不掃描其他子目錄。
+- 只檢查目前檔案到工作台根的路徑，不掃描其他子目錄。未開放 Gradle 時由近至遠，逐層依序檢查 `pom.xml`、`build.gradle`、`build.gradle.kts`、`settings.gradle`、`settings.gradle.kts`、`.project`、`.classpath`、`.factorypath`。未開放任一建置系統辨認時，遇到第一個同名項目就提示「尚未支援匯入」及該名稱，不讀取內容。開放 Gradle 時優先核對根目錄，避免子目錄的錯誤掩蓋應撤銷許可的情況。
 
 ### Maven 辨認與許可目標
 
@@ -73,7 +73,7 @@ flowchart LR
 - 檢查腳本在三個工具路徑後，依序回報 `gradle`、分發目錄、快取目錄或 null、根設定檔名、根建置檔名或 null。核對欄位、路徑及檔名後提供 `traceforge-gradle-option`，包含根目錄、信任期間、Java 執行檔、分發目錄、快取目錄、兩個根檔名。沒有快取或建置檔時對應值為 nil。路徑不分大小寫，根檔名統一小寫。
 - 已核對但待確認時只提示 Load Gradle Project。確認後仍須重查，才在原成功結果的第五項交付選項。與 Maven 共用先後順序規則。授權範圍包含 Gradle 選項的全部欄位，任一欄位改變就須重新確認。修改原檔內容不改變範圍。
 - 停用一種辨認時只撤銷該種選項及許可。兩種開關的任一變動都會使在途的建置專案回報失效，不得改變目前選項。只通知一次。若該類型已停用，即使再開也回報「Maven 辨認已停用」或「Gradle 辨認已停用」。其他變動回報「辨認設定已變更，請重新檢查」。純 Java 成功照常交付。
-- 重新檢查時，根設定檔消失、重複、類型不符、根建置檔重複或類型不符、根 POM 與 Gradle 並存、Gradle 分發目錄或指定快取不合格、專案改為其他類型或撤銷信任，皆使原許可失效。子目錄另有設定檔、POM 或不合格的子建置檔，以及任何位置的 Eclipse 標記，只拒絕該文件。缺少 Java 工具、逾時或暫時失敗不單獨撤銷許可。
+- 重新檢查時，根設定檔消失、重複、類型不符、根建置檔重複或類型不符、根 POM 與 Gradle 並存、Gradle 分發目錄或指定快取不合格、專案改為其他類型或撤銷信任，皆使原許可失效。子目錄另有設定檔、POM 或不合格的子建置檔，以及任何位置的 Eclipse 標記，只拒絕該文件。開放 Gradle 且根目錄已沒有可用的建置標記時，即使同時遇到 Eclipse 或未開放的 POM 標記，也撤銷原許可，提示文字不變。缺少 Java 工具、逾時或暫時失敗不單獨撤銷許可。若根設定檔消失後沿路已無任何標記，且同時缺少 Java 工具，只回報工具問題，等下次取得完整結果再判定是否撤銷。
 
 ### 工具來源
 
@@ -86,3 +86,7 @@ flowchart LR
 
 - 只核對當下的檔名、類型與版本資訊，不認證檔案來源、不逐檔重新驗證服務。使用者管理本機工具與快取。查詢失敗時仍可編輯。
 - 不推斷專案的編譯目標，不負責執行匯入。只開啟單一子目錄時，不查找工作台根以上的建置標記。
+
+## 工具位置驗證
+
+在 Windows 原生 Emacs 31.1 GUI 以實際 Gradle 8.5、JDK 21 和 JDT LS 1.61.0 檔案核對未開放辨認時拒絕、開放後提示載入、確認並重查後交付同一選項，換成 [Gradle 9.3.0 建立的快取](../docs/java-gradle-trial.md#唯讀相依快取)後撤銷許可。此輪未啟動 Java 或 Eglot，匯入由語言服務另行驗證。

@@ -1026,6 +1026,822 @@
       (should-not (traceforge-java-workspace-maven-option))
       (tf-jw-no-access item))))
 
+(defconst tf-jw-g-key "TRACEFORGE_GRADLE_HOME" "明確指定的 Gradle 目錄。")
+(defconst tf-jw-g-deps "TRACEFORGE_GRADLE_DEPENDENCY_CACHE" "指定的相依快取。")
+(defconst tf-jw-g-switch "TRACEFORGE_JAVA_GRADLE" "Gradle 辨認開關。")
+(defconst tf-jw-g-settings "settings.gradle" "Groovy 主設定檔。")
+(defconst tf-jw-g-kotlin "settings.gradle.kts" "Kotlin 主設定檔。")
+(defconst tf-jw-g-build "build.gradle.kts" "Kotlin 建置檔。")
+(defconst tf-jw-g-init "init.d/readme.txt" "分發版隨附的初始化說明。")
+(defconst tf-jw-g-launcher "lib/gradle-launcher-8.5.jar" "8.5 啟動器。")
+(defconst tf-jw-g-bootstrap "lib/gradle-bootstrap-8.5.jar" "啟動類別。")
+(defconst tf-jw-g-core "lib/gradle-core-8.5.jar" "Gradle 核心。")
+(defconst tf-jw-g-agent "lib/agents/gradle-instrumentation-agent-8.5.jar" "Gradle 代理。")
+(defconst tf-jw-g-files "modules-2/files-2.1" "相依檔案目錄。")
+(defconst tf-jw-g-meta "modules-2/metadata-2.106" "8.5 快取格式。")
+(defconst tf-jw-g-label "Gradle" "建置種類。")
+(defconst tf-jw-g-tag "gradle" "回報種類。")
+(defconst tf-jw-g-stop "Gradle 辨認已停用" "停用時的通知。")
+(defconst tf-jw-g-change "辨認設定已變更，請重新檢查" "辨認範圍已改變。")
+
+(defun tf-jw-g-dist (path)
+  "在 PATH 建立分發版的假檔案，回傳該目錄。"
+  (dolist (name (list tf-jw-g-launcher tf-jw-g-bootstrap tf-jw-g-core tf-jw-g-agent tf-jw-g-init))
+    (tf-jw-touch path name))
+  path)
+
+(defmacro tf-jw-gradle (&rest body)
+  "在有本機工具與未指定快取的工作台開啟 Gradle 辨認，執行 BODY。"
+  (declare (indent 0))
+  `(tf-jw
+     (let ((dist (tf-jw-g-dist (expand-file-name "分發版 [8.5] & A" base)))
+           (cache (expand-file-name "快取 [B]" base)))
+       (setenv tf-jw-g-key dist)
+       (setenv tf-jw-g-deps nil)
+       (setenv tf-jw-g-switch "0")
+       (make-directory (expand-file-name tf-jw-g-files cache) t)
+       (make-directory (expand-file-name tf-jw-g-meta cache) t)
+       (unwind-protect
+           (progn
+             (traceforge-java-workspace-gradle-enable t)
+             ,@body)
+         (traceforge-java-workspace-gradle-enable nil)
+         (traceforge-java-workspace-maven-enable nil)))))
+
+(defun tf-jw-g-offer ()
+  "待確認時不提供工具，舊 Maven 入口也不可授權。"
+  (setq tf-jw-events nil)
+  (tf-jw-denied "Load Gradle Project")
+  (let ((item (traceforge-java-workspace-option)))
+    (should (traceforge-gradle-option-p item))
+    (should-not (traceforge-java-workspace-allowed-p item))
+    (should-not (traceforge-java-workspace-maven-option))
+    (tf-jw-no-access item)
+    item))
+
+(defun tf-jw-g-approve ()
+  "確認目前選項，回傳已許可的物件。"
+  (let ((item (tf-jw-g-offer)))
+    (should (eq t (traceforge-java-workspace-allow item)))
+    (should (traceforge-java-workspace-allowed-p item))
+    item))
+
+(defun tf-jw-g-expired (item)
+  "失效的 ITEM 不能取得服務或重新授權。"
+  (should-not (traceforge-java-workspace-allowed-p item))
+  (should-error (traceforge-java-workspace-allow item) :type 'user-error))
+
+(ert-deftest tf-jw-g-groovy ()
+  "根設定與子建置檔即可載入。忽略個人快取設定及其他分支的標記。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch src tf-jw-gradle)
+    (tf-jw-touch root (concat "other/" tf-jw-pom))
+    (setenv "GRADLE_RO_DEP_CACHE" cache)
+    (let ((item (tf-jw-g-approve)))
+      (should (equal root (traceforge-gradle-option-root item)))
+      (should (eq (traceforge-trust-ui-session) (traceforge-gradle-option-session item)))
+      (should (equal (expand-file-name tf-jw-exe jdk) (traceforge-gradle-option-java item)))
+      (should (equal dist (traceforge-gradle-option-home item)))
+      (should-not (traceforge-gradle-option-cache item))
+      (should (equal tf-jw-g-settings (traceforge-gradle-option-settings item)))
+      (should-not (traceforge-gradle-option-build item))
+      (tf-jw-import item)
+      (should (eq item (traceforge-java-workspace-option))))))
+
+(ert-deftest tf-jw-g-kotlin ()
+  "兩種辨認都開放，接受設定與建置檔名的大小寫差異及外部的快取。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root (upcase tf-jw-g-kotlin))
+    (tf-jw-touch root tf-jw-g-build)
+    (tf-jw-touch src tf-jw-g-build)
+    (setenv tf-jw-g-key (subst-char-in-string ?/ ?\\ (file-name-as-directory dist)))
+    (setenv tf-jw-g-deps (subst-char-in-string ?/ ?\\ (file-name-as-directory cache)))
+    (let ((item (tf-jw-g-approve)))
+      (should (equal tf-jw-g-kotlin (traceforge-gradle-option-settings item)))
+      (should (equal tf-jw-g-build (traceforge-gradle-option-build item)))
+      (should (equal dist (traceforge-gradle-option-home item)))
+      (should (equal cache (traceforge-gradle-option-cache item)))
+      (setenv tf-jw-g-key (upcase dist))
+      (setenv tf-jw-g-deps (upcase cache))
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-g-current ()
+  "重查同一範圍保留物件，不能以副本授權。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-offer)))
+      (tf-jw-g-expired (copy-traceforge-gradle-option item))
+      (should (eq item (tf-jw-g-offer)))
+      (should (traceforge-java-workspace-allow item))
+      (should (traceforge-java-workspace-allow item))
+      (should (traceforge-java-workspace-allowed-p (copy-traceforge-gradle-option item))))))
+
+(ert-deftest tf-jw-g-disabled ()
+  "父行程開放 Gradle 不能取代工作台的選擇。"
+  (tf-jw
+    (setenv tf-jw-g-switch "1")
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-denied tf-jw-unsupported tf-jw-g-settings)))
+
+(ert-deftest tf-jw-g-maven-only ()
+  "只啟用 Maven 不接受父行程傳入的 Gradle 開關。"
+  (tf-jw-maven
+    (setenv tf-jw-g-switch "1")
+    (tf-jw-touch root tf-jw-g-kotlin)
+    (tf-jw-denied tf-jw-unsupported tf-jw-g-kotlin)))
+
+(ert-deftest tf-jw-g-no-maven ()
+  "只啟用 Gradle 不放行 POM。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-denied tf-jw-unsupported tf-jw-pom)))
+
+(ert-deftest tf-jw-g-plain ()
+  "純 Java 忽略不可用的 Gradle 路徑，仍可明確指定較新 JDK。"
+  (tf-jw-gradle
+    (setenv tf-jw-g-key root)
+    (setenv tf-jw-g-deps "")
+    (setenv tf-jw-key (tf-jw-jdk dist tf-jw-new))
+    (tf-jw-success dist)))
+
+(ert-deftest tf-jw-g-maven-api ()
+  "原有與共用介面取得同一份 Maven 選項，停用 Gradle 不撤銷 Maven。"
+  (tf-jw-maven
+    (unwind-protect
+        (progn
+          (traceforge-java-workspace-gradle-enable t)
+          (tf-jw-touch root tf-jw-pom)
+          (let ((item (tf-jw-offer)))
+            (should (eq item (traceforge-java-workspace-option)))
+            (should (traceforge-java-workspace-allow item))
+            (traceforge-java-workspace-gradle-enable nil)
+            (should (traceforge-java-workspace-maven-allowed-p item))
+            (should (traceforge-java-workspace-allowed-p item))
+            (tf-jw-import item)))
+      (traceforge-java-workspace-gradle-enable nil))))
+
+(ert-deftest tf-jw-g-only-build ()
+  "工作台根只有建置檔，不能採用上層設定。"
+  (tf-jw-gradle
+    (tf-jw-touch base tf-jw-g-settings)
+    (tf-jw-touch root tf-jw-gradle)
+    (tf-jw-denied tf-jw-g-settings)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-only-sub ()
+  "只有子建置檔時提示另開專案根。"
+  (tf-jw-gradle
+    (tf-jw-touch src tf-jw-g-build)
+    (tf-jw-denied "另開")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-mixed ()
+  "根有 POM 且有 Gradle 設定時優先拒絕混用。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-denied tf-jw-g-label "Maven")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-duplicate ()
+  "根有兩個設定檔。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch root tf-jw-g-kotlin)
+    (tf-jw-denied tf-jw-g-settings tf-jw-g-kotlin)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-duplicate-build ()
+  "根有兩個建置檔。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch root tf-jw-gradle)
+    (tf-jw-touch root tf-jw-g-build)
+    (tf-jw-denied tf-jw-gradle tf-jw-g-build)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-folder ()
+  "建置檔是目錄。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (make-directory (expand-file-name tf-jw-gradle root))
+    (tf-jw-denied tf-jw-gradle "類型")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-no-dist ()
+  "不可用個人安裝取代未指定的分發版。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv "GRADLE_HOME" dist)
+    (setenv tf-jw-g-key nil)
+    (tf-jw-denied tf-jw-g-key "8.5")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-empty ()
+  "不接受空白字串作為分發版路徑。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-key "")
+    (tf-jw-denied tf-jw-g-key tf-jw-path)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-inside ()
+  "拒絕專案中的分發版。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-key src)
+    (tf-jw-denied tf-jw-g-key tf-jw-project-hint)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-same ()
+  "分發版與專案不可為同一目錄。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-key root)
+    (tf-jw-denied tf-jw-g-key tf-jw-project-hint)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-relative ()
+  "分發版須為完整路徑。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-key "local")
+    (tf-jw-denied tf-jw-g-key tf-jw-path)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-semicolon ()
+  "拒絕以分號串接的路徑。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-key (concat dist ";other"))
+    (tf-jw-denied tf-jw-g-key tf-jw-path)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-wrong-dist ()
+  "另一版啟動器不能替代指定版本。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (rename-file (expand-file-name tf-jw-g-launcher dist)
+                 (expand-file-name "lib/gradle-launcher-9.3.0.jar" dist))
+    (tf-jw-denied tf-jw-g-key "8.5")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-missing-bootstrap ()
+  "缺少啟動類別時不放行。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (delete-file (expand-file-name tf-jw-g-bootstrap dist))
+    (tf-jw-denied tf-jw-g-key)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-missing-core ()
+  "缺少核心 JAR時不放行。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (delete-file (expand-file-name tf-jw-g-core dist))
+    (tf-jw-denied tf-jw-g-key)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-missing-agent ()
+  "缺少代理 JAR時不放行。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (delete-file (expand-file-name tf-jw-g-agent dist))
+    (tf-jw-denied tf-jw-g-key)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-missing-init ()
+  "缺少初始化說明時不放行。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (delete-file (expand-file-name tf-jw-g-init dist))
+    (tf-jw-denied tf-jw-g-key)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-init-script ()
+  "分發版不得預先載入額外腳本。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch dist "init.d/custom.gradle.kts")
+    (tf-jw-denied tf-jw-g-key "init.d")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-properties ()
+  "分發版頂層有 Gradle 屬性檔時拒絕。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch dist "gradle.properties")
+    (tf-jw-denied tf-jw-g-key "gradle.properties")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-bad-cache ()
+  "拒絕專案中的唯讀相依快取。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps root)
+    (tf-jw-denied tf-jw-g-deps tf-jw-project-hint)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-empty-cache ()
+  "拒絕空值的快取路徑。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps "")
+    (tf-jw-denied tf-jw-g-deps tf-jw-path)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-cache-files ()
+  "快取缺少套件目錄。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps cache)
+    (delete-directory (expand-file-name tf-jw-g-files cache))
+    (tf-jw-denied tf-jw-g-deps)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-cache-version ()
+  "不能用 9.3.0 的快取格式代替 8.5。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps cache)
+    (rename-file (expand-file-name tf-jw-g-meta cache)
+                 (expand-file-name "modules-2/metadata-2.107" cache))
+    (tf-jw-denied tf-jw-g-deps "8.5")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-lock ()
+  "含 modules-2.lock 的相依快取不採用。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps cache)
+    (tf-jw-touch cache "modules-2/modules-2.lock")
+    (tf-jw-denied tf-jw-g-deps)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-gc ()
+  "含 gc.properties 的相依快取不採用。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-g-deps cache)
+    (tf-jw-touch cache "modules-2/gc.properties")
+    (tf-jw-denied tf-jw-g-deps)
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-jdk25 ()
+  "明確指定較新 JDK 時不回退。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-key (tf-jw-jdk (expand-file-name "extra" base) tf-jw-new))
+    (tf-jw-denied tf-jw-key "JDK 21")
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-link ()
+  "分發版不得是接合點。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((link (tf-jw-junction base "dist-link")))
+      (unwind-protect
+          (progn (setenv tf-jw-g-key link) (tf-jw-denied tf-jw-g-key tf-jw-link-hint))
+        (delete-directory link)))))
+
+(ert-deftest tf-jw-g-cache-link ()
+  "相依快取不得是接合點。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((link (tf-jw-junction base "deps-link")))
+      (unwind-protect
+          (progn (setenv tf-jw-g-deps link) (tf-jw-denied tf-jw-g-deps tf-jw-link-hint))
+        (delete-directory link)))))
+
+(ert-deftest tf-jw-g-marker-link ()
+  "建置檔不得是接合點。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((link (tf-jw-junction root tf-jw-gradle)))
+      (unwind-protect
+          (tf-jw-denied tf-jw-gradle tf-jw-link-hint)
+        (delete-directory link)))))
+
+(ert-deftest tf-jw-g-system25 ()
+  "系統 JDK 太新時搜尋 21。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (setenv tf-jw-system (tf-jw-jdk (expand-file-name "other" base) tf-jw-new))
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-g-late ()
+  "另一分頁先取到相同的許可時仍交付原選項。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-deliver-late (list root (expand-file-name tf-jw-exe jdk) server config item))
+      (should (eq item (traceforge-java-workspace-option))))))
+
+(ert-deftest tf-jw-g-late-invalid ()
+  "舊的 Gradle 成功回報不能復活已失效的分發版。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)) late result)
+      (cl-letf (((symbol-function 'traceforge-workspace-check)
+                 (lambda (_ callback) (setq late callback))))
+        (traceforge-java-workspace-check
+         (lambda (tools reason) (setq result (list tools reason)))))
+      (setenv tf-jw-g-key nil)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-g-key)
+      (funcall late (list root (expand-file-name tf-jw-exe jdk) server config item) nil)
+      (should-not (car result))
+      (should (stringp (cadr result)))
+      (should-not (traceforge-java-workspace-option))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-edited ()
+  "修改建置檔內容不改變許可範圍。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let* ((build (tf-jw-touch root tf-jw-gradle))
+           (item (tf-jw-g-approve)))
+      (with-temp-file build (insert "subprojects {}"))
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-g-change-home ()
+  "改用另一份 Gradle後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (setenv tf-jw-g-key (tf-jw-g-dist (expand-file-name "other" base)))
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-java ()
+  "改用另一個 JDK後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (setenv tf-jw-key (tf-jw-jdk (expand-file-name "ms" base) tf-jw-current))
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-deps ()
+  "增設快取後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (setenv tf-jw-g-deps cache)
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-settings ()
+  "更換設定檔後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (rename-file (expand-file-name tf-jw-g-settings root)
+                   (expand-file-name tf-jw-g-kotlin root))
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-build ()
+  "新增建置檔後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch root tf-jw-gradle)
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-remove-build ()
+  "移除建置檔後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-touch root tf-jw-gradle)
+    (let ((item (tf-jw-g-approve)))
+      (delete-file (expand-file-name tf-jw-gradle root))
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-session ()
+  "重新信任後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should-not (traceforge-java-workspace-option))
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-change-reopen ()
+  "停用再啟用辨認後必須重新確認。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (traceforge-java-workspace-gradle-enable nil)
+      (should-not (traceforge-java-workspace-option))
+      (traceforge-java-workspace-gradle-enable t)
+      (should-not (eq item (tf-jw-g-offer)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-check-conflict ()
+  "根標記衝突不能被子設定遮蔽。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch root tf-jw-pom)
+      (tf-jw-touch src tf-jw-g-settings)
+      (setq tf-jw-events nil)
+      (tf-jw-denied "Maven" tf-jw-g-label)
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-check-no-root ()
+  "根設定消失不能被子設定遮蔽。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (delete-file (expand-file-name tf-jw-g-settings root))
+      (tf-jw-touch src tf-jw-g-settings)
+      (setq tf-jw-events nil)
+      (tf-jw-denied "另開")
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-check-duplicate ()
+  "重複根建置檔撤銷許可。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch root tf-jw-gradle)
+      (tf-jw-touch root tf-jw-g-build)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-gradle tf-jw-g-build)
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-check-cache ()
+  "指定的快取失效時撤銷許可。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (setenv tf-jw-g-deps src)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-g-deps)
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-check-child-project ()
+  "子設定只拒絕該分頁。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch src tf-jw-g-kotlin)
+      (setq tf-jw-events nil)
+      (tf-jw-denied "另開")
+      (should (traceforge-java-workspace-allowed-p item)))))
+
+(ert-deftest tf-jw-g-check-child-pom ()
+  "子 POM 只拒絕該分頁。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch src tf-jw-pom)
+      (setq tf-jw-events nil)
+      (tf-jw-denied "另開" tf-jw-pom)
+      (should (traceforge-java-workspace-allowed-p item)))))
+
+(ert-deftest tf-jw-g-check-child-type ()
+  "不合格子建置檔只拒絕該分頁。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (make-directory (expand-file-name tf-jw-gradle leaf))
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-gradle "類型")
+      (should (traceforge-java-workspace-allowed-p item)))))
+
+(ert-deftest tf-jw-g-check-eclipse ()
+  "遇到 Eclipse 標記時只拒絕該分頁。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch root tf-jw-eclipse)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-unsupported tf-jw-eclipse)
+      (should (traceforge-java-workspace-allowed-p item)))))
+
+(ert-deftest tf-jw-g-check-missing-jdk ()
+  "暫時缺少 JDK 不撤銷許可。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (setenv tf-jw-key (expand-file-name "missing" base))
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-key)
+      (should (traceforge-java-workspace-allowed-p item)))))
+
+(ert-deftest tf-jw-g-short ()
+  "指定的分發版必須用完整長檔名。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((short (w32-short-file-name dist)))
+      (should (stringp short))
+      (should-not (string-equal-ignore-case short dist))
+      (setenv tf-jw-g-key short)
+      (tf-jw-denied tf-jw-g-key "長檔名"))))
+
+(ert-deftest tf-jw-g-stop ()
+  "查詢途中停用再開啟只回報一次停用。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-start)
+    (should (process-live-p (car tf-jw-children)))
+    (traceforge-java-workspace-gradle-enable nil)
+    (traceforge-java-workspace-gradle-enable t)
+    (tf-jw-wait)
+    (should (equal tf-jw-events (list (list nil tf-jw-g-stop))))
+    (should-not (traceforge-java-workspace-option))))
+
+(ert-deftest tf-jw-g-changed ()
+  "查詢途中開放 Gradle 會捨棄原本的 Maven 混用檢查結果。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-touch root tf-jw-gradle)
+    (unwind-protect
+        (progn
+          (tf-jw-start)
+          (traceforge-java-workspace-gradle-enable t)
+          (tf-jw-wait)
+          (should (equal tf-jw-events (list (list nil tf-jw-g-change)))))
+      (traceforge-java-workspace-gradle-enable nil))))
+
+(ert-deftest tf-jw-g-timeout-change ()
+  "兩者均開時只關閉一方，無類型的失敗要求重查。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (let (pending)
+      (cl-letf (((symbol-function 'traceforge-workspace-check)
+                 (lambda (_ callback) (setq pending callback))))
+        (tf-jw-start))
+      (traceforge-java-workspace-gradle-enable nil)
+      (funcall pending nil "查詢逾時")
+      (should (equal tf-jw-events (list (list nil tf-jw-g-change)))))))
+
+(ert-deftest tf-jw-g-stop-maven ()
+  "停用 Maven 不撤銷 Gradle 許可。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (traceforge-java-workspace-maven-enable nil)
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-g-plain-switch ()
+  "純 Java 成功回報不受其他開關影響。"
+  (tf-jw-gradle
+    (tf-jw-start)
+    (traceforge-java-workspace-gradle-enable nil)
+    (tf-jw-wait)
+    (should (equal tf-jw-events (list (list (list root (expand-file-name tf-jw-exe jdk) server config) nil))))))
+
+(ert-deftest tf-jw-g-to-plain ()
+  "移除唯一根標記後回到純 Java 並撤銷許可。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (delete-file (expand-file-name tf-jw-g-settings root))
+      (setq tf-jw-events nil)
+      (tf-jw-success jdk)
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-to-maven ()
+  "改為 Maven 不可復用原許可。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-maven-enable t)
+    (setenv tf-jw-repo-key cache)
+    (setenv tf-jw-mirror-key nil)
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (delete-file (expand-file-name tf-jw-g-settings root))
+      (tf-jw-touch root tf-jw-pom)
+      (should (eq (tf-jw-offer) (traceforge-java-workspace-option)))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-maven-child ()
+  "Maven 專案中的子 Gradle 標記只拒絕該分頁。"
+  (tf-jw-maven
+    (unwind-protect
+        (progn
+          (traceforge-java-workspace-gradle-enable t)
+          (tf-jw-touch root tf-jw-pom)
+          (let ((item (tf-jw-approve)))
+            (tf-jw-touch src tf-jw-gradle)
+            (setq tf-jw-events nil)
+            (tf-jw-denied "另開" tf-jw-g-label)
+            (should (traceforge-java-workspace-allowed-p item))))
+      (traceforge-java-workspace-gradle-enable nil))))
+
+(ert-deftest tf-jw-g-report-home ()
+  "拒絕分發版位於專案。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-g-offer)
+    (setq tf-jw-events nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config
+                  tf-jw-g-tag src :null tf-jw-g-settings :null)))
+
+(ert-deftest tf-jw-g-report-cache ()
+  "拒絕快取等於專案。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-g-offer)
+    (setq tf-jw-events nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config
+                  tf-jw-g-tag dist (directory-file-name root) tf-jw-g-settings :null)))
+
+(ert-deftest tf-jw-g-report-settings ()
+  "拒絕非預期設定檔。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-g-offer)
+    (setq tf-jw-events nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config
+                  tf-jw-g-tag dist :null tf-jw-gradle :null)))
+
+(ert-deftest tf-jw-g-report-build ()
+  "拒絕建置檔有路徑。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (tf-jw-g-offer)
+    (setq tf-jw-events nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config
+                  tf-jw-g-tag dist :null tf-jw-g-settings "../build.gradle")))
+
+(ert-deftest tf-jw-g-report-off ()
+  "拒絕關閉辨認後收到完整回報。"
+  (tf-jw-gradle
+    (traceforge-java-workspace-gradle-enable nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config
+                  tf-jw-g-tag dist cache tf-jw-g-settings tf-jw-gradle)))
+
+(ert-deftest tf-jw-g-check-root-shape ()
+  "已核准的根設定或建置檔變成目錄，或有兩個根設定檔時，拒絕並撤銷。"
+  (dolist (marker (list tf-jw-g-settings tf-jw-g-kotlin tf-jw-gradle))
+    (tf-jw-gradle
+      (tf-jw-touch root tf-jw-g-settings)
+      (tf-jw-touch root tf-jw-gradle)
+      (let ((item (tf-jw-g-approve))
+            (path (expand-file-name marker root)))
+        (if (equal marker tf-jw-g-kotlin)
+            (tf-jw-touch root marker)
+          (delete-file path)
+          (make-directory path))
+        (setq tf-jw-events nil)
+        (tf-jw-denied marker)
+        (tf-jw-g-expired item)))))
+
+(ert-deftest tf-jw-g-only-mixed ()
+  "只辨認 Gradle 時，根目錄新增 POM 也須先拒絕混用並撤銷。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (tf-jw-touch root tf-jw-pom)
+      (setq tf-jw-events nil)
+      (tf-jw-denied "Maven" tf-jw-g-label)
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-only-pom ()
+  "根設定換成未開放的 POM 時維持原提示並撤銷。"
+  (tf-jw-gradle
+    (tf-jw-touch root tf-jw-g-settings)
+    (let ((item (tf-jw-g-approve)))
+      (delete-file (expand-file-name tf-jw-g-settings root))
+      (tf-jw-touch root tf-jw-pom)
+      (setq tf-jw-events nil)
+      (should (equal (tf-jw-result) (list nil (concat tf-jw-unsupported " " tf-jw-pom))))
+      (tf-jw-g-expired item))))
+
+(ert-deftest tf-jw-g-gone-marker ()
+  "根設定消失後，Eclipse 或未開放的子 POM 不可遮蔽撤銷。"
+  (dolist (where '(root-eclipse child-eclipse child-pom))
+    (tf-jw-gradle
+      (tf-jw-touch root tf-jw-g-settings)
+      (let ((item (tf-jw-g-approve))
+            (marker (if (eq where 'child-pom) tf-jw-pom tf-jw-eclipse)))
+        (delete-file (expand-file-name tf-jw-g-settings root))
+        (tf-jw-touch (if (eq where 'root-eclipse) root src) marker)
+        (setq tf-jw-events nil)
+        (should (equal (tf-jw-result) (list nil (concat tf-jw-unsupported " " marker))))
+        (tf-jw-g-expired item)))))
+
 (defun tf-jw-run ()
   "在 Windows 原生視窗執行 Java 工作區測試。"
   (prefer-coding-system 'utf-8)

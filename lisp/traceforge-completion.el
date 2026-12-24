@@ -207,15 +207,13 @@
   "只在補全清單中生效的快捷鍵。")
 
 (defun traceforge-completion--paint (child)
-  "依目前主題和配色更新 CHILD，避免每次移動或輸入都重設相同的顏色。"
-  (cl-flet ((color (face attribute value)
-              (unless (equal value (face-attribute face attribute child))
-                (set-face-attribute face child attribute value))))
-    (color 'company-tooltip :background (face-background 'header-line nil t))
-    (color 'company-tooltip :foreground (face-foreground 'header-line nil t))
-    (color 'company-tooltip-selection :background (face-background 'highlight nil t))
-    (color 'company-tooltip-annotation :foreground (face-foreground 'minibuffer-prompt nil t))
-    (color 'company-tooltip-common :foreground (face-foreground 'font-lock-keyword-face nil t))))
+  "用目前介面及編輯器的顏色設定候選子視窗 CHILD。"
+  (let ((background (face-background 'header-line nil t))
+        (text (face-foreground 'header-line nil t)))
+    (set-face-attribute 'company-tooltip child :background background :foreground text)
+    (set-face-attribute 'company-tooltip-selection child :background (face-background 'highlight nil t))
+    (set-face-attribute 'company-tooltip-annotation child :foreground (face-foreground 'minibuffer-prompt nil t))
+    (set-face-attribute 'company-tooltip-common child :foreground (face-foreground 'font-lock-keyword-face nil t))))
 
 (defun traceforge-completion--frontend (command)
   "將 COMMAND 交給 Company 子視窗，避免顯示已過期的清單。"

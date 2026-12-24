@@ -593,6 +593,37 @@
     (should (equal (tf-lq-parse (vector full)) one))
     (tf-lq-invalid (list :targetUri tf-lq-uri :targetRange tf-lq-range) 1)))
 
+(ert-deftest tf-lq-locations-escapes ()
+  "十六進位不分大小寫，只解碼一次，混合中文及補充平面字元仍保留。"
+  (dolist (sample '(("a%25%32%66%23" . "a%2f#")
+                    ("%e4%B8%Ad%20%F0%9f%98%80" . "中 😀")
+                    ("甲%20A%23%25😀.go" . "甲 A#%😀.go")
+                    ("a%2B%41+" . "a+A+")))
+    (let* ((uri (concat "file:///C%3a/" (car sample)))
+           (before (copy-sequence uri))
+           (result (tf-lq-parse (tf-lq-item uri))))
+      (should (equal (traceforge-location-file (caar result)) (concat "C:/" (cdr sample))))
+      (should (equal before uri))))
+  (dolist (suffix '("%00" "%a" "%" "%aG" "%+0" "%4/" "%e4%80" "%fe" "%f0%80%80%80"))
+    (tf-lq-invalid (tf-lq-item (concat "file:///C:/%41" suffix)) 1)))
+
+(ert-deftest tf-lq-locations-mixed-paths ()
+  "相同 URI 仍按筆驗證範圍。檔名大小寫、順序和重複位置均保留。"
+  (let* ((upper "file:///C:/A%20B.go") (lower (downcase upper))
+         (broken "file:///C:/%F0%9F")
+         (reversed (list :start tf-lq-end :end tf-lq-begin))
+         (other (list :start tf-lq-end :end tf-lq-end))
+         (raw (vector (tf-lq-item upper) (list :uri upper :range reversed)
+                      (list :targetUri upper :targetSelectionRange other)
+                      (tf-lq-item broken) (tf-lq-item broken)
+                      (tf-lq-item lower) (tf-lq-item upper)))
+         (result (tf-lq-parse raw)))
+    (should (= (cdr result) 3))
+    (should (equal (mapcar #'traceforge-location-file (car result))
+                   '("C:/A B.go" "C:/A B.go" "c:/a b.go" "C:/A B.go")))
+    (should (equal (mapcar #'traceforge-location-start (car result))
+                   '((1 . 5) (1 . 9) (1 . 5) (1 . 5))))))
+
 (ert-deftest tf-lq-locations-order ()
   "混合回應依原順序保留有效項目及重複項目，不修改原始輸入。"
   (let* ((link '(:targetUri "file:///D:/other.go"

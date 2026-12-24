@@ -187,17 +187,40 @@ KIND 限於 definition、references、implementation 或 typeDefinition。
 
 (defconst traceforge-lsp-query--max-coordinate 2147483647 "語言服務協定的行與欄上限。")
 
+(defun traceforge-lsp-query--digit (byte)
+  "將十六進位 BYTE 換成數值，其他字元則中止這筆解碼。"
+  (unless (or (<= ?0 byte ?9) (<= ?A byte ?F) (<= ?a byte ?f))
+    (throw 'traceforge-invalid-escape nil))
+  (url-unhex byte))
+
+(defun traceforge-lsp-query--octet (bytes start)
+  "取出 BYTES 在 START 開始的百分比編碼，缺少數字時中止這筆解碼。"
+  (unless (< (+ start 2) (length bytes)) (throw 'traceforge-invalid-escape nil))
+  (+ (* 16 (traceforge-lsp-query--digit (aref bytes (1+ start))))
+     (traceforge-lsp-query--digit (aref bytes (+ start 2)))))
+
+(defun traceforge-lsp-query--decode (bytes)
+  "在專用單位元組字串 BYTES 中原地解開百分比編碼，避免反覆複製前後綴。"
+  (let ((in 0) (out 0) (size (length bytes)))
+    (while (< in size)
+      (let ((byte (aref bytes in)))
+        (when (= byte ?%)
+          (setq byte (traceforge-lsp-query--octet bytes in) in (+ in 2)))
+        (aset bytes out byte)
+        (setq in (1+ in) out (1+ out))))
+    (decode-coding-string (substring bytes 0 out) 'utf-8-unix)))
+
 (defun traceforge-lsp-query--file (uri)
   "將 URI 解碼為本機 Windows 檔名，無效時回傳 nil，不存取磁碟。"
   (let ((case-fold-search t))
     (when (and (stringp uri)
                (string-match-p (rx bos "file:///" (in "a-z") (or ":" "%3a") "/" nonl) uri)
-               (not (string-match-p (rx (or (any "?#\\") "%2f" "%5c" (seq "/" eos))) uri))
-               (not (string-search "%" (replace-regexp-in-string "%[0-9a-f][0-9a-f]" "" uri))))
+               (not (string-match-p (rx (or (any "?#\\") "%2f" "%5c" (seq "/" eos))) uri)))
       (let* ((bytes (encode-coding-string (substring-no-properties uri 8) 'utf-8-unix))
-             (path (decode-coding-string (url-unhex-string bytes t) 'utf-8-unix)))
+             (path (catch 'traceforge-invalid-escape (traceforge-lsp-query--decode bytes))))
         ;; 無效的 UTF-8 位元組可能被保留為 Emacs 的原始位元組字元。
-        (and (not (string-match-p (rx (any (#x110000 . #x3fffff))) path))
+        (and path
+             (not (string-match-p (rx (any (#x110000 . #x3fffff))) path))
              (ignore-error user-error (traceforge-trust-directory path))
              path)))))
 

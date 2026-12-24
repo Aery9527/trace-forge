@@ -58,7 +58,7 @@
 - Symbols 目標為開窗 P95 ≤ 150 ms、首查 P95 ≤ 1000 ms、再查 P95 ≤ 150 ms、每分鐘 ≥ 30 輪，Emacs 尖峰工作集 ≤ 400 MiB。
 - Windows 11 專業版 26300、AMD Ryzen 9 9950X3D、系統可見記憶體約 31 GiB、平衡電源設定、200% 縮放、PowerShell 7.6.11、GNU Emacs 31.1、ripgrep 15.2.0。預熱後共 20 輪，未剔除樣本。
 - Emacs 尖峰工作集 183.59 MiB。預熱時首查為 556.69 ms。預熱與正式量測每輪首查均建立 50 次文件索引，再查均為零次。
-- 本次只改動 Java、Python 預設索引流程。Files 不讀取符號，All 的測試專案只開啟一個空白文字檔，兩者沿用 `bd8185b` 的結果。[暖啟動](../scripts/sd-leaf-launch-perf.md)未執行符號查詢，沿用 `1167c79` 的結果。
+- 本次只改動 Java、Python 預設索引流程。Files 不讀取符號，All 的測試專案只開啟一個空白文字檔，兩者沿用 `bd8185b` 的結果。[暖啟動](https://github.com/Aery9527/trace-forge/blob/d61375ae5993eda34be2b29e11208bce11214139/scripts/sd-leaf-launch-perf.md)未執行符號查詢，沿用 `1167c79` 的結果。
 
 | 分頁與查詢 | 輪數 | 開窗 P95 ms | 開窗最慢 ms | 首查 P95 ms | 首查最慢 ms | 再查 P95 ms | 再查最慢 ms | 每分鐘輪數 | 結果 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |

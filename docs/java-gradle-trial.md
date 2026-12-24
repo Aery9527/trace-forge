@@ -79,3 +79,32 @@ Gradle 的 [Tooling API](https://docs.gradle.org/current/userguide/tooling_api.h
 三輪皆可查到 `core` 的定義與補全。兩份來源及各六個檔案的副本，前後檔案清單、大小及 SHA-256 均相同，副本未新增鎖檔。這組試驗只確認這兩個版本與一個套件的結果。
 
 兩次準備各記錄 CLI 與一次性 daemon，腳本修正及三輪快取試驗各記錄 JDT LS 和 Gradle daemon。共十二份 JFR 的 TLSHandshake 皆為零，觀測期間可辨認的 IP 只有 `127.0.0.1`。四輪 JDT LS 日誌仍有 `UnknownHostException: services.gradle.org`，四個匯入用的 daemon 皆因閒置退出。
+
+## 工作台語言服務試驗
+
+在 `2e4da08` 加上開發中的 Java 語言服務，以 Windows 原生 Emacs 31.1 GUI 啟用 Gradle 辨認，通過工作區檢查後由測試程式確認選項。未使用操作介面。沿用前述 JDK、JDT LS 及 Gradle 8.5，Java 快取路徑含中文與空白。只在測試副本加入 JFR 參數。下列各輪另以測試程式改變啟動設定，核對 JVM 參數、腳本讀值和實際匯入結果。
+
+| 啟動設定 | 觀察結果 |
+| --- | --- |
+| 只以 `jvmArguments` 指定三個路徑與最大堆積 | Gradle daemon 的啟動參數含專用暫存目錄與 `-Xmx1G`，未見 `user.home` 和 `jdk.net.hosts.file`。腳本確認使用者目錄不是專用目錄後中止。未核對名稱解析檔的執行期值，無法判定是否讀寫個人設定。 |
+| 以 `JAVA_TOOL_OPTIONS` 另傳使用者目錄及名稱解析檔，每項用雙引號包住 | 初次匯入成功。重新同步時命令列將 `jvmArguments` 的三個路徑從空白處拆開，第一個後半段被當成類別名稱，出現 `ClassNotFoundException`。新 daemon 未能啟動，未確認拆分發生在哪個元件。 |
+| 三個路徑改由 `JAVA_TOOL_OPTIONS` 傳遞，`jvmArguments` 只留堆積與測試錄製參數 | 專案的 `org.gradle.jvmargs` 另給暫存目錄，daemon 啟動參數有兩個 `java.io.tmpdir`，後者是專案指定的目錄。腳本讀到後者後中止。 |
+| 另在專用 `gu/gradle.properties` 加入 `org.gradle.jvmargs=-Xmx1G` | 初次匯入時沒有套用專案的同名設定。同步時仍因找不到初始化腳本失敗。Buildship 保存的 `arguments` 包含 `--init-script` 和帶空白的暫存路徑。錯誤指向第一個空白之前的路徑。 |
+| 另將 JDT LS 命令列的 `java.io.tmpdir` 改為同一目錄的 Windows 短名 | 初次匯入、同一 daemon 同步、daemon 閒置退出後同步、重用快取重啟 JDT LS 後同步皆成功。保存的 `--init-script` 路徑不含空白，未見第二份腳本路徑寫入 `arguments`。 |
+
+以 `javap` 檢查本機 JDT LS 1.61.0。每次 `GradleProjectImporter.getGradleInitScriptArgs` 都會先取得 `/gradle/init/init.gradle`，再判斷額外支援選項。`GradleUtils.getGradleInitScript` 在資源檔路徑含空白時改用 `java.io.tmpdir` 下的副本。`addInitScriptToArgs` 將 `--init-script` 與腳本絕對路徑分別加入參數。
+
+最後一輪使用含空白的分發目錄，JDK 目錄未含空白。兩個 JDT LS 行程、兩個 daemon，兩個 daemon 都因閒置退出。四次查詢都能取得 `Tools.greet` 的套件定義和補全。腳本共執行六次，皆確認離線、指定的分發目錄、Gradle 使用者目錄、三個專用路徑及 1 GiB 最大堆積。專案的 `org.gradle.jvmargs` 嘗試改寫三個路徑和堆積上限，另加自訂屬性，均未在 daemon 啟動參數中生效。三個長路徑仍以 `JAVA_TOOL_OPTIONS` 傳入，兩個 daemon 的實際暫存目錄屬性為同一目錄的短名。腳本另啟動的 Java 行程也取得三個專用路徑，不可據此推論其他腳本或外掛無法改寫設定。
+
+第一輪兩份 JFR 都是空檔，無法判定連線。後四輪另指定錄製暫存目錄。核對 `jdk.InitialSystemProperty` 時，`jfr print` 顯示的中文無法辨讀，改以 CP950 比對記錄中屬性名稱後的路徑位元組及執行時讀值。最後一輪四份記錄中的三個啟動屬性都符合預期。後四輪共十份記錄的 TLSHandshake 皆為零，可辨認的通訊 IP 只有 `127.0.0.1`。這些記錄不涵蓋所有子行程或整段操作時間。
+
+### 語言服務模組驗收
+
+改由[產品程式](../lisp/traceforge-java-lsp.el)產生設定，只在啟動選項加入錄製參數。另做五輪 Windows 原生 GUI 驗證，辨認開關與匯入確認仍由測試程式操作。第一輪重做前述短名試驗。其餘四輪使用新的專案與快取。
+
+- 初次匯入、沿用 daemon 同步、閒置退出後同步、重用同一快取重啟 JDT LS 後同步，都可查到 `Tools.greet` 的定義及補全。兩個 JDT LS 與兩個 daemon 的三個啟動屬性都指向專用位置，腳本六次執行均通過專案設定改寫檢查。
+- 根目錄只有 `settings.gradle`，子模組各有自己的建置檔。只在 `app/build.gradle` 加入預置套件的來源和相依，通知根設定檔後，Java 的四項診斷減為兩項。`lib` 與 `Tools` 無法解析的訊息消失，套件定義與補全從無結果變為可用。
+- Groovy 建置檔語法錯誤的診斷網址為 `file:///C:/…/專案/`，含尾斜線。主程式分頁保持開啟，在記憶體修正字串指派的錯誤，另加入將布林值指派給整數的錯誤。修正磁碟上的建置檔並同步後，原分頁仍有未儲存修改，磁碟上的 Java 檔案未變。Flymake 自動列出 `var` 和新增的型別錯誤，跨模組定義查詢恢復。
+- Kotlin DSL 的根建置檔含 `val broken: Int = false`，提示包含檔名、第一行與布林值不符 `Int` 的原因。另一輪使用不存在的 Gradle 外掛，提示包含 `lab.nonexistent`、版本 `0.0.1` 及找不到外掛的說明。兩輪都收到根建置檔及根目錄的通知。
+
+前兩輪的 daemon 都收到指定的唯讀相依快取。後三輪未指定，建置腳本確認 `GRADLE_RO_DEP_CACHE` 不存在。六個 daemon 都因閒置退出。十二份 JVM 記錄的 TLSHandshake 皆為零，可辨認的 IP 只有 `127.0.0.1`。各輪服務日誌均有 `UnknownHostException: services.gradle.org`。

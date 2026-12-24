@@ -1043,7 +1043,7 @@
   "略過非本機、專案外、跳脫與其他檔案的診斷，不開啟文件。"
   (tf-jl-maven
     (let* ((server (tf-jl-loaded root))
-           (prefix (eglot-path-to-uri root))
+           (prefix (concat (eglot-path-to-uri root) "/"))
            (files (buffer-list)))
       (dolist (uri (list "file://example.org/share/pom.xml" "https://example.org/pom.xml"
                          (eglot-path-to-uri (expand-file-name tf-jl-pom base))
@@ -1853,6 +1853,702 @@
       (tf-jl-record
         (tf-jl-answer (tf-jl-sources root))
         (tf-jl-reopened server)))))
+
+(defconst tf-jl-g-home "工具 Gradle 8.5" "分發目錄名。")
+(defconst tf-jl-g-build "build.gradle" "根建置檔名。")
+(defconst tf-jl-g-settings "settings.gradle" "根設定檔名。")
+(defconst tf-jl-g-props "gu/gradle.properties" "使用者設定檔的相對路徑。")
+(defconst tf-jl-g-data "GRADLE_RO_DEP_CACHE" "核准的唯讀相依快取。")
+(defconst tf-jl-g-nature "org.eclipse.buildship.core.gradleprojectnature" "Gradle 專案性質。")
+(defconst tf-jl-g-loading "正在匯入 Gradle" "等待通知或核對中。")
+(defconst tf-jl-g-included "已納入 Gradle 專案" "目前文件已可查詢。")
+(defconst tf-jl-g-missing "Unresolved dependency: lab:tools:1.0" "缺少相依套件。")
+(defconst tf-jl-g-failure "The supplied phased action failed with an exception." "匯入失敗。")
+(defconst tf-jl-g-reason "Plugin 'lab' not found" "具體失敗原因。")
+(defconst tf-jl-g-pending "Gradle 工作可能仍在進行" "停止時的背景工作提示。")
+
+(defmacro tf-jl-gradle (&rest body)
+  "在隔離專案內以已核准的 Gradle 選項執行 BODY。"
+  (declare (indent 0))
+  `(tf-jl
+     (let* ((home (expand-file-name tf-jl-g-home base))
+            (deps (expand-file-name "唯讀 副本" base))
+            (item (make-traceforge-gradle-option
+                   :root root :java java :session (traceforge-trust-ui-session)
+                   :home home :cache deps :settings tf-jl-g-settings :build tf-jl-g-build))
+            (traceforge-java-workspace--option item)
+            (traceforge-java-workspace--allowed t)
+            (tf-jl-queries nil) (tf-jl-updates nil)
+            (mock (tf-jl-mock (symbol-function 'jsonrpc-async-request)
+                              (symbol-function 'jsonrpc-notify))))
+       (setq tf-jl-check (append tf-jl-check (list item)))
+       (cl-letf (((symbol-function 'jsonrpc-async-request) (car mock))
+                 ((symbol-function 'jsonrpc-notify) (cadr mock)))
+         ,@body))))
+
+(defun tf-jl-g-connect ()
+  "確認核准後確實建立服務，再等候接管。"
+  (traceforge-java-lsp-start)
+  (should (or (traceforge-service-owner) (error "未建立 Gradle 服務。%s" (traceforge-java-lsp-server))))
+  (tf-jl-until (lambda () (eglot-managed-p)))
+  (eglot-current-server))
+
+(defun tf-jl-g-ask ()
+  "模擬初次就緒。"
+  (let ((server (tf-jl-g-connect)))
+    (tf-jl-signal server tf-jl-started)
+    (should (= 1 (length tf-jl-queries)))
+    server))
+
+(defun tf-jl-g-sources (path)
+  "回報 Gradle 來源 PATH。"
+  (plist-put (tf-jl-sources path) :org.eclipse.jdt.ls.core.natureIds (vector tf-jl-g-nature)))
+
+(defun tf-jl-g-loaded (root)
+  "確認 ROOT 已納入。"
+  (let ((server (tf-jl-g-ask)))
+    (tf-jl-answer (tf-jl-g-sources root))
+    (should (eq server (traceforge-java-lsp-server)))
+    server))
+
+(defun tf-jl-g-error (server path text)
+  "向 SERVER 回報 PATH 的錯誤 TEXT，nil 表示清除。"
+  (tf-jl-publish server (eglot-path-to-uri path) (if text (vector (list :severity 1 :message text)) [])))
+
+(defun tf-jl-g-hint (expected)
+  "確認匯入提示含 EXPECTED。"
+  (should (string-search expected (or (traceforge-java-lsp-import-status) ""))))
+
+(defun tf-jl-g-blocked (expected)
+  "匯入提示和查詢都含 EXPECTED。"
+  (tf-jl-g-hint expected)
+  (should (stringp (traceforge-java-lsp-server)))
+  (should (string-search expected (traceforge-java-lsp-server))))
+
+(ert-deftest tf-jl-g-denied ()
+  "攔下過期的許可，不能誤稱 Maven。"
+  (tf-jl-gradle
+    (setq traceforge-java-workspace--allowed nil)
+    (tf-jl-denied "Gradle 許可")
+    (should-not (file-exists-p (expand-file-name tf-jl-prefix user-emacs-directory)))))
+
+(ert-deftest tf-jl-g-key ()
+  "快取鍵精確包含正規化路徑、設定與建置檔名，與舊模式分開。"
+  (tf-jl-gradle
+    (let* ((parts (list (directory-file-name root) jdk "gradle" home deps tf-jl-g-settings tf-jl-g-build))
+           (bytes (encode-coding-string (downcase (string-join parts "\n")) 'utf-8-unix))
+           (key (substring (secure-hash 'sha256 bytes) 0 24))
+           (cache (traceforge-java-lsp--cache root jdk item))
+           (maven (make-traceforge-maven-option :repository deps)))
+      (should (equal cache (expand-file-name (concat tf-jl-prefix key) user-emacs-directory)))
+      (should-not (equal cache (traceforge-java-lsp--cache root jdk)))
+      (should-not (equal cache (traceforge-java-lsp--cache root jdk maven)))
+      (setf (traceforge-gradle-option-home item) (upcase home)
+            (traceforge-gradle-option-cache item) (concat deps "/"))
+      (should (equal cache (traceforge-java-lsp--cache root jdk item))))))
+
+(ert-deftest tf-jl-g-key-empty ()
+  "無根建置檔及相依快取時保留兩個空欄位。"
+  (tf-jl-gradle
+    (setf (traceforge-gradle-option-build item) nil (traceforge-gradle-option-cache item) nil)
+    (let* ((parts (list (directory-file-name root) jdk "gradle" home "" tf-jl-g-settings ""))
+           (bytes (encode-coding-string (downcase (string-join parts "\n")) 'utf-8-unix)))
+      (should (equal (file-name-nondirectory (traceforge-java-lsp--cache root jdk item))
+                     (substring (secure-hash 'sha256 bytes) 0 24))))))
+
+(ert-deftest tf-jl-g-env ()
+  "只傳入核准路徑，不繼承任何啟動選項。"
+  (tf-jl-gradle
+    (dolist (name (append tf-jl-poison (list tf-jl-g-data "GRADLE_OPTS" "GRADLE_HOME")))
+      (setenv name "forbidden"))
+    (tf-jl-g-connect)
+    (let ((process-environment tf-jl-env)
+          (locale-coding-system (intern (format "cp%d" w32-ansi-code-page)))
+          (cache (tf-jl-cache-dir)))
+      (should (equal (getenv tf-jl-g-data) deps))
+      (should (equal (getenv "GRADLE_HOME") home))
+      (should (equal (getenv "GRADLE_USER_HOME") (expand-file-name "gu" cache)))
+      (should-not (getenv "GRADLE_OPTS"))
+      (dolist (key (remove "JAVA_TOOL_OPTIONS" (remove "GRADLE_USER_HOME" tf-jl-poison)))
+        (should-not (getenv key)))
+      (should (equal (getenv "JAVA_TOOL_OPTIONS")
+                     (format "\"-Duser.home=%s/home\" \"-Djava.io.tmpdir=%s/tmp\" \"-Djdk.net.hosts.file=%s/offline.hosts\""
+                             cache cache cache)))
+      (should (eq t (tf-jl-owner (expand-file-name tf-jl-guard cache))))
+      (should (file-regular-p (expand-file-name tf-jl-record cache)))
+      (should (equal tf-jl-loopback (tf-jl-hosts-read (expand-file-name tf-jl-hosts cache))))
+      (should-not (file-exists-p (expand-file-name tf-jl-user cache))))))
+
+(ert-deftest tf-jl-g-no-deps ()
+  "未核准相依快取時不傳個人快取。"
+  (tf-jl-gradle
+    (setenv tf-jl-g-data "forbidden")
+    (setf (traceforge-gradle-option-cache item) nil)
+    (tf-jl-g-connect)
+    (let ((process-environment tf-jl-env)) (should-not (getenv tf-jl-g-data)))))
+
+(ert-deftest tf-jl-g-properties ()
+  "重啟前覆寫可能殘留的設定。"
+  (tf-jl-gradle
+    (tf-jl-g-connect)
+    (let* ((cache (tf-jl-cache-dir))
+           (file (expand-file-name tf-jl-g-props cache))
+           (expected (concat "org.gradle.daemon.idletimeout=15000\n"
+                             "org.gradle.java.installations.auto-download=false\n"
+                             "org.gradle.java.installations.auto-detect=false\n"
+                             "org.gradle.workers.max=2\norg.gradle.jvmargs=-Xmx1G\n")))
+      (should (equal expected (tf-jl-hosts-read file)))
+      (traceforge-java-lsp-stop)
+      (with-temp-file file (insert "org.gradle.workers.max=5"))
+      (tf-jl-g-connect)
+      (should (equal expected (tf-jl-hosts-read file))))))
+
+(ert-deftest tf-jl-g-unwritable ()
+  "無法發布 Gradle 設定時不啟動。"
+  (tf-jl-gradle
+    (make-directory (expand-file-name tf-jl-g-props (traceforge-java-lsp--cache root jdk item)) t)
+    (tf-jl-denied "gradle.properties")))
+
+(ert-deftest tf-jl-g-unrepresentable ()
+  "不能用系統字碼頁傳遞相依快取就不啟動。"
+  (tf-jl-gradle
+    (let ((check (symbol-function 'traceforge-workspace-coding)))
+      (cl-letf (((symbol-function 'traceforge-workspace-coding)
+                 (lambda (paths) (unless (member deps paths) (funcall check paths)))))
+        (tf-jl-denied "字碼頁")))))
+
+(ert-deftest tf-jl-g-init ()
+  "根建置檔與目前文件各一個，保留 Java 查詢設定。"
+  (tf-jl-gradle
+    (tf-jl-g-connect)
+    (let* ((packet (tf-jl-packet log "initialize"))
+           (opts (plist-get packet :initializationOptions))
+           (settings (plist-get (plist-get opts :settings) :java)))
+      (should (member "-Djava.import.generatesMetadataFilesAtProjectRoot=false" (car tf-jl-commands)))
+      (should (equal (plist-get opts :projectConfigurations)
+                     (vector (eglot-path-to-uri (expand-file-name tf-jl-g-build root)))))
+      (should (equal (plist-get opts :triggerFiles) (vector (eglot-path-to-uri buffer-file-name))))
+      (should (eq (plist-get (plist-get opts :extendedClientCapabilities) :classFileContentsSupport) t))
+      (should (eq (plist-get (plist-get settings :signatureHelp) :enabled) t))
+      (should (equal "projectOnly" (plist-get (plist-get settings :search) :scope)))
+      (should (equal [] (plist-get (plist-get settings :project) :referencedLibraries)))
+      (should (eq :false (plist-get (plist-get settings :telemetry) :enabled))))))
+
+(ert-deftest tf-jl-g-config ()
+  "初始化與設定回覆固定同一份離線 Gradle 組態。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-connect))
+           (cache (tf-jl-cache-dir))
+           (opts (plist-get (tf-jl-packet log "initialize") :initializationOptions))
+           (settings (plist-get (plist-get opts :settings) :java))
+           (reply (eglot-handle-request server 'workspace/configuration :items [(:section "java")]))
+           (imports (plist-get settings :import))
+           (gradle (plist-get imports :gradle))
+           (ls (plist-get (plist-get settings :jdt) :ls))
+           (maven (plist-get imports :maven)))
+      (should (eq (plist-get maven :enabled) :false))
+      (should (eq (plist-get gradle :enabled) t))
+      (should-not (plist-member gradle :version))
+      (should (equal home (plist-get gradle :home)))
+      (should (equal jdk (plist-get (plist-get gradle :java) :home)))
+      (should (equal (expand-file-name "gu" cache) (plist-get (plist-get gradle :user) :home)))
+      (should (equal ["--offline"] (plist-get gradle :arguments)))
+      (should (equal ["-Xmx1G"] (plist-get gradle :jvmArguments)))
+      (dolist (key '(:wrapper :annotationProcessing))
+        (should (eq :false (plist-get (plist-get gradle key) :enabled))))
+      (dolist (tool (list maven gradle))
+        (should (eq t (plist-get (plist-get tool :offline) :enabled))))
+      (dolist (key '(:androidSupport :protobufSupport :aspectjSupport :kotlinSupport
+                     :groovySupport :scalaSupport))
+        (should (eq :false (plist-get (plist-get ls key) :enabled))))
+      (should (eq :false (plist-get (plist-get settings :autobuild) :enabled)))
+      (should (equal "disabled" (plist-get (plist-get settings :configuration) :updateBuildConfiguration)))
+      (dolist (key '(:updateSnapshots :downloadSources))
+        (should (eq :false (plist-get (plist-get settings :maven) key))))
+      (should (equal (vector settings)
+                     (json-parse-string (jsonrpc--json-encode reply) :object-type 'plist))))))
+
+(ert-deftest tf-jl-g-wait ()
+  "握手後等候 ServiceReady，禁止提早查詢或同步。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-connect)))
+      (tf-jl-signal server tf-jl-status)
+      (should (eq 'starting (traceforge-java-lsp-status)))
+      (tf-jl-g-blocked tf-jl-g-loading)
+      (should-not tf-jl-queries)
+      (should-error (traceforge-java-lsp-import-reload) :type 'user-error)
+      (should-not tf-jl-updates))))
+
+(ert-deftest tf-jl-g-in-scope ()
+  "Windows 路徑和 Gradle 性質相符才交付服務。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (should (eq (traceforge-java-lsp-status) 'ready))
+    (should (equal (traceforge-java-lsp-import-status) tf-jl-g-included))))
+
+(ert-deftest tf-jl-g-wrong-nature ()
+  "不能接受只有 Maven 性質的文件。"
+  (tf-jl-gradle
+    (tf-jl-g-ask)
+    (tf-jl-answer (tf-jl-sources root))
+    (tf-jl-g-blocked "不屬於已匯入的 Gradle")))
+
+(ert-deftest tf-jl-g-wrong-folder ()
+  "相同前綴不代表在來源目錄內。"
+  (tf-jl-gradle
+    (tf-jl-g-ask)
+    (tf-jl-answer (tf-jl-g-sources (expand-file-name "Main" root)))
+    (tf-jl-g-blocked "不屬於已匯入的 Gradle")))
+
+(ert-deftest tf-jl-g-unknown ()
+  "服務無法確認檔案歸屬時提示核對根設定檔。"
+  (tf-jl-gradle
+    (tf-jl-g-ask)
+    (funcall (plist-get (nth 2 (car tf-jl-queries)) :error-fn) tf-jl-absent)
+    (tf-jl-g-blocked "無法確認 Gradle")
+    (tf-jl-g-hint "根設定檔")))
+
+(defun tf-jl-g-expect-update (server path)
+  "向 SERVER 重新載入，核對只送一份 PATH。"
+  (let ((uri (eglot-path-to-uri path)))
+    (traceforge-java-lsp-import-reload)
+    (should (equal (list (list server (list :identifiers (vector (list :uri uri))))) tf-jl-updates))
+    (tf-jl-g-blocked tf-jl-g-loading)
+    (should-error (traceforge-java-lsp-import-reload) :type 'user-error)
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-g-kts ()
+  "使用根 Kotlin 建置檔初始化與同步，狀態回報後再核對。"
+  (tf-jl-gradle
+    (setf (traceforge-gradle-option-build item) "build.gradle.kts"
+          (traceforge-gradle-option-settings item) "settings.gradle.kts")
+    (let* ((server (tf-jl-g-loaded root))
+           (path (expand-file-name "build.gradle.kts" root))
+           (opts (plist-get (tf-jl-packet log "initialize") :initializationOptions)))
+      (should (equal (plist-get opts :projectConfigurations) (vector (eglot-path-to-uri path))))
+      (tf-jl-g-expect-update server path)
+      (tf-jl-signal server tf-jl-status)
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-g-settings-only ()
+  "無根建置檔時使用根設定檔，診斷到達後開始核對一次。"
+  (tf-jl-gradle
+    (setf (traceforge-gradle-option-build item) nil)
+    (let* ((server (tf-jl-g-loaded root))
+           (path (expand-file-name tf-jl-g-settings root))
+           (opts (plist-get (tf-jl-packet log "initialize") :initializationOptions)))
+      (should (equal (plist-get opts :projectConfigurations) (vector (eglot-path-to-uri path))))
+      (tf-jl-g-expect-update server path)
+      (tf-jl-g-error server path nil)
+      (tf-jl-g-error server path nil)
+      (should (= 2 (length tf-jl-queries)))
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-g-recheck ()
+  "重查中不能再次同步，許可失效不發通知。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check) (lambda (fn) (setq deliver fn))))
+        (traceforge-java-lsp-import-reload)
+        (should (string-search "Gradle" (error-message-string
+                                         (should-error (traceforge-java-lsp-import-reload)
+                                                       :type 'user-error))))
+        (setq traceforge-java-workspace--allowed nil)
+        (funcall deliver nil "請再確認 Gradle")
+        (should-not tf-jl-updates)
+        (tf-jl-obsolete server (list first))))))
+
+(ert-deftest tf-jl-g-to-pure ()
+  "根標記消失後不讓純 Java 加入舊 Gradle 連線。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (setq tf-jl-check (seq-take tf-jl-check 4)
+            traceforge-java-workspace--option nil
+            second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second))
+      (should-not (traceforge-java-lsp-import-status)))))
+
+(ert-deftest tf-jl-g-from-pure ()
+  "載入 Gradle 時舊純 Java 連線失效，提示不提 Maven。"
+  (tf-jl-gradle
+    (let ((old tf-jl-check) server)
+      (setq tf-jl-check (seq-take old 4) server (tf-jl-ready))
+      (setq tf-jl-check old second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second))
+      (should-not (string-search "Maven" (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-g-to-maven ()
+  "Gradle 改用 Maven 時不沿用舊連線。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root))
+          (new (make-traceforge-maven-option :root root :repository deps
+                                             :session (traceforge-trust-ui-session))))
+      (setq traceforge-java-workspace--option new
+            tf-jl-check (append (seq-take tf-jl-check 4) (list new))
+            second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second)))))
+
+(ert-deftest tf-jl-g-stop ()
+  "只有共用停止能停止 Gradle，Maven 介面視為沒有連線。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (should-not (traceforge-java-lsp-maven-status))
+      (should-error (traceforge-java-lsp-maven-reload) :type 'user-error)
+      (traceforge-java-lsp-maven-stop)
+      (should-not tf-jl-updates)
+      (should (eq server (traceforge-java-lsp-server)))
+      (traceforge-java-lsp-import-stop)
+      (should-not (jsonrpc-running-p server))
+      (should-not (traceforge-java-lsp-import-status)))))
+
+(ert-deftest tf-jl-g-maven ()
+  "共用介面可查詢、同步與停止 Maven。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (should (equal tf-jl-included (traceforge-java-lsp-import-status)))
+      (traceforge-java-lsp-import-reload)
+      (should (equal tf-jl-loading (traceforge-java-lsp-import-status)))
+      (should (= 1 (length tf-jl-updates)))
+      (traceforge-java-lsp-import-stop)
+      (should-not (jsonrpc-running-p server)))))
+
+(ert-deftest tf-jl-g-pure ()
+  "共用介面拒絕同步純 Java，停用匯入也不影響純 Java。"
+  (tf-jl
+    (let ((server (tf-jl-ready)))
+      (should-error (traceforge-java-lsp-import-reload) :type 'user-error)
+      (should-not (traceforge-java-lsp-import-status))
+      (traceforge-java-lsp-import-stop)
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(defun tf-jl-g-stop-warning ()
+  "停止 Java，檢查當次是否提示仍在進行。"
+  (let ((pos (with-current-buffer "*Messages*" (point-max))))
+    (traceforge-java-lsp-stop)
+    (with-current-buffer "*Messages*"
+      (save-excursion
+        (goto-char pos)
+        (search-forward tf-jl-g-pending nil t)))))
+
+(ert-deftest tf-jl-g-timeout ()
+  "逾時不殺服務，之後撤銷信任仍提示。"
+  (tf-jl-gradle
+    (should (equal 180 traceforge-java-lsp--gradle-timeout))
+    (let* ((traceforge-java-lsp--gradle-timeout 0.1)
+           (server (tf-jl-g-connect)))
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-import-status) ""))))
+      (should (jsonrpc-running-p server))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should (tf-jl-g-stop-warning))
+      (should-not (jsonrpc-running-p server)))))
+
+(ert-deftest tf-jl-g-reload-timeout ()
+  "同步等候逾時後仍可接受通知，完成後停止不提示。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root))
+          (traceforge-java-lsp--gradle-timeout 0.1))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-import-status) ""))))
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq server (traceforge-java-lsp-server)))
+      (should-not (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-revoked ()
+  "撤銷信任後不能套用遲來的設定查詢。"
+  (tf-jl-gradle
+    (tf-jl-g-ask)
+    (traceforge-trust-update (list (cons root 'preview)))
+    (tf-jl-answer (tf-jl-g-sources root))
+    (should-not (traceforge-java-lsp-import-status))
+    (should (string-search "信任" (traceforge-java-lsp-server)))))
+
+(ert-deftest tf-jl-g-missing ()
+  "未開啟的根建置檔出現缺件時保留導覽，不補送。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (path (expand-file-name tf-jl-g-build root)))
+      (tf-jl-record
+        (tf-jl-g-error server path tf-jl-g-missing)
+        (tf-jl-g-hint "Gradle 缺件")
+        (tf-jl-g-hint "lab:tools:1.0")
+        (tf-jl-g-hint "TRACEFORGE_GRADLE_DEPENDENCY_CACHE")
+        (should (eq 'ready (traceforge-java-lsp-status)))
+        (should (eq server (traceforge-java-lsp-server)))
+        (tf-jl-g-error server path nil)
+        (tf-jl-g-hint tf-jl-g-included)
+        (should-not tf-jl-signals)))))
+
+(ert-deftest tf-jl-g-startup ()
+  "路徑太長時仍顯示腳本行號，單行且限制篇幅。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (tf-jl-g-error server root (concat tf-jl-g-failure "\n" (make-string 520 ?x)
+                                        "\nstartup failed:\nbuild.gradle: 1: Unexpected input\t"
+                                        (make-string 500 ?y)))
+      (tf-jl-g-blocked "Gradle 匯入失敗")
+      (tf-jl-g-blocked "build.gradle: 1: Unexpected input")
+      (let ((text (traceforge-java-lsp-import-status)))
+        (should-not (string-match-p "[\n\r\t]" text))
+        (should-not (string-search (make-string 10 ?x) text))
+        (should (< (length text) 520))))))
+
+(ert-deftest tf-jl-g-plugin ()
+  "沒有編譯錯誤段落時去掉固定前言，先列具體錯誤與無法確認的原因。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-ask)))
+      (tf-jl-g-error server root (concat tf-jl-g-failure "\n" tf-jl-g-reason))
+      (tf-jl-answer nil)
+      (tf-jl-g-blocked tf-jl-g-reason)
+      (tf-jl-g-hint "無法確認 Gradle")
+      (should-not (string-search tf-jl-g-failure (traceforge-java-lsp-import-status))))))
+
+(ert-deftest tf-jl-g-empty-detail ()
+  "只有失敗前言時仍判定為匯入失敗。"
+  (tf-jl-gradle
+    (tf-jl-g-error (tf-jl-g-loaded root) root tf-jl-g-failure)
+    (tf-jl-g-blocked tf-jl-g-failure)))
+
+(ert-deftest tf-jl-g-separate ()
+  "同目錄不同診斷各自記錄，清掉根錯誤時保留缺件。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root)) (path (expand-file-name tf-jl-g-build root)))
+      (tf-jl-g-error server root tf-jl-g-failure)
+      (tf-jl-publish server (eglot-path-to-uri path)
+                     (vector (list :severity 1 :message "次要")
+                             (list :severity 2 :message tf-jl-g-failure)
+                             (list :severity 1 :message tf-jl-g-missing)))
+      (tf-jl-g-blocked "Gradle 匯入失敗")
+      (tf-jl-g-error server root nil)
+      (tf-jl-g-hint tf-jl-g-missing)
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-g-nested ()
+  "子模組不需要自備建置檔即可顯示根問題，同類以最近一層為先。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root))
+           (child (expand-file-name "app/" root))
+           (path (expand-file-name "build.gradle.kts" child)))
+      (make-directory child)
+      (setq second (tf-jl-open child tf-jl-peer))
+      (tf-jl-g-connect)
+      (tf-jl-answer (tf-jl-g-sources child))
+      (tf-jl-g-error server (expand-file-name tf-jl-g-settings root) tf-jl-g-missing)
+      (tf-jl-g-hint tf-jl-g-missing)
+      (tf-jl-g-error server path "Unresolved dependency: app:other:2")
+      (tf-jl-g-hint "app:other:2")
+      (with-current-buffer first (tf-jl-g-hint tf-jl-g-missing))
+      (tf-jl-g-error server root tf-jl-g-failure)
+      (tf-jl-g-blocked tf-jl-g-failure)
+      (with-current-buffer first (tf-jl-g-blocked tf-jl-g-failure)))))
+
+(ert-deftest tf-jl-g-child-failure ()
+  "子模組錯誤不阻擋根目錄文件。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root))
+           (child (expand-file-name "app/" root)))
+      (make-directory child)
+      (tf-jl-g-error server (expand-file-name tf-jl-g-build child) tf-jl-g-failure)
+      (setq second (tf-jl-open child tf-jl-peer))
+      (tf-jl-g-connect)
+      (tf-jl-answer (tf-jl-g-sources child))
+      (tf-jl-g-blocked tf-jl-g-failure)
+      (with-current-buffer first (should (eq server (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-g-uri ()
+  "略過非本機、跳脫、其他專案、非根設定檔及 POM，不開檔。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (prefix (concat (eglot-path-to-uri root) "/")) (files (buffer-list)))
+      (dolist (uri (list "file://host/dir/build.gradle" "https://host/settings.gradle"
+                         (eglot-path-to-uri base) (eglot-path-to-uri (expand-file-name tf-jl-g-build base))
+                         (concat prefix "%2e%2e/build.gradle") (concat prefix "%5cbuild.gradle")
+                         (concat prefix "/build.gradle") (concat prefix "bad%3a/build.gradle")
+                         (concat prefix "app/settings.gradle") (concat prefix "notbuild.gradle")
+                         (concat prefix tf-jl-pom)))
+        (tf-jl-publish server uri (vector (list :severity 1 :message tf-jl-g-failure))))
+      (tf-jl-g-hint tf-jl-g-included)
+      (should-not (seq-find (lambda (b) (and (buffer-file-name b) (not (memq b files))))
+                            (buffer-list))))))
+
+(ert-deftest tf-jl-g-other ()
+  "一般錯誤保留導覽，清空時移除提示。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (tf-jl-g-error server root "其他錯誤")
+      (tf-jl-g-hint "其他錯誤")
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-g-error server root nil)
+      (tf-jl-g-hint tf-jl-g-included))))
+
+(defun tf-jl-g-reopened (server)
+  "確認只向 SERVER 補送一次，內容來自緩衝區。"
+  (should (equal (mapcar #'car tf-jl-signals) (list tf-jl-close-signal tf-jl-open-signal)))
+  (dolist (entry tf-jl-signals)
+    (should (eq server (cadr entry)))
+    (should (equal tf-jl-g-loading (nth 3 entry))))
+  (should (equal (plist-get (nth 2 (cadr tf-jl-signals)) :text) (buffer-string)))
+  (should (eq server (traceforge-java-lsp-server))))
+
+(ert-deftest tf-jl-g-dirty ()
+  "同步先清除根目錄錯誤，核對成功後只補送一次最新未儲存內容。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-ask)) (file buffer-file-name))
+      (tf-jl-g-error server root tf-jl-g-failure)
+      (tf-jl-answer nil)
+      (unwind-protect
+          (tf-jl-record
+            (insert "// 尚未儲存\n")
+            (traceforge-java-lsp-import-reload)
+            (tf-jl-g-error server root nil)
+            (should-not tf-jl-signals)
+            (tf-jl-answer (tf-jl-g-sources root))
+            (tf-jl-g-reopened server)
+            (tf-jl-signal server tf-jl-status)
+            (tf-jl-answer (tf-jl-g-sources root))
+            (tf-jl-g-reopened server)
+            (should (buffer-modified-p))
+            (with-temp-buffer
+              (insert-file-contents file)
+              (should (equal (buffer-string) "class Test {}\n"))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest tf-jl-g-cleared-last ()
+  "先確認來源時仍受阻，清除所有阻擋錯誤後只補送一次。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-ask)) (path (expand-file-name tf-jl-g-settings root)))
+      (tf-jl-record
+        (tf-jl-g-error server root tf-jl-g-failure)
+        (tf-jl-g-error server path tf-jl-g-failure)
+        (tf-jl-answer (tf-jl-g-sources root))
+        (tf-jl-g-error server root nil)
+        (tf-jl-g-blocked tf-jl-g-failure)
+        (should-not tf-jl-signals)
+        (tf-jl-g-error server path nil)
+        (tf-jl-g-error server path nil)
+        (tf-jl-g-reopened server)))))
+
+(ert-deftest tf-jl-g-from-maven ()
+  "核准 Gradle 後停止原本的 Maven 服務。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root))
+           (new (make-traceforge-gradle-option :root root :java java :home base
+                                               :session (traceforge-trust-ui-session)
+                                               :settings tf-jl-g-settings))
+           (traceforge-java-workspace--option new)
+           (traceforge-java-workspace--allowed t))
+      (setq permit nil tf-jl-check (append (seq-take tf-jl-check 4) (list new))
+            second (tf-jl-open root tf-jl-peer))
+      (traceforge-java-lsp-start)
+      (tf-jl-obsolete server (list first second))
+      (should-not (string-search "Maven 許可" (traceforge-java-lsp-server))))))
+
+(ert-deftest tf-jl-g-busy ()
+  "無法取得 Gradle 快取鎖時不寫設定或啟動。"
+  (tf-jl-gradle
+    (let ((cache (traceforge-java-lsp--cache root jdk item)))
+      (cl-letf (((symbol-function 'file-locked-p) (lambda (_) "other")))
+        (tf-jl-denied tf-jl-busy))
+      (should-not (file-exists-p (expand-file-name tf-jl-g-props cache))))))
+
+(ert-deftest tf-jl-g-reload-stop ()
+  "同步尚未回報就停止時留下提示，遲到的通知無效。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (traceforge-java-lsp-import-reload)
+      (should (tf-jl-g-stop-warning))
+      (tf-jl-signal server tf-jl-status)
+      (should (= 1 (length tf-jl-queries)))
+      (should-not (traceforge-java-lsp-import-status)))))
+
+(ert-deftest tf-jl-g-root-uri ()
+  "根網址有無結尾斜線都對應同一筆錯誤，同前綴鄰居不算。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (path (directory-file-name root)))
+      (tf-jl-g-error server (concat path "x") tf-jl-g-failure)
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-g-error server path tf-jl-g-failure)
+      (tf-jl-g-blocked tf-jl-g-failure)
+      (tf-jl-publish server (concat (eglot-path-to-uri path) "/") [])
+      (should (eq server (traceforge-java-lsp-server))))))
+
+(defconst tf-jl-g-short "C:/TF~1/tmp" "替身回報的短路徑。")
+(defconst tf-jl-g-tmp "-Djava.io.tmpdir=" "JVM 暫存位置參數。")
+
+(ert-deftest tf-jl-g-short-name ()
+  "只有 JDT LS 的暫存參數採用同一目錄的短名，環境仍用長路徑。"
+  (tf-jl-gradle
+    (let* ((user-emacs-directory (expand-file-name "工作 資料/" base))
+           (cache (traceforge-java-lsp--cache root jdk item))
+           (tmp (expand-file-name "tmp" cache))
+           (same (symbol-function 'file-equal-p)) verified)
+      (cl-letf (((symbol-function 'w32-short-file-name)
+                 (lambda (path)
+                   (when (and (equal path tmp) (file-directory-p path)) tf-jl-g-short)))
+                ((symbol-function 'file-equal-p)
+                 (lambda (a b)
+                   (if (and (member tmp (list a b)) (member tf-jl-g-short (list a b)))
+                       (setq verified t)
+                     (funcall same a b)))))
+        (tf-jl-g-connect))
+      (should verified)
+      (should (member (concat tf-jl-g-tmp tf-jl-g-short) (car tf-jl-commands)))
+      (should-not (member (concat tf-jl-g-tmp tmp) (car tf-jl-commands)))
+      (let ((process-environment tf-jl-env)
+            (locale-coding-system (intern (format "cp%d" w32-ansi-code-page))))
+        (should (equal tmp (getenv "TMP")))
+        (should (string-search (concat tf-jl-g-tmp tmp) (getenv "JAVA_TOOL_OPTIONS")))))))
+
+(defun tf-jl-g-short-reject (name)
+  "短名 NAME 無法確認時不得啟動。"
+  (tf-jl-gradle
+    (let* ((user-emacs-directory (expand-file-name "工作 資料/" base))
+           (tmp (expand-file-name "tmp" (traceforge-java-lsp--cache root jdk item)))
+           (same (symbol-function 'file-equal-p)))
+      (cl-letf (((symbol-function 'w32-short-file-name) (lambda (_) name))
+                ((symbol-function 'file-equal-p)
+                 (lambda (a b)
+                   (if (member name (list a b))
+                       (equal name "C:/TF TMP/tmp")
+                     (funcall same a b)))))
+        (tf-jl-denied "短檔名")
+        (should (string-search tmp (traceforge-java-lsp-server)))))))
+
+(ert-deftest tf-jl-g-short-none ()
+  "無短名不改用其他目錄。"
+  (tf-jl-g-short-reject nil))
+
+(ert-deftest tf-jl-g-short-space ()
+  "短名仍含空白時不啟動。"
+  (tf-jl-g-short-reject "C:/TF TMP/tmp"))
+
+(ert-deftest tf-jl-g-short-different ()
+  "短名不能指向其他目錄。"
+  (tf-jl-g-short-reject tf-jl-g-short))
+
+(ert-deftest tf-jl-g-no-space ()
+  "暫存位置沒有空白時使用完整名稱。"
+  (tf-jl-gradle
+    (let ((user-emacs-directory "C:/Data/"))
+      (cl-letf (((symbol-function 'w32-short-file-name) (lambda (_) (error "不需要短名"))))
+        (should (member (concat tf-jl-g-tmp
+                                (expand-file-name "tmp" (traceforge-java-lsp--cache root jdk item)))
+                        (traceforge-java-lsp--command tf-jl-check)))))))
+
+(ert-deftest tf-jl-g-maven-space ()
+  "Maven 快取有空白時也不改用短名或設定 JAVA_TOOL_OPTIONS。"
+  (tf-jl-maven
+    (let ((user-emacs-directory (expand-file-name "工作 資料/" base)))
+      (setenv "JAVA_TOOL_OPTIONS" "forbidden")
+      (tf-jl-connect)
+      (should (member (concat tf-jl-g-tmp (expand-file-name "tmp" (tf-jl-cache-dir)))
+                      (car tf-jl-commands)))
+      (let ((process-environment tf-jl-env))
+        (should-not (getenv "JAVA_TOOL_OPTIONS"))))))
 
 (defun tf-jl-run ()
   "在 Windows 原生視窗執行 Java 服務測試。"

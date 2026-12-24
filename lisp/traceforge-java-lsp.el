@@ -17,13 +17,22 @@
   "將已核准的 PATH 轉成不帶結尾分隔符的小寫路徑。"
   (downcase (directory-file-name (subst-char-in-string ?\\ ?/ path))))
 
+(defun traceforge-java-lsp--key-fields (item)
+  "回傳 ITEM 在工作區與 JDK 之後的快取識別欄位。"
+  (cond
+   ((traceforge-gradle-option-p item)
+    (let ((cache (traceforge-gradle-option-cache item)))
+      (list "gradle" (traceforge-java-lsp--path (traceforge-gradle-option-home item))
+            (if cache (traceforge-java-lsp--path cache) "")
+            (traceforge-gradle-option-settings item) (or (traceforge-gradle-option-build item) ""))))
+   (item
+    (list "maven" (traceforge-java-lsp--path (traceforge-maven-option-repository item))
+          (or (traceforge-maven-option-mirror item) "")))))
+
 (defun traceforge-java-lsp--cache (root jdk &optional item)
   "依 ROOT 與 JDK 區分快取。省略 ITEM 時使用原來的純 Java 快取。"
   (let* ((base (mapcar #'traceforge-java-lsp--path (list root jdk)))
-         (extra (when item
-                  (list "maven" (traceforge-java-lsp--path (traceforge-maven-option-repository item))
-                        (or (traceforge-maven-option-mirror item) ""))))
-         (key (string-join (append base extra) "\n"))
+         (key (string-join (append base (traceforge-java-lsp--key-fields item)) "\n"))
          (hash (secure-hash 'sha256 (encode-coding-string key 'utf-8-unix))))
     (expand-file-name (concat traceforge-java-lsp--prefix (substring hash 0 24))
                       user-emacs-directory)))
@@ -128,9 +137,9 @@
   ((phase :initform 'initial :documentation "尚未收到初次就緒或重新載入的通知時為非 nil。")
    (recheck :initform nil :documentation "重新載入前正在等待的工作區檢查。")
    (repairs :initform (make-hash-table :weakness 'key) :documentation "依緩衝區記錄待補送的檔名與進度。")
-   (problems :initform (make-hash-table :test #'equal) :documentation "依模組目錄記錄 POM 問題。")
+   (problems :initform (make-hash-table :test #'equal) :documentation "依模組或診斷路徑記錄建置問題。")
    (deadline :initform nil :documentation "匯入計時器，已逾時為 expired。")
-   (round :initform (make-symbol "import") :documentation "每輪 Maven 來源確認的識別子。"))
+   (round :initform (make-symbol "import") :documentation "每輪建置專案來源確認的識別子。"))
   "受工作台管理的 Eclipse JDT LS。")
 
 (defconst traceforge-java-lsp--settings
@@ -144,24 +153,73 @@
 (defconst traceforge-java-lsp--global "global.xml" "快取內的 Maven 全域設定。")
 (defconst traceforge-java-lsp--user "settings.xml" "快取內的 Maven 使用者設定。")
 
+(defconst traceforge-java-lsp--gradle-user "gu" "Gradle 專用的使用者目錄。")
+
+(defun traceforge-java-lsp--gradle-temp (dir)
+  "只接受與已建立的 DIR 相同且無空白的路徑，避免同步時拆開初始化腳本名稱。"
+  (if (not (string-match-p "[[:space:]]" dir)) dir
+    (or (condition-case nil
+            (when-let* ((short (w32-short-file-name dir))
+                        ((not (string-match-p "[[:space:]]" short)))
+                        ((file-equal-p dir short)))
+              short)
+          (file-error nil))
+        (user-error "Gradle 暫存路徑含空白，且 Windows 未提供可核對的短檔名。%s" dir))))
+
+(defun traceforge-java-lsp--jvm-paths (cache &optional gradle-server)
+  "取得 CACHE 內的隔離設定。GRADLE-SERVER 表示為匯入 Gradle 的 JDT LS 產生命令列。"
+  (let ((tmp (expand-file-name "tmp" cache)))
+    (list (concat "-Duser.home=" (expand-file-name "home" cache))
+          (concat "-Djava.io.tmpdir=" (if gradle-server (traceforge-java-lsp--gradle-temp tmp) tmp))
+          (concat "-Djdk.net.hosts.file=" (expand-file-name traceforge-java-lsp--hosts cache)))))
+
+(defun traceforge-java-lsp--gradle-options (tools cache)
+  "為 TOOLS 指定本機分發版與 CACHE，不讓 Buildship 選用 Wrapper。"
+  (let* ((options (copy-tree traceforge-java-lsp--settings))
+         (imports (plist-get options :import))
+         (gradle (plist-get imports :gradle)))
+    (setf (plist-get gradle :enabled) t
+          (plist-get imports :gradle)
+          (append gradle
+                  (list :home (traceforge-gradle-option-home (nth 4 tools))
+                        :user (list :home (expand-file-name traceforge-java-lsp--gradle-user cache))
+                        :java (list :home (traceforge-java-lsp--jdk tools))
+                        :jvmArguments ["-Xmx1G"]
+                        :arguments ["--offline"]
+                        :annotationProcessing '(:enabled :json-false))))
+    (append options
+            '(:configuration (:updateBuildConfiguration "disabled")
+              :jdt (:ls (:protobufSupport (:enabled :json-false) :androidSupport (:enabled :json-false)
+                         :aspectjSupport (:enabled :json-false) :kotlinSupport (:enabled :json-false)
+                         :groovySupport (:enabled :json-false) :scalaSupport (:enabled :json-false)))))))
+
+(defun traceforge-java-lsp--maven-options (cache)
+  "使用 CACHE 內的兩份離線設定匯入 Maven。"
+  (let ((paths (list :globalSettings (expand-file-name traceforge-java-lsp--global cache)
+                     :userSettings (expand-file-name traceforge-java-lsp--user cache)))
+        (options (copy-tree traceforge-java-lsp--settings)))
+    (setf (plist-get (plist-get (plist-get options :import) :maven) :enabled) t)
+    (append options (list :configuration (list :maven paths :updateBuildConfiguration "disabled")))))
+
 (defun traceforge-java-lsp--options (tools)
   "依 TOOLS 產生初始化和工作區查詢共用的設定。"
   (if (not (nth 4 tools)) traceforge-java-lsp--settings
-    (let* ((cache (traceforge-java-lsp--directory tools))
-           (paths (list :globalSettings (expand-file-name traceforge-java-lsp--global cache)
-                        :userSettings (expand-file-name traceforge-java-lsp--user cache)))
-           (options (copy-tree traceforge-java-lsp--settings)))
-      (setf (plist-get (plist-get (plist-get options :import) :maven) :enabled) t)
-      (append options
-              (list :configuration (list :maven paths :updateBuildConfiguration "disabled")
-                    :maven '(:downloadSources :json-false :updateSnapshots :json-false)
-                    :autobuild '(:enabled :json-false))))))
+    (let ((cache (traceforge-java-lsp--directory tools)))
+      (append (if (traceforge-gradle-option-p (nth 4 tools))
+                  (traceforge-java-lsp--gradle-options tools cache)
+                (traceforge-java-lsp--maven-options cache))
+              '(:maven (:downloadSources :json-false :updateSnapshots :json-false)
+                :autobuild (:enabled :json-false))))))
 
 (defconst traceforge-java-lsp--pom "pom.xml" "Maven 專案描述檔。")
 
-(defun traceforge-java-lsp--pom-uri (root)
-  "取得 ROOT 下唯一要送給服務的根 POM 識別碼。"
-  (eglot-path-to-uri (expand-file-name traceforge-java-lsp--pom root)))
+(defun traceforge-java-lsp--build-uri (tools)
+  "取得 TOOLS 核准的根建置檔 URI，無 Gradle 建置檔時用根設定檔。"
+  (let* ((item (nth 4 tools))
+         (name (if (traceforge-gradle-option-p item)
+                   (or (traceforge-gradle-option-build item) (traceforge-gradle-option-settings item))
+                 traceforge-java-lsp--pom)))
+    (eglot-path-to-uri (expand-file-name name (car tools)))))
 
 (cl-defmethod eglot-initialization-options ((server traceforge-java-server))
   "以 SERVER 已核准的文件和匯入選項啟動 Java 服務。"
@@ -175,7 +233,7 @@
     (list :settings (list :java (traceforge-java-lsp--options tools))
           :extendedClientCapabilities '(:classFileContentsSupport t)
           :projectConfigurations (if (nth 4 tools)
-                                     (vector (traceforge-java-lsp--pom-uri (car tools)))
+                                     (vector (traceforge-java-lsp--build-uri tools))
                                    [])
           :triggerFiles (vector (eglot-path-to-uri buffer-file-name)))))
 
@@ -189,7 +247,7 @@
                      items))))
 
 (defun traceforge-java-lsp--command (tools)
-  "只使用核准的 TOOLS 與 Windows 共用設定啟動 JDT LS。"
+  "使用核准的 TOOLS 與 Windows 共用設定。須先準備環境，才能核對暫存目錄短名。"
   (let* ((cache (traceforge-java-lsp--directory tools))
          (shared (directory-file-name (file-name-directory (nth 3 tools)))))
     (append
@@ -201,11 +259,9 @@
            "-Dosgi.checkConfiguration=true"
            (concat "-Dosgi.sharedConfiguration.area=" shared)
            "-Dosgi.sharedConfiguration.area.readOnly=true"
-           "-Dosgi.configuration.cascaded=true"
-           (concat "-Duser.home=" (expand-file-name "home" cache))
-           (concat "-Djava.io.tmpdir=" (expand-file-name "tmp" cache))
-           (concat "-Djdk.net.hosts.file=" (expand-file-name traceforge-java-lsp--hosts cache))
-           "-Xms128m" "-Xmx1G" "--add-modules=ALL-SYSTEM"
+           "-Dosgi.configuration.cascaded=true")
+     (traceforge-java-lsp--jvm-paths cache (traceforge-gradle-option-p (nth 4 tools)))
+     (list "-Xms128m" "-Xmx1G" "--add-modules=ALL-SYSTEM"
            "--add-opens" "java.base/java.util=ALL-UNNAMED"
            "--add-opens" "java.base/java.lang=ALL-UNNAMED"
            "-jar" (nth 2 tools)
@@ -234,17 +290,43 @@
                        "<mirrorOf>*</mirrorOf><url>https://maven.invalid/</url></mirror></mirrors>"))
              end))))
 
-(defun traceforge-java-lsp--prepare (root cache)
-  "只能在 ROOT 外建立服務專用的 CACHE。啟動前必須持有鎖。"
+(defun traceforge-java-lsp--prepare (root cache gradle)
+  "只能在 ROOT 外建立服務專用的 CACHE。GRADLE 模式在建立子目錄前就要取得鎖。"
   (when (string-prefix-p root (file-name-as-directory cache) t)
     (user-error "Java 快取不可位於專案內"))
   (condition-case err
       (progn
+        (when gradle
+          (make-directory cache t)
+          (traceforge-java-lsp--lock cache))
         (dolist (dir '("c" "d" "home" "tmp"))
           (make-directory (expand-file-name dir cache) t))
-        (traceforge-java-lsp--lock cache))
+        (unless gradle (traceforge-java-lsp--lock cache)))
     (file-error (user-error "無法建立或鎖定 Java 快取。%s" (error-message-string err))))
   (traceforge-java-lsp--write cache traceforge-java-lsp--hosts traceforge-java-lsp--loopback))
+
+(defconst traceforge-java-lsp--properties
+  (concat "org.gradle.daemon.idletimeout=15000\n"
+          "org.gradle.java.installations.auto-download=false\n"
+          "org.gradle.java.installations.auto-detect=false\n"
+          "org.gradle.workers.max=2\n"
+          "org.gradle.jvmargs=-Xmx1G\n")
+  "每次啟動 Gradle 匯入前重設的使用者設定。")
+
+(defun traceforge-java-lsp--gradle-env (cache item)
+  "準備已鎖定的 CACHE，回傳 ITEM 專用的 Gradle 環境變數。"
+  (let ((user (expand-file-name traceforge-java-lsp--gradle-user cache))
+        (home (traceforge-gradle-option-home item))
+        (deps (traceforge-gradle-option-cache item)))
+    (traceforge-service-check-string "Gradle 分發目錄" home)
+    (when deps (traceforge-service-check-string "Gradle 相依快取" deps))
+    (make-directory user t)
+    (traceforge-java-lsp--write user "gradle.properties" traceforge-java-lsp--properties)
+    (append (list (concat "GRADLE_HOME=" home) (concat "GRADLE_USER_HOME=" user)
+                  (concat "JAVA_TOOL_OPTIONS="
+                          (mapconcat (lambda (arg) (concat "\"" arg "\""))
+                                     (traceforge-java-lsp--jvm-paths cache) " ")))
+            (when deps (list (concat "GRADLE_RO_DEP_CACHE=" deps))))))
 
 (defun traceforge-java-lsp--environment (tools)
   "以 TOOLS 的核准位置和專用資料目錄建立 Java 行程環境。"
@@ -263,12 +345,15 @@
                      "PATHEXT=.EXE" "NoDefaultCurrentDirectoryInExePath=1")))
     (traceforge-service-check-string "Java 工作區" root)
     (traceforge-service-check-string "JDK" jdk)
-    (when-let* ((option (nth 4 tools))
+    (when-let* ((option (nth 4 tools)) ((traceforge-maven-option-p option))
                 (repo (traceforge-maven-option-repository option))
                 ((string-search "${" repo)))
       (user-error "Maven 儲存庫 %s 含變數起始符號，請以 TRACEFORGE_MAVEN_REPOSITORY 指定其他儲存庫" repo))
-    (traceforge-java-lsp--prepare root cache)
-    (when-let* ((item (nth 4 tools))) (traceforge-java-lsp--offline cache item))
+    (traceforge-java-lsp--prepare root cache (traceforge-gradle-option-p (nth 4 tools)))
+    (when-let* ((item (nth 4 tools)))
+      (if (traceforge-gradle-option-p item)
+          (setq rows (append rows (traceforge-java-lsp--gradle-env cache item)))
+        (traceforge-java-lsp--offline cache item)))
     (mapcar (lambda (row) (encode-coding-string row coding)) rows)))
 
 (defvar traceforge-java-lsp--pending nil "仍在工作區檢查中的 Java 文件。")
@@ -278,12 +363,22 @@
   (setq traceforge-java-lsp--pending (delq (current-buffer) traceforge-java-lsp--pending))
   (traceforge-java-workspace-cancel))
 
+(defun traceforge-java-lsp--allowed-p (item)
+  "只採用本次信任期間仍有效的 ITEM。"
+  (if (traceforge-gradle-option-p item)
+      (traceforge-java-workspace-allowed-p item)
+    (traceforge-java-workspace-maven-allowed-p item)))
+
+(defun traceforge-java-lsp--expired (item)
+  "說明 ITEM 失效時如何恢復。"
+  (concat (if (traceforge-gradle-option-p item) "Gradle" "Maven") " 許可已失效，請重新載入"))
+
 (defun traceforge-java-lsp--obsolete-p (tools)
   "核對舊連線的許可與新 TOOLS 的匯入模式，檢查失敗時也核對許可。"
   (when-let* ((server (traceforge-java-lsp--current)))
     (let ((item (nth 4 (traceforge-service-tools server))))
-      (or (and item (not (traceforge-java-workspace-maven-allowed-p item)))
-          (and tools (not (eq (null item) (null (nth 4 tools)))))))))
+      (or (and item (not (traceforge-java-lsp--allowed-p item)))
+          (and tools (not (eq (type-of item) (type-of (nth 4 tools)))))))))
 
 (defun traceforge-java-lsp--check (callback)
   "核對服務要使用的許可，再交付給 CALLBACK。"
@@ -293,11 +388,11 @@
      (setq traceforge-java-lsp--pending (delq (current-buffer) traceforge-java-lsp--pending))
      (cond
       ((traceforge-java-lsp--obsolete-p tools)
-       (let ((message (format "%s，請重新載入文件" (or reason "Java 匯入設定或 Maven 許可已變更"))))
+       (let ((message (format "%s，請重新載入文件" (or reason "Java 匯入設定或許可已變更"))))
          (setq traceforge-java-lsp--problem message)
          (traceforge-java-lsp--discard message)))
-      ((and (nth 4 tools) (not (traceforge-java-workspace-maven-allowed-p (nth 4 tools))))
-       (funcall callback nil "Maven 許可已失效，請重新載入"))
+      ((and (nth 4 tools) (not (traceforge-java-lsp--allowed-p (nth 4 tools))))
+       (funcall callback nil (traceforge-java-lsp--expired (nth 4 tools))))
       (t (funcall callback tools reason))))))
 
 (defconst traceforge-java-lsp--profile
@@ -312,13 +407,24 @@
    :hook 'traceforge-java-lsp-state-hook)
   "工作台 Java 分頁的語言服務規格。")
 
-(defvar traceforge-java-lsp--import-timeout 60 "初次匯入或重新載入的等待秒數。")
+(defvar traceforge-java-lsp--import-timeout 60 "Maven 匯入等待秒數。")
+(defvar traceforge-java-lsp--gradle-timeout 180 "Gradle 匯入等待秒數。")
 (defvar traceforge-java-lsp--settings-timeout 10 "單檔來源根查詢的等待秒數。")
 (defvar traceforge-java-lsp--recheck-timeout 15 "重新核對工作區的等待秒數。")
 
-(defconst traceforge-java-lsp--loading "正在匯入 Maven" "查詢受阻時的匯入提示。")
+(defun traceforge-java-lsp--gradle-p (server)
+  "確認 SERVER 使用核准的 Gradle 選項。"
+  (traceforge-gradle-option-p (nth 4 (traceforge-service-tools server))))
 
-(defvar-local traceforge-java-lsp--membership nil "目前文件的 Maven 來源核對。")
+(defun traceforge-java-lsp--label (server)
+  "取得 SERVER 的建置系統名稱。"
+  (if (traceforge-java-lsp--gradle-p server) "Gradle" "Maven"))
+
+(defun traceforge-java-lsp--loading (server)
+  "回傳等待 SERVER 匯入或核對的提示。"
+  (concat "正在匯入 " (traceforge-java-lsp--label server)))
+
+(defvar-local traceforge-java-lsp--membership nil "目前文件的建置專案來源核對。")
 (cl-defstruct traceforge-java-membership
   "ROUND 與 FILE 指出適用範圍。結果尚未回覆時為 nil。"
   round file folder result pending)
@@ -326,7 +432,7 @@
 (defun traceforge-java-lsp--active-p (server)
   "只接收目前信任期間與許可下的 SERVER 回報。"
   (when-let* ((item (nth 4 (traceforge-service-tools server))))
-    (traceforge-java-workspace-maven-allowed-p item)))
+    (traceforge-java-lsp--allowed-p item)))
 
 (defun traceforge-java-lsp--member (server)
   "取得 SERVER 本輪對目前檔名的來源核對。"
@@ -335,11 +441,15 @@
               ((equal buffer-file-name (traceforge-java-membership-file check))))
     check))
 
-(defconst traceforge-java-lsp--included "已納入 Maven 專案" "來源核對通過。")
-(defconst traceforge-java-lsp--outside "目前文件不屬於已匯入的 Maven 專案" "來源不在匯入範圍。")
-(defconst traceforge-java-lsp--unknown
-  "無法確認 Maven 匯入狀態，請檢查檔案是否屬於根 POM 列入的模組，再重新載入"
-  "尚無足夠證據時的恢復方法。")
+(defun traceforge-java-lsp--included (server)
+  "回傳 SERVER 已確認來源的提示。"
+  (concat "已納入 " (traceforge-java-lsp--label server) " 專案"))
+
+(defun traceforge-java-lsp--unknown (server)
+  "說明無法核對 SERVER 來源時的恢復方法。"
+  (if (traceforge-java-lsp--gradle-p server)
+      "無法確認 Gradle 匯入狀態，請檢查檔案是否屬於根設定檔列入的模組，再重新載入"
+    "無法確認 Maven 匯入狀態，請檢查檔案是否屬於根 POM 列入的模組，再重新載入"))
 
 (defun traceforge-java-lsp--notify ()
   "逐一通知工作台，不讓單一接收者的錯誤中斷其他通知。"
@@ -351,21 +461,25 @@
        ((error quit) (message "Java 服務狀態通知失敗。%s" (error-message-string err))))
      nil)))
 
-(defun traceforge-java-lsp--classify (raw)
-  "依 RAW 的專案性質與來源目錄判定目前檔案的歸屬。"
+(defun traceforge-java-lsp--classify (server raw)
+  "依 SERVER 回報的 RAW 專案性質與來源目錄判定目前檔案的歸屬。"
   (let ((natures (plist-get raw :org.eclipse.jdt.ls.core.natureIds))
         (paths (plist-get raw :org.eclipse.jdt.ls.core.sourcePaths)))
     (cond
      ((not (and (vectorp natures) (seq-every-p #'stringp natures)
                 (vectorp paths) (seq-every-p #'stringp paths)))
-      traceforge-java-lsp--unknown)
-     ((and (seq-contains-p natures "org.eclipse.m2e.core.maven2Nature" #'equal)
+      (traceforge-java-lsp--unknown server))
+     ((and (seq-contains-p natures
+                            (if (traceforge-java-lsp--gradle-p server)
+                                "org.eclipse.buildship.core.gradleprojectnature"
+                              "org.eclipse.m2e.core.maven2Nature")
+                            #'equal)
            (seq-some (lambda (path)
                        (string-prefix-p (concat (traceforge-java-lsp--path path) "/")
                                         buffer-file-name t))
                      paths))
-      traceforge-java-lsp--included)
-     (t traceforge-java-lsp--outside))))
+      (traceforge-java-lsp--included server))
+     (t (concat "目前文件不屬於已匯入的 " (traceforge-java-lsp--label server) " 專案")))))
 
 (defun traceforge-java-lsp--repair (server)
   "取得 SERVER 對目前檔名的補送記錄。尾端為 nil、sending 或失敗的輪次。"
@@ -387,7 +501,9 @@
         (when (traceforge-java-lsp--valid-p server)
           (eglot--signal-textDocument/didOpen)
           (traceforge-java-lsp--valid-p server)))
-    ((error quit) (message "Maven 文件補送失敗。%s" (error-message-string err)) nil)))
+    ((error quit)
+     (message "%s 文件補送失敗。%s" (traceforge-java-lsp--label server) (error-message-string err))
+     nil)))
 
 (defun traceforge-java-lsp--reopen (server entry)
   "為 SERVER 補送 ENTRY 對應的文件，失敗時只允許下一輪重試。"
@@ -397,13 +513,34 @@
         (remhash (current-buffer) (oref server repairs))
       (setcdr entry round))))
 
+(defun traceforge-java-lsp--gradle-issue (folder problems)
+  "在 PROBLEMS 選出影響 FOLDER 的最高優先問題，同類取最近一層。"
+  (let ((best 0) (depth 0) selected)
+    (maphash
+     (lambda (path issue)
+       (let ((parent (file-name-directory path))
+             (rank (pcase (car issue) ('failure 3) ('missing 2) (_ 1))))
+         (when (and (string-prefix-p parent folder)
+                    (or (> rank best) (and (= rank best) (> (length parent) depth))))
+           (setq best rank depth (length parent) selected issue))))
+     problems)
+    selected))
+
+(defun traceforge-java-lsp--issue (server folder)
+  "取得 SERVER 中直接影響 FOLDER 的建置問題。"
+  (let ((problems (oref server problems)))
+    (when (> (hash-table-count problems) 0)
+      (if (traceforge-java-lsp--gradle-p server)
+          (traceforge-java-lsp--gradle-issue folder problems)
+        (gethash folder problems)))))
+
 (defun traceforge-java-lsp--restore (server check)
   "確認 SERVER 已納入 CHECK 的文件且匯入錯誤已清除，才補送最新內容。"
   (when-let* ((entry (traceforge-java-lsp--repair server))
               ((not (memq (cdr entry) (list 'sending (oref server round)))))
-              ((equal (traceforge-java-membership-result check) traceforge-java-lsp--included))
-              ((not (memq (car (gethash (traceforge-java-membership-folder check)
-                                        (oref server problems))) '(failure parent))))
+              ((equal (traceforge-java-membership-result check) (traceforge-java-lsp--included server)))
+              (folder (traceforge-java-membership-folder check))
+              ((not (memq (car (traceforge-java-lsp--issue server folder)) '(failure parent))))
               ((traceforge-java-lsp--valid-p server)))
     (traceforge-java-lsp--reopen server entry)))
 
@@ -411,13 +548,13 @@
   "在 SERVER 接管期間記下本模組曾匯入失敗的文件。"
   (when-let* (((eglot-managed-p))
               ((eq server eglot--cached-server))
-              ((eq server (traceforge-java-lsp--maven)))
+              ((eq server (traceforge-java-lsp--import-server)))
               ((not (traceforge-java-lsp--repair server)))
               ((> (hash-table-count (oref server problems)) 0))
               (folder (if-let* ((check (traceforge-java-lsp--member server)))
                           (traceforge-java-membership-folder check)
                         (traceforge-java-lsp--module server)))
-              ((memq (car (gethash folder (oref server problems))) '(failure parent))))
+              ((memq (car (traceforge-java-lsp--issue server folder)) '(failure parent))))
     (puthash (current-buffer) (cons buffer-file-name nil) (oref server repairs))))
 
 (defun traceforge-java-lsp--resolve (server check raw)
@@ -427,15 +564,16 @@
              (not (traceforge-java-membership-result check)))
     (if (traceforge-java-membership-pending check)
         (traceforge-java-lsp--request server)
-      (setf (traceforge-java-membership-result check) (traceforge-java-lsp--classify raw))
+      (setf (traceforge-java-membership-result check) (traceforge-java-lsp--classify server raw))
       (traceforge-java-lsp--restore server check)
       (traceforge-java-lsp--notify))))
 
 (defun traceforge-java-lsp--module (server)
-  "從已核准的檔名往上尋找最近的 POM，止於 SERVER 的工作區根。"
+  "Gradle 使用文件目錄。Maven 向上尋找最近的 POM，止於 SERVER 的工作區根。"
   (let ((root (car (traceforge-service-tools server)))
         (folder (file-name-directory buffer-file-name)))
-    (while (and (> (length folder) (length root))
+    (while (and (not (traceforge-java-lsp--gradle-p server))
+                (> (length folder) (length root))
                 (string-prefix-p root folder t)
                 (not (file-exists-p (expand-file-name traceforge-java-lsp--pom folder))))
       (setq folder (file-name-directory (directory-file-name folder))))
@@ -476,7 +614,7 @@
   "在 Eglot 已送出文件開啟通知後處理新分頁。"
   (when-let* (((eq major-mode 'java-mode))
               ((eglot-managed-p))
-              (server (traceforge-java-lsp--maven))
+              (server (traceforge-java-lsp--import-server))
               ((traceforge-java-lsp--active-p server)))
     (traceforge-java-lsp--track server)
     (unless (oref server phase) (traceforge-java-lsp--inspect server nil))))
@@ -497,7 +635,10 @@
   "為 SERVER 此輪匯入設定等待上限，逾時後仍接受有效通知。"
   (traceforge-java-lsp--clear-timeout server)
   (oset server deadline
-        (run-at-time traceforge-java-lsp--import-timeout nil
+        (run-at-time (if (traceforge-java-lsp--gradle-p server)
+                         traceforge-java-lsp--gradle-timeout
+                       traceforge-java-lsp--import-timeout)
+                     nil
                      (lambda ()
                        (when (traceforge-java-lsp--active-p server)
                          (oset server deadline 'expired)
@@ -518,38 +659,75 @@
                  (and (equal type "ProjectStatus") (not (eq (oref server phase) 'initial)))))
     (traceforge-java-lsp--resume server)))
 
-(defun traceforge-java-lsp--pom-folder (server uri)
-  "只接受 SERVER 專案內的本機 POM URI。僅解碼字串，不開啟回報路徑。"
+(defun traceforge-java-lsp--diagnostic-path (server uri)
+  "只解碼 SERVER 工作區內的本機 URI，不開檔。將根目錄統一為帶尾斜線的路徑。"
   (when-let* (((stringp uri))
               ((string-prefix-p "file:///" uri t))
               (root (car (traceforge-service-tools server)))
               (bytes (url-unhex-string (encode-coding-string (substring uri 8) 'utf-8-unix)))
-              (name (decode-coding-string bytes 'utf-8-unix))
-              ((string-prefix-p root name t))
-              ((string-suffix-p (concat "/" traceforge-java-lsp--pom) name t))
-              (relative (substring name (length root)))
-              ((not (string-match-p (rx (or (any "\\:" control) "//" (seq (any ". ") "/"))) relative)))
-              ((not (string-prefix-p "/" relative))))
-    (downcase (file-name-directory name))))
+              (name (decode-coding-string bytes 'utf-8-unix)))
+    (cond
+     ((string-equal-ignore-case name (directory-file-name root)) (downcase root))
+     ((string-prefix-p root name t)
+      (let ((relative (substring name (length root))))
+        (unless (or (string-prefix-p "/" relative)
+                    (string-match-p (rx (or (any "\\:" control) "//" (seq (any ". ") "/"))) relative))
+          (downcase name)))))))
 
-(defun traceforge-java-lsp--diagnosis (entry)
-  "把錯誤 ENTRY 轉為可顯示的問題，僅辨認已知的建置失敗。"
+(defun traceforge-java-lsp--diagnostic-key (server uri)
+  "為 SERVER 選取相關的建置問題。Maven 以 POM 所在目錄為鍵，Gradle 以完整路徑為鍵。"
+  (when-let* ((path (traceforge-java-lsp--diagnostic-path server uri)))
+    (let ((file (file-name-nondirectory path)))
+      (if-let* ((tools (traceforge-service-tools server))
+                (item (nth 4 tools))
+                ((traceforge-gradle-option-p item)))
+          (let ((root (downcase (car tools))))
+            (when (or (equal path root)
+                      (equal path (concat root (traceforge-gradle-option-settings item)))
+                      (member file '("build.gradle" "build.gradle.kts")))
+              path))
+        (when (equal file traceforge-java-lsp--pom) (file-name-directory path))))))
+
+(defconst traceforge-java-lsp--gradle-failure
+  "The supplied phased action failed with an exception."
+  "Buildship 回報匯入失敗時的固定開頭。")
+
+(defun traceforge-java-lsp--gradle-diagnosis (full)
+  "從 FULL 擷取 Gradle 錯誤，讓過長的快取路徑不致遮蔽腳本行號。"
+  (cond
+   ((string-prefix-p traceforge-java-lsp--gradle-failure full)
+    (let* ((start (or (string-search "startup failed:" full)
+                      (length traceforge-java-lsp--gradle-failure)))
+           (detail (string-trim-left (substring full start))))
+      (cons 'failure (if (string-empty-p detail) full detail))))
+   ((string-prefix-p "Unresolved dependency:" full) (cons 'missing full))
+   (t (cons 'other full))))
+
+(defun traceforge-java-lsp--maven-diagnosis (full)
+  "由完整訊息 FULL 判定 Maven 問題。"
+  (cond
+   ((or (string-prefix-p "CoreException: Could not calculate build plan:" full)
+        (and (string-prefix-p "Plugin " full)
+             (string-search " or one of its dependencies could not be resolved:" full)))
+    (cons 'failure full))
+   ((and (string-prefix-p "Project build error: Non-resolvable parent POM" full)
+         (string-search "in offline mode" full))
+    (cons 'parent full))
+   ((string-search "Missing artifact " full) (cons 'missing full))
+   (t (cons 'other full))))
+
+(defun traceforge-java-lsp--diagnosis (server entry)
+  "依 SERVER 的匯入模式辨認錯誤 ENTRY，分類後才縮短顯示文字。"
   (when-let* (((equal (plist-get entry :severity) 1))
               (raw (plist-get entry :message))
               ((stringp raw))
               (full (string-trim (replace-regexp-in-string "[[:cntrl:]]+" " " raw)))
               ((not (string-empty-p full)))
-              (text (substring-no-properties full 0 (min 480 (length full)))))
-    (cond
-     ((or (string-prefix-p "CoreException: Could not calculate build plan:" full)
-          (and (string-prefix-p "Plugin " full)
-               (string-search " or one of its dependencies could not be resolved:" full)))
-      (cons 'failure text))
-     ((and (string-prefix-p "Project build error: Non-resolvable parent POM" full)
-           (string-search "in offline mode" full))
-      (cons 'parent text))
-     ((string-search "Missing artifact " full) (cons 'missing text))
-     (t (cons 'other text)))))
+              (issue (if (traceforge-java-lsp--gradle-p server)
+                         (traceforge-java-lsp--gradle-diagnosis full)
+                       (traceforge-java-lsp--maven-diagnosis full)))
+              (text (cdr issue)))
+    (cons (car issue) (substring-no-properties text 0 (min 480 (length text))))))
 
 (defun traceforge-java-lsp--reconcile (server issue)
   "依 SERVER 本次更新的 ISSUE 檢查是否需要記錄或補送文件。"
@@ -562,13 +740,14 @@
        (when-let* ((check (traceforge-java-lsp--member server)))
          (traceforge-java-lsp--restore server check)))))))
 
-(defun traceforge-java-lsp--diagnostics (server folder diagnostics)
-  "更新 SERVER 在 FOLDER 的 POM 錯誤。DIAGNOSTICS 沒有錯誤時清除。"
+(defun traceforge-java-lsp--diagnostics (server key diagnostics)
+  "更新 SERVER 在 KEY 的建置錯誤。DIAGNOSTICS 沒有錯誤時清除。"
   (when (vectorp diagnostics)
-    (let* ((issues (delq nil (mapcar #'traceforge-java-lsp--diagnosis diagnostics)))
+    (let* ((issues (delq nil (mapcar (lambda (d) (traceforge-java-lsp--diagnosis server d))
+                                    diagnostics)))
            (top (or (assq 'failure issues) (assq 'parent issues) (assq 'missing issues) (car issues)))
            (problems (oref server problems)))
-      (if top (puthash folder top problems) (remhash folder problems))
+      (if top (puthash key top problems) (remhash key problems))
       (traceforge-java-lsp--reconcile server top)
       (if (eq (oref server phase) 'reload)
           (traceforge-java-lsp--resume server)
@@ -577,10 +756,10 @@
 (cl-defmethod eglot-handle-notification :around
   ((server traceforge-java-server) (_method (eql textDocument/publishDiagnostics))
    &key uri diagnostics &allow-other-keys)
-  "在篩除未開啟文件前接收 SERVER 傳入的專案 POM 診斷。"
+  "在篩除未開啟文件前接收 SERVER 傳入的建置診斷。"
   (if-let* (((traceforge-java-lsp--active-p server))
-            (folder (traceforge-java-lsp--pom-folder server uri)))
-      (traceforge-java-lsp--diagnostics server folder diagnostics)
+            (key (traceforge-java-lsp--diagnostic-key server uri)))
+      (traceforge-java-lsp--diagnostics server key diagnostics)
     (cl-call-next-method)))
 
 (defun traceforge-java-lsp--connected (server)
@@ -609,15 +788,24 @@
   (traceforge-java-lsp-stop)
   (traceforge-java-lsp--notify))
 
-(defun traceforge-java-lsp--maven ()
-  "取得目前文件在本次信任期間使用的 Maven 服務。"
+(defun traceforge-java-lsp--import-server ()
+  "取得目前文件在本次信任期間使用的建置專案服務。"
   (when-let* ((link (traceforge-service-owner traceforge-java-lsp--profile))
               (server (traceforge-link-server link))
               ((nth 4 (traceforge-service-tools server)))
               ((equal buffer-file-name (cdr (assq (current-buffer) (traceforge-link-files link))))))
     server))
 
-(defun traceforge-java-lsp--problem-text (issue)
+(defun traceforge-java-lsp--problem-text (server issue)
+  "顯示 SERVER 的建置問題 ISSUE 與可用的恢復方法。"
+  (if (not (traceforge-java-lsp--gradle-p server))
+      (traceforge-java-lsp--maven-text issue)
+    (pcase (car issue)
+      ('failure (concat "Gradle 匯入失敗，Java 功能無法使用。" (cdr issue)))
+      ('missing (concat "Gradle 缺件。" (cdr issue) "。請檢查 TRACEFORGE_GRADLE_DEPENDENCY_CACHE"))
+      (_ (concat "Gradle 專案錯誤。" (cdr issue))))))
+
+(defun traceforge-java-lsp--maven-text (issue)
   "依 ISSUE 類型顯示說明，只在缺件且有個人設定檔時提示環境變數。"
   (let* ((failure (eq (car issue) 'failure))
          (missing (or (memq (car issue) '(missing parent))
@@ -631,25 +819,29 @@
               "。未讀取個人設定檔，請檢查 TRACEFORGE_MAVEN_REPOSITORY 和 TRACEFORGE_MAVEN_MIRROR_ID"))))
 
 (defun traceforge-java-lsp--blocked (server reason)
-  "在 SERVER 的來源核對結果 REASON 前附上目前的 POM 問題。"
+  "在 SERVER 的來源核對結果 REASON 前附上目前的建置問題。"
   (if-let* ((notice (traceforge-java-lsp--notice server)))
       (concat notice "。" reason)
     reason))
 
 (defun traceforge-java-lsp--result (server)
-  "回報 SERVER 目前文件的查詢資格，只有自己所屬模組的建置失敗可阻擋。"
+  "回報 SERVER 目前文件的查詢資格，只有影響此文件的建置失敗可阻擋已納入的文件。"
   (let* ((check (traceforge-java-lsp--member server))
-         (issue (and check (gethash (traceforge-java-membership-folder check) (oref server problems))))
+         (issue (and check (traceforge-java-lsp--issue server (traceforge-java-membership-folder check))))
          (repair (cdr (traceforge-java-lsp--repair server)))
          (result (and check (traceforge-java-membership-result check))))
     (cond
-     ((not (traceforge-java-lsp--active-p server)) "Maven 許可已失效，請重新載入")
-     ((eq (oref server deadline) 'expired) (traceforge-java-lsp--blocked server traceforge-java-lsp--unknown))
-     ((oref server phase) traceforge-java-lsp--loading)
-     ((eq (car issue) 'failure) (traceforge-java-lsp--problem-text issue))
-     ((eq repair (oref server round)) (traceforge-java-lsp--blocked server traceforge-java-lsp--unknown))
-     ((or (eq repair 'sending) (not result)) traceforge-java-lsp--loading)
-     ((equal result traceforge-java-lsp--included) result)
+     ((not (traceforge-java-lsp--active-p server))
+      (traceforge-java-lsp--expired (nth 4 (traceforge-service-tools server))))
+     ((eq (oref server deadline) 'expired) (traceforge-java-lsp--blocked server (traceforge-java-lsp--unknown server)))
+     ((oref server phase) (traceforge-java-lsp--loading server))
+     ((eq (car issue) 'failure)
+      (if (or (not result) (equal result (traceforge-java-lsp--included server)))
+          (traceforge-java-lsp--problem-text server issue)
+        (traceforge-java-lsp--blocked server result)))
+     ((eq repair (oref server round)) (traceforge-java-lsp--blocked server (traceforge-java-lsp--unknown server)))
+     ((or (eq repair 'sending) (not result)) (traceforge-java-lsp--loading server))
+     ((equal result (traceforge-java-lsp--included server)) result)
      (t (traceforge-java-lsp--blocked server result)))))
 
 (defun traceforge-java-lsp--ancestor (folder problems)
@@ -661,32 +853,48 @@
            finally return (when nearest (concat "上層 POM 錯誤。" (cdr (gethash nearest problems))))))
 
 (defun traceforge-java-lsp--notice (server)
-  "顯示 SERVER 目前文件所屬模組或其上層 POM 的問題。"
+  "顯示 SERVER 目前文件的建置問題。Maven 另可提示上層 POM 錯誤。"
   (when-let* ((problems (oref server problems))
               ((> (hash-table-count problems) 0))
               (folder (if-let* ((check (traceforge-java-lsp--member server)))
                           (traceforge-java-membership-folder check)
-                        (downcase (car (traceforge-service-tools server))))))
-    (if-let* ((issue (gethash folder problems)))
-        (traceforge-java-lsp--problem-text issue)
-      (traceforge-java-lsp--ancestor folder problems))))
+                        (if (traceforge-java-lsp--gradle-p server)
+                            (traceforge-java-lsp--module server)
+                          (downcase (car (traceforge-service-tools server)))))))
+    (if-let* ((issue (traceforge-java-lsp--issue server folder)))
+        (traceforge-java-lsp--problem-text server issue)
+      (unless (traceforge-java-lsp--gradle-p server)
+        (traceforge-java-lsp--ancestor folder problems)))))
 
 (defun traceforge-java-lsp-maven-status ()
-  "回傳目前文件的 Maven 匯入說明，沒有 Maven 連線時回傳 nil。"
-  (when-let* ((server (traceforge-java-lsp--maven)))
+  "只回傳 Maven 連線的匯入說明。"
+  (when-let* ((server (traceforge-java-lsp--import-server))
+              ((not (traceforge-java-lsp--gradle-p server))))
+    (traceforge-java-lsp-import-status)))
+
+(defun traceforge-java-lsp-import-status ()
+  "回傳目前文件的匯入說明，沒有建置專案連線時回傳 nil。"
+  (when-let* ((server (traceforge-java-lsp--import-server)))
     (let ((result (traceforge-java-lsp--result server)))
-      (if (equal result traceforge-java-lsp--included)
+      (if (equal result (traceforge-java-lsp--included server))
           (or (traceforge-java-lsp--notice server) result)
         result))))
 
 (defun traceforge-java-lsp-maven-stop ()
   "停用 Maven 操作時停止 Maven 連線。"
-  (when (nth 4 (traceforge-service-tools (traceforge-java-lsp--current)))
-    (traceforge-java-lsp--discard "Maven 已停用，請重新載入文件")))
+  (when (traceforge-maven-option-p (nth 4 (traceforge-service-tools (traceforge-java-lsp--current))))
+    (traceforge-java-lsp-import-stop)))
+
+(defun traceforge-java-lsp-import-stop ()
+  "只停止已建立的建置專案服務，保留純 Java。"
+  (when-let* ((server (traceforge-java-lsp--current))
+              ((nth 4 (traceforge-service-tools server))))
+    (traceforge-java-lsp--discard
+     (concat (traceforge-java-lsp--label server) " 已停用，請重新載入文件"))))
 
 (defun traceforge-java-lsp--update (server tools)
-  "依重查的 TOOLS 要求 SERVER 更新根 POM。"
-  (let ((uri (traceforge-java-lsp--pom-uri (car tools))))
+  "依重查的 TOOLS 要求 SERVER 更新根建置設定。"
+  (let ((uri (traceforge-java-lsp--build-uri tools)))
     (oset server round (make-symbol "reload"))
     (oset server phase 'reload)
     (traceforge-java-lsp--wait server)
@@ -696,7 +904,7 @@
       (error
        (traceforge-java-lsp--clear-timeout server)
        (oset server deadline 'expired)
-       (message "Maven 更新要求失敗。%s" (error-message-string err))))
+       (message "%s 更新要求失敗。%s" (traceforge-java-lsp--label server) (error-message-string err))))
     (traceforge-java-lsp--notify)))
 
 (cl-defstruct traceforge-java-recheck
@@ -729,14 +937,14 @@
     (when (eq job (oref server recheck))
       (traceforge-java-lsp--release job t)
       (when (traceforge-java-lsp--active-p server)
-        (message "Maven 工作區重查逾時，請重新載入")))))
+        (message "%s 工作區重查逾時，請重新載入" (traceforge-java-lsp--label server))))))
 
 (defun traceforge-java-lsp--checked (job tools reason)
   "依 JOB 的 TOOLS 與 REASON 決定是否送出更新。"
   (let ((server (traceforge-java-recheck-server job)))
     (when (eq job (oref server recheck))
       (traceforge-java-lsp--release job nil)
-      (cond (reason (message "Maven 無法重新載入。%s" reason))
+      (cond (reason (message "%s 無法重新載入。%s" (traceforge-java-lsp--label server) reason))
             ((and (eq server (traceforge-service-server traceforge-java-lsp--profile))
                   (traceforge-java-lsp--active-p server))
              (traceforge-java-lsp--update server tools))))))
@@ -754,13 +962,20 @@
      (lambda (tools reason) (traceforge-java-lsp--checked job tools reason)))))
 
 (defun traceforge-java-lsp-maven-reload ()
-  "核對目前 Java 分頁所屬工作區，要求重新載入 Maven。"
-  (let ((server (traceforge-java-lsp--maven)))
-    (unless (and server (eq server (traceforge-service-server traceforge-java-lsp--profile)))
+  "只接受 Maven 分頁的重新載入要求。"
+  (let ((server (traceforge-java-lsp--import-server)))
+    (unless (and server (not (traceforge-java-lsp--gradle-p server)))
       (user-error "請先載入 Maven 專案"))
-    (when (equal (traceforge-java-lsp--result server) traceforge-java-lsp--loading)
-      (user-error "%s" traceforge-java-lsp--loading))
-    (when (oref server recheck) (user-error "正在核對 Maven 工作區"))
+    (traceforge-java-lsp-import-reload)))
+
+(defun traceforge-java-lsp-import-reload ()
+  "呼叫端確認建置設定已儲存後，為目前 Java 分頁重查許可並同步。"
+  (let ((server (traceforge-java-lsp--import-server)))
+    (unless (and server (eq server (traceforge-service-server traceforge-java-lsp--profile)))
+      (user-error "請先載入 Maven 或 Gradle 專案"))
+    (when (equal (traceforge-java-lsp--result server) (traceforge-java-lsp--loading server))
+      (user-error "%s" (traceforge-java-lsp--loading server)))
+    (when (oref server recheck) (user-error "正在核對 %s 工作區" (traceforge-java-lsp--label server)))
     (traceforge-java-lsp--recheck server)))
 
 (defun traceforge-java-lsp-start ()
@@ -771,6 +986,9 @@
   "停止本工作台的 Java 檢查和服務。"
   (when-let* ((link traceforge-java-lsp--connection)
               (server (traceforge-link-server link)))
+    ;; 撤銷信任時已無法透過服務查詢工具，僅以原連線的種類提示。
+    (when (and (oref server phase) (traceforge-gradle-option-p (nth 4 (traceforge-link-tools link))))
+      (message "Gradle 工作可能仍在進行"))
     (traceforge-java-lsp--clear-timeout server)
     (when-let* ((job (oref server recheck))) (traceforge-java-lsp--release job t)))
   (setq traceforge-java-lsp--connection nil)
@@ -778,18 +996,18 @@
 
 (defun traceforge-java-lsp-status ()
   "回傳目前文件的 starting、ready、錯誤說明或 nil。"
-  (if-let* ((server (traceforge-java-lsp--maven))
+  (if-let* ((server (traceforge-java-lsp--import-server))
             (result (traceforge-java-lsp--result server)))
-      (cond ((equal result traceforge-java-lsp--loading) 'starting)
-            ((equal result traceforge-java-lsp--included) 'ready)
+      (cond ((equal result (traceforge-java-lsp--loading server)) 'starting)
+            ((equal result (traceforge-java-lsp--included server)) 'ready)
             (t result))
     (traceforge-service-status traceforge-java-lsp--profile)))
 
 (defun traceforge-java-lsp-server ()
   "取得接管目前 Java 分頁的服務，否則回傳原因字串。"
-  (if-let* ((server (traceforge-java-lsp--maven))
+  (if-let* ((server (traceforge-java-lsp--import-server))
             (result (traceforge-java-lsp--result server))
-            ((not (equal result traceforge-java-lsp--included))))
+            ((not (equal result (traceforge-java-lsp--included server)))))
       result
     (traceforge-service-server traceforge-java-lsp--profile)))
 

@@ -2,13 +2,13 @@
 
 - `parts`:
 - `depends`:
-    - [Java 工作區檢查](sd-leaf-java-workspace.md): 檢查 Java 工作區、Maven 許可、JDK 與 JDT LS，取消待處理的檢查。
+    - [Java 工作區檢查](sd-leaf-java-workspace.md): 檢查 Java 工作區、Maven 與 Gradle 許可、JDK 與 JDT LS，取消待處理的檢查。
     - [Eglot 連線](sd-leaf-service.md): 建立和停止服務，取得已核准的工作區與工具，接管文件與診斷。
 - `tags`:
 
 ## 職責與邊界
 
-[Java 服務模組](traceforge-java-lsp.el) 只為已核准的 `java-mode` 來源檔啟動 Eclipse JDT LS 1.61.0。收到已許可的 Maven 選項才啟動離線匯入。連線、狀態和診斷沿用工作台的 Eglot 服務，載入時不啟動行程。
+[Java 服務模組](traceforge-java-lsp.el) 只為已核准的 `java-mode` 來源檔啟動 Eclipse JDT LS 1.61.0。收到已許可的 Maven 或 Gradle 選項才啟動離線匯入。連線、狀態和診斷沿用工作台的 Eglot 服務，載入時不啟動行程。
 
 ## 資料流
 
@@ -28,11 +28,11 @@ flowchart LR
     Save -->|失敗| End
     Save -->|成功| Init[依核准結果送出設定與觸發檔]
     Init -->|純 Java| Manage
-    Init -->|Maven| Import[匯入根 POM]
+    Init -->|Maven 或 Gradle| Import[匯入根建置設定]
     Import --> Manage
-    Manage -->|Maven| Source[核對目前檔案的來源根]
+    Manage -->|Maven 或 Gradle| Source[核對目前檔案的來源根]
     Source --> Event
-    Reload[要求同步已儲存的 POM] -->|許可仍有效| Update[更新專案設定]
+    Reload[要求同步已儲存的建置設定] -->|許可仍有效| Update[更新專案設定]
     Update -->|收到狀態或診斷| Source
     Manage --> Event[狀態通知與診斷]
     Cache -->|占用或錯誤| Fail[顯示原因並保留編輯]
@@ -47,7 +47,7 @@ flowchart LR
 - 首份通過檢查的文件觸發啟動。以下為純 Java 的行為。以工作台根作為工作區，該文件的 URI 為 `triggerFiles` 唯一一項，由 [JDT LS](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/managers/InvisibleProjectImporter.java) 推斷套件與來源根。同一信任期間、同一工作區共用行程。握手與文件接管完成即可查詢，不保證背景索引已完成。
 - 透過標準輸入輸出使用 `java` 語言識別碼。依[固定版本啟動器](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.product/scripts/jdtls.py) 設定 Eclipse 應用程式與產品、啟動層級、模組與開放套件。指定 `-Xms128m -Xmx1G`。使用已核准的 Java 執行檔和 Equinox 啟動 jar。共用 `config_win` 設為唯讀，`-configuration` 與 `-data` 分別指向獨立目錄。握手逾時 60 秒。
 - 純 Java 初始化明確送出空陣列 `projectConfigurations`、`java.project.referencedLibraries`。停用 Maven、Gradle 匯入和 Gradle wrapper，指定兩者離線。明確啟用 [`java.signatureHelp.enabled`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L984)。此版本預設停用，實測未啟用時參數提示為空。提供 `classFileContentsSupport` 讓 JDT LS 回報類別位置。關閉遙測與動態檔案監看，不要求 Eglot 掃描工作區。工作區設定查詢沿用相同選項，不載入外部設定。
-- 只提供 Windows 系統、已核准 JDK 和專用資料目錄所需的環境變數。使用獨立的使用者目錄與暫存位置。PATH 僅含 JDK 的 `bin` 與系統目錄。不繼承 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`CLASSPATH` 或父行程的搜尋路徑。
+- 只提供 Windows 系統、已核准 JDK 和專用資料目錄所需的環境變數。使用獨立的使用者目錄與暫存位置。PATH 僅含 JDK 的 `bin` 與系統目錄。不繼承父行程的 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`CLASSPATH` 或搜尋路徑。只有 Gradle 模式另行產生 `JAVA_TOOL_OPTIONS`。
 
 ### Maven 匯入
 
@@ -64,9 +64,21 @@ flowchart LR
 - 設定查詢尚未回覆時再收到專案狀態，將這段期間的更新合併。該筆查詢成功、失敗或逾時時皆捨棄結果，在同一文件仍有效時再查一次。確認前維持匯入中。
 - [隔離試驗](../docs/java-maven-trial.md)中，關閉自動建置仍會執行生命週期外掛並寫入 `target` 和本機儲存庫。缺少原始碼時，服務還可能嘗試向 `search.maven.org` 查詢 JAR 的 SHA-1。保留名稱解析限制，不提供連網下載。
 
+### Gradle 匯入
+
+- 只接受工作區已許可的 Gradle 8.5 與 JDK 21。重查時若舊許可失效或在純 Java、Maven、Gradle 之間切換，停止舊連線並提示重新載入。環境、初始化與重新載入使用核准的選項。每次重啟都可能再次執行建置腳本與外掛。信任與匯入許可都不限制它們的權限。
+- `traceforge-java-lsp-import-status`、`traceforge-java-lsp-import-reload` 和 `traceforge-java-lsp-import-stop` 對 Maven、Gradle 提供查詢目前分頁、重新載入與停止操作，純 Java 沒有匯入狀態，也不因停用匯入而停止。保留三個 Maven 專用介面，只適用 Maven。呼叫端在同步前確認建置設定已儲存，核對許可與等待期間的處理沿用 Maven。停止 Java 服務時若仍未收到 Gradle 初次就緒或重新載入通知（含逾時後），提示「Gradle 工作可能仍在進行」。不主動停止 daemon。
+- 專用快取鍵在工作區與 JDK 後依序附加 `gradle`、正規化的分發目錄及相依快取路徑、根設定檔名、根建置檔名。以換行分隔，未指定的欄位用空字串。鎖定快取後建立獨立的 `gu`，每次啟動重寫其中的 `gradle.properties`，將 daemon 閒置時限設為 15 秒、工作執行緒上限設為 2，停用 Java 工具鏈自動偵測與下載。加入 `org.gradle.jvmargs=-Xmx1G` 取代專案的同名設定，不限制 `systemProp.*`、腳本或外掛在執行中改寫屬性。準備失敗不啟動。與其他快取一樣，使用者須保護此目錄，重啟會重用其中的檔案。
+- 另指定 `GRADLE_HOME`、`GRADLE_USER_HOME`，有核准相依快取才傳 `GRADLE_RO_DEP_CACHE`。不繼承父行程的 Gradle 選項或位置。以 `JAVA_TOOL_OPTIONS` 依序傳入專用的 `-Duser.home`、`-Djava.io.tmpdir`、`-Djdk.net.hosts.file`。每項用雙引號包住完整參數，以空格分隔，路徑保留長名。腳本啟動的 Java 行程也會繼承，不能當作沙箱。`jvmArguments` 只指定 `-Xmx1G`。路徑無法以系統字碼頁傳遞時拒絕啟動。
+- [同步試驗](../docs/java-gradle-trial.md#工作台語言服務試驗)中，服務產生的初始化腳本路徑會在空白處被拆開。JDT LS 命令列仍指定上述三個路徑，只有 Gradle 模式的暫存目錄含空白時，建立目錄後以 `w32-short-file-name` 查詢該目錄的短名。必須沒有空白且經 `file-equal-p` 核對為同一目錄。無法確認時拒絕啟動，提示原路徑與缺少可用短檔名。其他快取路徑與鎖不變。
+- 沿用 Maven 的觸發檔、類別查詢、停用自動建置與自動同步的設定，以及避免在根目錄產生中繼資料的 JVM 參數。初始化與後續回覆都停用 Maven 匯入、Gradle Wrapper、Gradle 註解處理及額外的 Android、Protobuf、AspectJ、Kotlin、Groovy、Scala 支援。啟用 Gradle 匯入，指定分發目錄、使用者目錄與 JDK，不指定版本。開啟離線設定並傳入 `--offline`。初始化的 `projectConfigurations` 與更新的 `identifiers` 都只用根建置檔，沒有時用根設定檔。
+- [隔離試驗](../docs/java-gradle-trial.md)的 Java 專案含 Groovy DSL 與 Kotlin DSL。握手仍限 60 秒，握手後等初次就緒或同步通知各限 180 秒，單檔查詢與工作區重查仍各限 10、15 秒。逾時提示無法確認，不停止服務。核對來源根時要求 `org.eclipse.buildship.core.gradleprojectnature`。查不到時提示檢查根設定檔是否列入該模組。匯入中、已納入、範圍外、錯誤與重試提示均依實際建置系統顯示。
+- 在篩除未開啟文件前接收專案內根目錄、根設定檔與各層 `build.gradle`、`build.gradle.kts` 的本機診斷。只處理正規的專案內路徑，不開檔。依完整路徑分別記錄與清除，重新載入期間收到這些診斷也觸發來源核對。通知可能晚到，來源核對與 Maven 有相同限制。
+- 只顯示目前 Java 文件所在目錄至根之間的錯誤。優先顯示以 `The supplied phased action failed with an exception.` 開頭的匯入失敗，其次為以 `Unresolved dependency:` 開頭的缺件，再其次為其他錯誤，同類取最近一層。沿用純文字與 480 字上限，腳本編譯失敗若含 `startup failed:`，優先顯示該段以保留錯誤位置。其他已辨認的匯入失敗移除固定開頭句後再截取，若沒有其他內容則保留原句。只有辨認出的匯入失敗會阻擋已納入文件的查詢，並標記文件待補送。缺件提示檢查 `TRACEFORGE_GRADLE_DEPENDENCY_CACHE`，仍可查詢。
+
 ### 匯入失敗後恢復文件同步
 
-- [外掛與父 POM 試驗](../docs/java-maven-trial.md#修正外掛版本後的文件同步)顯示，來源根已恢復不代表服務已同步編輯內容。僅為本模組發生建置計畫失敗、外掛解析失敗或離線無法解析父 POM 的文件記錄補送需求。收到問題、接管文件和開始核對來源時都須考慮已有的問題。標記綁定服務及檔名，跨重新載入保留，失效後不再使用。
+- [外掛與父 POM 試驗](../docs/java-maven-trial.md#修正外掛版本後的文件同步)顯示，來源根已恢復不代表服務已同步編輯內容。Maven 僅為本模組發生建置計畫失敗、外掛解析失敗或離線無法解析父 POM 的文件記錄補送需求。[Gradle 腳本修正試驗](../docs/java-gradle-trial.md#建置腳本修正後的文件同步)中，根目錄錯誤清除約 6.5 秒後，定義與補全已恢復，Flymake 仍無診斷，補送後恢復。該輪未測繼續等待或未儲存修改的結果。兩種匯入在收到問題、接管文件和開始核對來源時都須考慮已有的問題。標記綁定服務及檔名，跨重新載入保留，失效後不再使用。
 - 當問題已清除且本輪來源核對通過，不再等待重查時，透過 Eglot 依序送出文件關閉和開啟通知。兩個條件任一較晚成立皆能觸發。只在同一服務與信任期間內，每份文件每次恢復補送一次。直接送出緩衝區的最新內容，不關閉分頁，不儲存，不重設主模式。補送期間維持匯入中，完成後才開放查詢。
 - 送出前後都核對連線。若可觀察到傳送失敗，顯示無法確認，須手動重新載入才能重試。Emacs 31.1 的 `eglot--signal-textDocument/didClose` 會自行將傳送錯誤轉為訊息，無法可靠辨認只有這一步失敗的情況。更換 Emacs 版本時須重驗此內部函式與 `eglot--signal-textDocument/didOpen`。
 
@@ -97,7 +109,7 @@ flowchart LR
 ## 限制與錯誤
 
 - `traceforge-java-lsp-stop` 只取消 Java 檢查並立即停止工作台管理的 Java 服務。異常退出時鎖可能暫時無法取得。服務或快取失敗不影響其他語言及一般編輯。
-- 純 Java 不載入 `lib` 中的 jar 或解析建置工具的相依套件。兩種模式都不支援 Lombok。服務可能回報找不到這些類別。不保證外部程式改動檔案後立即更新。信任檢查與匯入設定不提供沙箱。
+- 純 Java 不載入 `lib` 中的 jar 或解析建置工具的相依套件。三種模式都不支援 Lombok。服務可能回報找不到這些類別。不保證外部程式改動檔案後立即更新。信任檢查與匯入設定不提供沙箱。
 
 ### 用法查詢的範圍
 

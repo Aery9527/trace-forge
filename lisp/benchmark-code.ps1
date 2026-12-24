@@ -2,7 +2,7 @@
 # code-mereology-leaf: lisp/sd-leaf-code.md
 <#
 .SYNOPSIS
-在隔離的 Windows 原生工作台以實際 gopls 量測 Ctrl+B。
+在隔離的 Windows 原生工作台以實際 gopls 量測 Ctrl+B 與 Ctrl+Alt+F7。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 #>
@@ -39,6 +39,8 @@ function New-CodeWorkspace {
     [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
     [IO.File]::WriteAllText("$project/main.go", "package main`nfunc main() {`n    println(Good())`n    Mystery()`n}`n")
     [IO.File]::WriteAllText("$project/second.go", "package main`nfunc Good() int {return 1}`n")
+    $calls = "    Good()`n" * 550
+    [IO.File]::WriteAllText("$project/many.go", "package main`nfunc many() {`n$calls}`n")
     $name = $project.Replace('\','/') + '/'
     $record = @(1, @(,@($name, 'trusted')))
     [IO.File]::WriteAllText("$data/TraceForge/trust.json", (ConvertTo-Json -InputObject $record -Depth 4 -Compress))
@@ -73,6 +75,18 @@ function Start-CodeSession([string]$Report) {
     }
 }
 
+# 每個情境都有三段時間與回收資訊，用法清單另記兩次移動。
+function Assert-CodeSample($Sample) {
+    $fields = @('keyMs','waitMs','responseMs','collections','gcMs')
+    if ($Sample.group -ceq 'usages') { $fields += 'downMs','pageMs' }
+    foreach ($field in $fields) {
+        $value = $Sample.$field
+        if ($value -isnot [ValueType] -or $value -is [bool] -or ![double]::IsFinite($value) -or $value -lt 0) {
+            throw "量測資料錯誤 $field"
+        }
+    }
+}
+
 # 先等待原生視窗回報行程編號，再等待退出後讀取完整報告。
 function Measure-CodeSession([int]$Index) {
     $report = "$temp/round-$Index.json"
@@ -98,14 +112,10 @@ function Measure-CodeSession([int]$Index) {
     }
     $view = [IO.File]::ReadAllText($report) | ConvertFrom-Json
     if ($view.failure) { throw $view.failure }
-    if ($code -or $view.samples.Count -ne 3 -or ($view.samples.group -join ',') -cne 'cross,again,sdk') {
+    if ($code -or $view.samples.Count -ne 4 -or ($view.samples.group -join ',') -cne 'cross,again,sdk,usages') {
         throw '量測失敗或情境不完整'
     }
-    foreach ($sample in $view.samples) {
-        foreach ($field in 'keyMs','waitMs','responseMs','collections','gcMs') {
-            if ($null -eq $sample.$field -or $sample.$field -lt 0) { throw "量測資料錯誤 $field" }
-        }
-    }
+    foreach ($sample in $view.samples) { Assert-CodeSample $sample }
     return $view
 }
 
@@ -114,12 +124,18 @@ function Get-CodeSummary($Samples) {
     if ($Samples.Count -ne $rounds) { throw '樣本數錯誤' }
     $key = ($Samples.keyMs | Sort-Object)[18]
     $response = ($Samples.responseMs | Sort-Object)[18]
-    return [ordered]@{
+    $stats = [ordered]@{
         KeyP95Ms = $key
         WaitP95Ms = ($Samples.waitMs | Sort-Object)[18]
         ResponseP95Ms = $response
         Passed = ($key -le 50 -and $response -le 150)
     }
+    if ($Samples[0].group -ceq 'usages') {
+        $stats.DownP95Ms = ($Samples.downMs | Sort-Object)[18]
+        $stats.PageP95Ms = ($Samples.pageMs | Sort-Object)[18]
+        $stats.Passed = $stats.Passed -and $stats.DownP95Ms -le 50 -and $stats.PageP95Ms -le 50
+    }
+    return $stats
 }
 
 $commit = Get-CodeRevision
@@ -142,7 +158,7 @@ $summary = [ordered]@{
     DirectoryCounts = $counts
     Samples = $rows
 }
-foreach ($group in 'cross','again','sdk') {
+foreach ($group in 'cross','again','sdk','usages') {
     $summary[$group] = Get-CodeSummary ($rows | Where-Object group -EQ $group)
 }
 $summary | ConvertTo-Json -Depth 6

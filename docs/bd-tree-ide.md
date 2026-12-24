@@ -36,7 +36,7 @@
     - [Java 建置專案操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並從動作表同步 Maven 或 Gradle。
     - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
-    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作、型別宣告、文件說明與參數，撤銷過期查詢。
+    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 查詢目前文件的位置、說明、參數、改名範圍與建議，以及 Java 來源目錄與類別內容。撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。
     - [位置清單](../lisp/sd-leaf-locations.md): 整理候選位置，顯示可供選取的程式碼摘要。
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。

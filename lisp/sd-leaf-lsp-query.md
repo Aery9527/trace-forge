@@ -9,7 +9,7 @@
 
 ## 職責與邊界
 
-向目前分頁所屬的 Eglot 服務非同步查詢定義、用法、實作、型別宣告、快速文件、參數提示或 Java 類別內容。呼叫端提供取得服務的函式與結果接收者。本模組不啟動服務、不切換分頁、不顯示位置清單。
+向目前分頁所屬的 Eglot 服務非同步查詢定義、用法、實作、型別宣告、快速文件、參數提示、重新命名範圍與修改建議、Java 來源目錄或類別內容。呼叫端提供取得服務的函式與結果接收者。本模組不啟動服務、不切換分頁、不顯示位置清單，也不套用任何修改。
 
 ## 資料流
 
@@ -17,7 +17,7 @@
 flowchart LR
     Source[目前編輯分頁] --> Check[核對信任及標準查詢所需能力]
     Check -->|可用| Change[送出同服務待同步的修改]
-    Change --> Request[依種類要求位置、文件、參數或類別內容]
+    Change --> Request[依種類查詢位置、說明、改名建議或 Java 資料]
     Request -->|仍在原情境| Result[交付結果或原因]
     Check -->|不可用| Result
     Result -->|呼叫端要求解析| Parse[檢查檔名與位置範圍]
@@ -27,12 +27,15 @@ flowchart LR
 
 ## 介面與資料
 
-- [查詢模組](traceforge-lsp-query.el) 提供 `traceforge-lsp-query-request`，依序接受查詢種類和兩個函式。種類限於 `definition`、`references`、`implementation`、`typeDefinition`、`hover` 和 `signatureHelp`。原有的 `traceforge-lsp-query-definition` 以 `definition` 呼叫此介面。
+- [查詢模組](traceforge-lsp-query.el) 提供 `traceforge-lsp-query-request`，依序接受查詢種類和兩個函式。種類限於 `definition`、`references`、`implementation`、`typeDefinition`、`hover`、`signatureHelp` 和 `prepareRename`。原有的 `traceforge-lsp-query-definition` 以 `definition` 呼叫此介面。
 - 第一個函式無參數，回傳目前文件可用的服務或原因字串。第二個接收原始結果、欄位換算函式和失敗原因。成功時原因為 nil，換算函式採用發出請求時來源文件的 `eglot-move-to-linepos-function`。失敗時前兩項為 nil，原因為文字或伺服器傳回的錯誤物件。空結果與失敗分開處理。
 - 只有編輯視窗被選取時才能查詢。送出後回傳 t，之後最多交付一次。初始條件不符或送出失敗時，在回傳 nil 前交付原因。同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。結果接收者在來源緩衝區執行。未知種類或函式參數型別不符時直接報錯，不交付結果，也不取消既有要求。
 - 標準查詢依種類檢查相應的 Eglot 能力，未提供、位置查詢已被忽略或明確回報不支援時，提示「語言服務不支援用法查詢」等對應原因。逾時與接收者失敗時也指明查詢種類。
-- 快速文件與參數提示只接受明確要求。檢查能力時暫時從 Eglot 的忽略清單排除本次要求的那一項，保留其他限制。回傳原始回覆，不解析為位置。這不會啟用自動提示。
+- 快速文件、參數提示、重新命名與 Java 來源目錄只接受明確要求。檢查能力時暫時從 Eglot 的忽略清單排除本次要求的那一項，保留其他限制。回傳原始回覆，不解析為位置。這不會啟用自動提示。
 - `traceforge-lsp-query-class` 接受單一 `jdt://contents/` URI、目前服務查詢函式和接收者。以 `java/classFileContents` 要求類別內容，只傳入原始 URI，不套用標準位置查詢的能力判斷。沿用相同的來源、信任、取消、逾時與交付規則。位置解析本身仍只接受本機檔案。
+- `prepareRename` 只在服務明示 `renameProvider.prepareProvider` 為真時要求可改名範圍。`traceforge-lsp-query-rename` 接受新名稱、目前服務查詢函式和接收者。新名稱須為非空字串，不含空白或控制字元，格式不符直接報錯，不取消既有要求。語言的命名規則另由呼叫端及服務判斷。只傳送文件、游標位置和去除文字屬性的新名稱 `newName`。
+- `traceforge-lsp-query-java-roots` 接受目前服務查詢函式和接收者。限 `java-mode` 且服務的 `executeCommandProvider.commands` 含 `java.project.getSettings`。只以 `workspace/executeCommand` 要求該命令，參數固定為目前文件的 URI 和只含 `org.eclipse.jdt.ls.core.sourcePaths` 的陣列。不接受外部指定的命令或設定鍵。
+- 這些要求共用相同的信任、同步、撤銷及交付規則。查詢模組不管理原地輸入。呼叫端若曾暫改文件，必須先還原原文、修改狀態和游標，再要求改名建議。
 - 標準查詢均傳送文件和游標位置。只有用法查詢附加 `context.includeDeclaration`，不修改原始位置參數。預設為 `false`，要求排除宣告。Python 使用 `true`，因為實測 basedpyright 1.40.3 在 `false` 時會漏掉游標所在的呼叫。
 
 | 種類 | 顯示名稱 | 能力 | 要求 |
@@ -43,6 +46,8 @@ flowchart LR
 | `typeDefinition` | 型別宣告 | `typeDefinitionProvider` | `textDocument/typeDefinition` |
 | `hover` | 快速文件 | `hoverProvider` | `textDocument/hover` |
 | `signatureHelp` | 參數提示 | `signatureHelpProvider` | `textDocument/signatureHelp` |
+| `prepareRename` | 重新命名範圍 | `renameProvider.prepareProvider` | `textDocument/prepareRename` |
+| `rename`（專用介面） | 重新命名 | `renameProvider` | `textDocument/rename` |
 
 - 同一工作台的所有種類一次只保留一項查詢。新要求取代前一項。`traceforge-lsp-query-cancel` 撤銷現有要求時回傳 t，沒有要求時回傳 nil。取消後不通知結果接收者。`traceforge-lsp-query-active-p` 在仍有待交付的查詢時回傳 t，其他時間回傳 nil。
 - 等待期間在 `post-command-hook` 執行時與交付前核對工作台、信任期間、編輯視窗、文件、檔名、主模式、內容修改次數、游標位置和服務。情境不符時捨棄回應。這是工作台避免過期跳轉的保護措施。非命令造成的變化可能到下一次操作、回應或逾時才被發現。

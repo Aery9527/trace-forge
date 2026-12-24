@@ -882,6 +882,281 @@
     (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
     (tf-lq-clear)))
 
+(defconst tf-lq-hidden '(:renameProvider :executeCommandProvider :codeActionProvider)
+  "未手動查詢時應忽略的能力。")
+(defconst tf-lq-action "java.project.getSettings" "Java 來源查詢允許的唯一命令。")
+(defconst tf-lq-roots-key "org.eclipse.jdt.ls.core.sourcePaths" "來源根設定鍵。")
+(defconst tf-lq-name "新名稱" "改名要求的輸入。")
+(defconst tf-lq-prepare '(:prepareProvider t :workDoneProgress t) "具備範圍查詢的改名服務。")
+(defconst tf-lq-commands (vector "other" tf-lq-action) "有多條命令可用的服務。")
+(defconst tf-lq-capable (symbol-function 'eglot-server-capable) "使用 Eglot 真實的能力查詢。")
+
+(defmacro tf-lq-providers (&rest body)
+  "用原生 Eglot 核對模擬能力。BODY 可改變 provider 和 commands。"
+  (declare (indent 0))
+  `(tf-lq
+     (let ((provider tf-lq-prepare) (commands tf-lq-commands) seen
+           (eglot-ignored-server-capabilities (copy-sequence tf-lq-hidden)))
+       (cl-letf (((symbol-function 'eglot--current-server-or-lose) (lambda () tf-lq-server))
+                 ((symbol-function 'eglot--capabilities)
+                  (lambda (server)
+                    (should (eq server tf-lq-server))
+                    (push (copy-sequence eglot-ignored-server-capabilities) seen)
+                    (append (unless (eq provider 'absent) (list :renameProvider provider))
+                            (list :executeCommandProvider (list :commands commands)
+                                  :definitionProvider t :hoverProvider t))))
+                 ((symbol-function 'eglot-server-capable) tf-lq-capable))
+         ,@body)
+       (should (equal eglot-ignored-server-capabilities tf-lq-hidden)))))
+
+(defun tf-lq-rename (name)
+  "向目前分頁要求 NAME 的修改建議。"
+  (traceforge-lsp-query-rename name #'tf-lq-resolve #'tf-lq-receiver))
+
+(defun tf-lq-roots ()
+  "在目前分頁要求 Java 來源目錄。"
+  (traceforge-lsp-query-java-roots #'tf-lq-resolve #'tf-lq-receiver))
+
+(defun tf-lq-deliver (method params raw)
+  "核對 METHOD 和 PARAMS，交付 RAW 後不接受遲到的錯誤。"
+  (should (= 1 (length tf-lq-sent)))
+  (pcase-let ((`(,server ,actual ,args ,opts ,synced) (car tf-lq-sent)))
+    (should (eq server tf-lq-server))
+    (should (eq actual method))
+    (should (equal-including-properties args params))
+    (should (equal synced (reverse tf-lq-docs)))
+    (should (equal (plist-get opts :timeout) tf-lq-time)))
+  (tf-lq-call (car tf-lq-sent) :success-fn raw)
+  (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+  (should (equal tf-lq-received (list (list (current-buffer) raw tf-lq-code nil))))
+  (tf-lq-clear))
+
+(ert-deftest tf-lq-prepare-wire ()
+  "範圍要求只帶文件與游標，保留原始範圍與占位文字。"
+  (tf-lq-providers
+    (let ((eglot-move-to-linepos-function tf-lq-code))
+      (should (tf-lq-request 'prepareRename)))
+    (should (equal seen (list (remq :renameProvider tf-lq-hidden))))
+    (tf-lq-deliver :textDocument/prepareRename tf-lq-position
+                   (list :range tf-lq-range :placeholder "Greet"))))
+
+(ert-deftest tf-lq-prepare-empty ()
+  "查無範圍仍交付成功的空值和編碼。"
+  (tf-lq-providers
+    (should (tf-lq-request 'prepareRename))
+    (tf-lq-call (car tf-lq-sent) :success-fn nil)
+    (should (equal tf-lq-received (list (list file nil eglot-move-to-linepos-function nil))))
+    (tf-lq-clear)))
+
+(defun tf-lq-no-wire (name)
+  "確認沒有同步或送出要求，並收到 NAME 的不支援提示。"
+  (let ((reason (format "語言服務不支援%s查詢" name)))
+    (should (equal tf-lq-received (list (list (current-buffer) nil nil reason)))))
+  (should-not (or tf-lq-sync tf-lq-sent))
+  (tf-lq-clear))
+
+(ert-deftest tf-lq-prepare-unsupported ()
+  "只有改名能力或明確關閉準備能力，均不能要求範圍。"
+  (tf-lq-providers
+    (dolist (value '(absent nil :json-false t (:workDoneProgress t) (:prepareProvider :json-false)))
+      (setq provider value tf-lq-received nil)
+      (should-not (tf-lq-request 'prepareRename))
+      (tf-lq-no-wire "重新命名範圍"))))
+
+(ert-deftest tf-lq-rename-wire ()
+  "改名建議只取純文字新名稱，不改寫原始位置或目標文件。"
+  (tf-lq-providers
+    (let ((position (copy-tree tf-lq-position))
+          (original (buffer-string)) (other (with-current-buffer peer (buffer-string)))
+          (raw '(:documentChanges [(:textDocument (:version 0) :edits [])])))
+      (cl-letf (((symbol-function 'eglot--TextDocumentPositionParams) (lambda () position)))
+        (let ((eglot-move-to-linepos-function tf-lq-code))
+          (should (tf-lq-rename (propertize tf-lq-name 'face 'bold)))))
+      (should (equal position tf-lq-position))
+      (should (equal seen (list (remq :renameProvider tf-lq-hidden))))
+      (tf-lq-deliver :textDocument/rename (append tf-lq-position (list :newName tf-lq-name)) raw)
+      (should-not (text-properties-at 0 (plist-get (nth 2 (car tf-lq-sent)) :newName)))
+      (should (equal original (buffer-string)))
+      (should (equal other (with-current-buffer peer (buffer-string))))
+      (should-not (or (buffer-modified-p file) (buffer-modified-p peer))))))
+
+(ert-deftest tf-lq-rename-only ()
+  "只宣告布林真時可直接查詢改名建議。"
+  (tf-lq-providers
+    (setq provider t)
+    (should (tf-lq-rename tf-lq-name))
+    (tf-lq-complete)
+    (should (eq (nth 1 (car tf-lq-received)) tf-lq-result))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-rename-empty-provider ()
+  "改名能力為空物件時可以要求建議。"
+  (tf-lq-providers
+    (setq provider nil)
+    (should (tf-lq-rename tf-lq-name))
+    (tf-lq-complete)
+    (should (eq (nth 1 (car tf-lq-received)) tf-lq-result))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-rename-unsupported ()
+  "未宣告改名能力或明確拒絕時不可送出要求。"
+  (tf-lq-providers
+    (dolist (value '(absent :json-false))
+      (setq provider value tf-lq-received nil)
+      (should-not (tf-lq-rename tf-lq-name))
+      (tf-lq-no-wire "重新命名"))))
+
+(ert-deftest tf-lq-rename-invalid ()
+  "名稱無效時不取代原有要求，通用介面也不接受無參數的改名。"
+  (tf-lq-providers
+    (should (tf-lq-ask))
+    (dolist (invalid '(nil 1 "" " " "x y" "x\ny" "x\ty" "x\0" "x\177" "x　y"))
+      (should-error (tf-lq-rename invalid) :type 'wrong-type-argument))
+    (should-error (tf-lq-request 'rename) :type 'wrong-type-argument)
+    (should-not (or tf-lq-notes tf-lq-received))
+    (should (= (length tf-lq-sent) 1))
+    (tf-lq-complete)
+    (should (eq (nth 1 (car tf-lq-received)) tf-lq-result))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-rename-restored ()
+  "原地輸入還原後才送出新要求，先同步還原的原文再取原游標。"
+  (tf-lq-providers
+    (let ((text (buffer-string)) (pos (point)) (modified (buffer-modified-p)) events)
+      (insert tf-lq-name)
+      (delete-region pos (point))
+      (goto-char pos)
+      (set-buffer-modified-p modified)
+      (cl-letf (((symbol-function 'eglot--signal-textDocument/didChange)
+                 (lambda ()
+                   (when (eq file (current-buffer))
+                     (push (list (buffer-string) (buffer-modified-p)) events))))
+                ((symbol-function 'eglot--TextDocumentPositionParams)
+                 (lambda () (push (point) events) tf-lq-position)))
+        (should (tf-lq-rename tf-lq-name)))
+      (should (equal events (list pos (list text modified))))
+      (tf-lq-complete)
+      (should tf-lq-received)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-roots-wire ()
+  "Java 只查目前檔的來源目錄，不讀游標或其他設定。"
+  (tf-lq-providers
+    (let ((major-mode 'java-mode)
+          (uri (eglot-path-to-uri buffer-file-name)))
+      (cl-letf (((symbol-function 'eglot--TextDocumentPositionParams)
+                 (lambda () (error "不應要求位置"))))
+        (let ((eglot-move-to-linepos-function tf-lq-code))
+          (should (tf-lq-roots))))
+      (should (equal seen (list (remq :executeCommandProvider tf-lq-hidden))))
+      (tf-lq-deliver :workspace/executeCommand
+                     (list :command tf-lq-action :arguments (vector uri (vector tf-lq-roots-key)))
+                     '(:org.eclipse.jdt.ls.core.sourcePaths ["C:/src"])))))
+
+(ert-deftest tf-lq-roots-language ()
+  "即使服務提供該命令，也不能從 Python 發起。"
+  (tf-lq-providers
+    (let ((major-mode 'python-mode))
+      (should-not (tf-lq-roots))
+      (tf-lq-no-wire "Java 來源目錄"))))
+
+(ert-deftest tf-lq-roots-command ()
+  "服務未列出完整命令或以字串冒充陣列時不送出。"
+  (tf-lq-providers
+    (let ((major-mode 'java-mode))
+      (dolist (value (list nil :json-false [] ["java.project.getSettingsX"] tf-lq-action))
+        (setq commands value tf-lq-received nil)
+        (should-not (tf-lq-roots))
+        (tf-lq-no-wire "Java 來源目錄")))))
+
+(ert-deftest tf-lq-rename-replaced ()
+  "快速文件取代改名要求，先前的修改建議不再交付。"
+  (tf-lq-providers
+    (should (tf-lq-rename tf-lq-name))
+    (should (tf-lq-request 'hover))
+    (tf-lq-cancelled)
+    (tf-lq-call (cadr tf-lq-sent) :success-fn tf-lq-result)
+    (should-not tf-lq-received)
+    (tf-lq-complete)
+    (should (= 1 (length tf-lq-received)))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-rename-stale ()
+  "送出後曾經編輯，即使游標還在原處也不得交付修改建議。"
+  (tf-lq-providers
+    (should (tf-lq-rename tf-lq-name))
+    (save-excursion (insert "x"))
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-roots-stale ()
+  "查詢 Java 來源期間撤銷信任，遲到的目錄不交付。"
+  (tf-lq-providers
+    (let ((major-mode 'java-mode))
+      (should (tf-lq-roots))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (tf-lq-complete)
+      (should-not tf-lq-received)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-edit-untrusted ()
+  "安全預覽不取得服務或發送任何改名或來源查詢。"
+  (tf-lq-providers
+    (traceforge-trust-update (list (cons root 'preview)))
+    (let ((major-mode 'java-mode))
+      (cl-letf (((symbol-function 'tf-lq-resolve) (lambda () (error "不應取得服務"))))
+        (should-not (tf-lq-rename tf-lq-name))
+        (should-not (tf-lq-roots))
+        (should-not (tf-lq-request 'prepareRename))))
+    (should (equal tf-lq-received (make-list 3 (list file nil nil "工作台尚未信任此專案"))))
+    (should-not (or seen tf-lq-sync tf-lq-sent))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-edit-invalid ()
+  "專用介面也先驗證兩個函式，通用介面不接受任意命令。"
+  (tf-lq
+    (should (tf-lq-ask))
+    (should-error (traceforge-lsp-query-rename tf-lq-name nil #'tf-lq-receiver) :type 'wrong-type-argument)
+    (should-error (traceforge-lsp-query-rename tf-lq-name #'tf-lq-resolve t) :type 'wrong-type-argument)
+    (should-error (traceforge-lsp-query-java-roots nil #'tf-lq-receiver) :type 'wrong-type-argument)
+    (should-error (traceforge-lsp-query-java-roots #'tf-lq-resolve t) :type 'wrong-type-argument)
+    (should-error (tf-lq-request 'executeCommand) :type 'wrong-type-argument)
+    (should-not (or tf-lq-notes tf-lq-received))
+    (tf-lq-complete)
+    (should tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-edit-error ()
+  "原樣保留服務拒絕改名的錯誤，只交付一次。"
+  (tf-lq-providers
+    (should (tf-lq-rename tf-lq-name))
+    (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+    (tf-lq-complete)
+    (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-roots-timeout ()
+  "來源目錄查詢逾時須附名稱並撤銷，遲到的回應無效。"
+  (tf-lq-providers
+    (let ((major-mode 'java-mode))
+      (should (tf-lq-roots))
+      (tf-lq-call (car tf-lq-sent) :timeout-fn)
+      (tf-lq-complete)
+      (should (equal tf-lq-received (list (list file nil nil "Java 來源目錄查詢逾時"))))
+      (tf-lq-cancelled)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-prepare-cancel ()
+  "明確撤銷後不可再交付原始範圍。"
+  (tf-lq-providers
+    (should (tf-lq-request 'prepareRename))
+    (should (traceforge-lsp-query-cancel))
+    (tf-lq-cancelled)
+    (tf-lq-call (car tf-lq-sent) :success-fn tf-lq-range)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"
   (prefer-coding-system 'utf-8)

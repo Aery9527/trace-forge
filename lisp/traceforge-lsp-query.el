@@ -6,6 +6,7 @@
 (require 'traceforge-workbench)
 
 (declare-function eglot-server-capable "eglot" (&rest feats))
+(declare-function eglot-path-to-uri "eglot" (path &rest options))
 (declare-function eglot--managed-buffers "eglot" (server))
 (declare-function eglot--signal-textDocument/didChange "eglot" ())
 (declare-function eglot--TextDocumentPositionParams "eglot" ())
@@ -27,8 +28,9 @@
     (implementation :implementationProvider :textDocument/implementation "實作")
     (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告")
     (hover :hoverProvider :textDocument/hover "快速文件")
-    (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示"))
-  "標準查詢的能力、要求名稱與提示用語。類別查詢另以第五欄提供固定參數。")
+    (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示")
+    (prepareRename :renameProvider :textDocument/prepareRename "重新命名範圍"))
+  "標準查詢的能力、要求名稱與提示用語。專用查詢可在第五欄提供參數。")
 
 (defun traceforge-lsp-query--source-p ()
   "目前緩衝區是否為選取中的工作台編輯分頁。"
@@ -113,12 +115,24 @@
     (traceforge-lsp-query--finish job nil (concat (nth 3 (traceforge-query-spec job)) "查詢逾時"))
     (traceforge-lsp-query--notify job)))
 
-(defun traceforge-lsp-query--capable (capability)
-  "檢查 CAPABILITY。手動查文件與參數時只放行本次需要的能力。"
-  (if (memq capability '(:hoverProvider :signatureHelpProvider))
-      (let ((eglot-ignored-server-capabilities (remq capability eglot-ignored-server-capabilities)))
-        (eglot-server-capable capability))
-    (eglot-server-capable capability)))
+(defconst traceforge-lsp-query--settings "java.project.getSettings" "Java 來源目錄查詢命令。")
+
+(defun traceforge-lsp-query--capable (spec)
+  "核對 SPEC，只在讀取能力時暫時放行本次手動要求。"
+  (let* ((capability (nth 1 spec))
+         (eglot-ignored-server-capabilities
+          (if (memq capability '(:hoverProvider :signatureHelpProvider :renameProvider
+                                 :executeCommandProvider))
+              (remq capability eglot-ignored-server-capabilities)
+            eglot-ignored-server-capabilities))
+         (value (eglot-server-capable capability)))
+    (pcase (car spec)
+      ('prepareRename (and (plistp value) (eq t (plist-get value :prepareProvider))))
+      ('java-roots
+       (let ((commands (and (plistp value) (plist-get value :commands))))
+         (and (eq major-mode 'java-mode) (vectorp commands)
+              (seq-contains-p commands traceforge-lsp-query--settings #'equal))))
+      (_ (not (memq value '(nil :json-false)))))))
 
 (defun traceforge-lsp-query--prepare (spec resolve callback)
   "以 RESOLVE 取得連線，核對查詢規格 SPEC 並記下 CALLBACK 和查詢情境。"
@@ -127,7 +141,7 @@
         (server (funcall resolve)))
     (when (stringp server) (user-error "%s" server))
     (unless (and server (jsonrpc-running-p server)) (user-error "語言服務未啟動"))
-    (when (and (nth 1 spec) (memq (traceforge-lsp-query--capable (nth 1 spec)) '(nil :json-false)))
+    (when (and (nth 1 spec) (not (traceforge-lsp-query--capable spec)))
       (user-error "語言服務不支援%s查詢" (nth 3 spec)))
     (make-traceforge-query
      :buffer (current-buffer) :window (selected-window) :file buffer-file-name
@@ -136,12 +150,18 @@
      :coding eglot-move-to-linepos-function :callback callback :spec spec)))
 
 (defun traceforge-lsp-query--params (spec)
-  "產生 SPEC 的位置參數。Python 查用法時要求保留宣告，以免漏掉查詢處。"
-  (let ((position (eglot--TextDocumentPositionParams)))
-    (if (eq (car spec) 'references)
-        (let ((include (if (eq major-mode 'python-mode) t :json-false)))
-          (append position (list :context (list :includeDeclaration include))))
-      position)))
+  "同步文件後依 SPEC 產生查詢參數。Python 查用法時保留宣告，以免漏掉查詢處。"
+  (pcase (car spec)
+    ('class (nth 4 spec))
+    ('java-roots
+     (list :command traceforge-lsp-query--settings
+           :arguments (vector (eglot-path-to-uri buffer-file-name)
+                              ["org.eclipse.jdt.ls.core.sourcePaths"])))
+    ('rename (append (eglot--TextDocumentPositionParams) (nth 4 spec)))
+    ('references
+     (let ((include (if (eq major-mode 'python-mode) t :json-false)))
+       (append (eglot--TextDocumentPositionParams) (list :context (list :includeDeclaration include)))))
+    (_ (eglot--TextDocumentPositionParams))))
 
 (defun traceforge-lsp-query--send (job)
   "同步 JOB 所屬服務待送的修改後，非同步送出查詢。"
@@ -155,7 +175,7 @@
                (eq job traceforge-lsp-query--pending))
       (setf (traceforge-query-id job)
             (car (jsonrpc-async-request
-                  server (nth 2 spec) (or (nth 4 spec) (traceforge-lsp-query--params spec))
+                  server (nth 2 spec) (traceforge-lsp-query--params spec)
                   :success-fn (lambda (raw) (traceforge-lsp-query--finish job raw nil))
                   :error-fn (lambda (reason) (traceforge-lsp-query--finish job nil reason))
                   :timeout traceforge-lsp-query--timeout
@@ -185,7 +205,7 @@
 (defun traceforge-lsp-query-request (kind resolve callback)
   "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
 KIND 限於 definition、references、implementation、typeDefinition、
-hover 或 signatureHelp。
+hover、signatureHelp 或 prepareRename。
 送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
 同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
   (let ((spec (assq kind traceforge-lsp-query--kinds)))
@@ -203,6 +223,24 @@ hover 或 signatureHelp。
     (signal 'wrong-type-argument (list 'jdt-contents-uri uri)))
   (traceforge-lsp-query--start
    (list 'class nil :java/classFileContents "類別原始碼" (list :uri uri)) resolve callback))
+
+(defun traceforge-lsp-query-rename (name resolve callback)
+  "以 RESOLVE 取得服務，要求改為 NAME 的建議並交給 CALLBACK。"
+  (unless (and (stringp name) (not (string-empty-p name))
+               (not (seq-some (lambda (char)
+                                (memq (get-char-code-property char 'general-category) '(Cc Zs Zl Zp)))
+                              name)))
+    (signal 'wrong-type-argument (list 'rename-identifier name)))
+  (traceforge-lsp-query--start
+   (list 'rename :renameProvider :textDocument/rename "重新命名"
+         (list :newName (substring-no-properties name)))
+   resolve callback))
+
+(defun traceforge-lsp-query-java-roots (resolve callback)
+  "以 RESOLVE 取得服務，要求 Java 來源目錄並交給 CALLBACK。"
+  (traceforge-lsp-query--start
+   '(java-roots :executeCommandProvider :workspace/executeCommand "Java 來源目錄")
+   resolve callback))
 
 (defun traceforge-lsp-query-definition (resolve callback)
   "以 RESOLVE 取得目前文件的服務，將定義查詢結果交給 CALLBACK。"

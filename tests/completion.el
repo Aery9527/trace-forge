@@ -268,6 +268,92 @@
       (should (equal (buffer-string) (concat tf-cp-start "in")))
       (should (equal (mapcar #'substring-no-properties company-candidates) tf-cp-candidates)))))
 
+(defun tf-cp-interrupted (event)
+  "在續打 i 的查詢中送出 EVENT，等待 Company 交回控制權。"
+  (tf-cp-open)
+  (let ((tf-cp-delay 0.5)
+        (tf-cp-send (lambda () (setq unread-command-events (list event))))
+        (this-command 'self-insert-command) (last-command-event ?i))
+    (company-pre-command)
+    (insert ?i)
+    (company-post-command)
+    (should (tf-cp-cancelled-p))
+    (should (equal unread-command-events (list event)))
+    (setq unread-command-events nil))
+  (should-not (frame-visible-p company-childframe--frame))
+  (tf-cp-keys (vector event)))
+
+(ert-deftest tf-cp-interrupt-key ()
+  "候選失效時釋放編輯按鍵，保留取消及恢復查詢的能力。"
+  (dolist (event '(return tab up down prior next))
+    (tf-cp
+      (let ((calls 0))
+        (local-set-key (vector event)
+                       (lambda () (interactive)
+                         (cl-incf calls)
+                         (when (eq event 'return) (newline))))
+        (tf-cp-interrupted event)
+        (should (= calls 1))
+        (should (equal (buffer-string) (concat tf-cp-start "i" (and (eq event 'return) "\n"))))
+        (tf-cp-hidden))))
+  (tf-cp
+    (tf-cp-interrupted 'escape)
+    (tf-cp-hidden)
+    (tf-cp-keys "n")
+    (should (equal (buffer-string) (concat tf-cp-start "in"))))
+  (tf-cp
+    (tf-cp-interrupted ?n)
+    (should (frame-visible-p company-childframe--frame))
+    (tf-cp-keys [down return])
+    (should (equal (buffer-string) "fmt.Printf"))
+    (tf-cp-hidden)))
+
+(defconst tf-cp-failure "測試服務錯誤" "模擬服務送回的原因。")
+
+(defun tf-cp-reject (disconnect)
+  "以服務錯誤回覆，DISCONNECT 表示交付前已解除接管。"
+  (let ((server tf-cp-server) (id (plist-get (car tf-cp-messages) :id)))
+    (push (run-at-time
+           0.005 nil
+           (lambda ()
+             (when disconnect
+               (setq tf-cp-server "已斷線")
+               (run-hooks 'eglot-managed-mode-hook))
+             (jsonrpc-connection-receive
+              server (list :id id :error (list :code -32603 :message tf-cp-failure)))))
+          tf-cp-timers)))
+
+(ert-deftest tf-cp-server-error ()
+  "手動顯示服務原因，自動與續打安靜結束，下一次查詢不殘留錯誤。"
+  (dolist (disconnect '(nil t))
+    (tf-cp
+      (let ((tf-cp-delay 5) (tf-cp-send (lambda () (tf-cp-reject disconnect))))
+        (should (string-match-p tf-cp-failure
+                                (error-message-string (should-error (traceforge-completion-basic)
+                                                                    :type 'user-error))))
+        (tf-cp-hidden))
+      (if disconnect
+          (progn
+            (should-not company-mode)
+            (should-not company-my-keymap)
+            (should-not (local-variable-p 'company-emulation-alist)))
+        (let ((tf-cp-candidates nil))
+          (should (string-match-p "沒有.*候選" (error-message-string
+                                              (should-error (traceforge-completion-basic)
+                                                            :type 'user-error))))))))
+  (tf-cp
+    (let ((tf-cp-delay 5) (tf-cp-send (lambda () (tf-cp-reject nil))))
+      (tf-cp-silent))
+    (tf-cp-open)
+    (let ((tf-cp-delay 5) (tf-cp-send (lambda () (tf-cp-reject nil))) shown)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args)
+                   (when (and format (not inhibit-message)) (push (cons format args) shown)))))
+        (tf-cp-keys "i"))
+      (should-not shown)
+      (should (equal (buffer-string) (concat tf-cp-start "i")))
+      (tf-cp-hidden))))
+
 (ert-deftest tf-cp-invalidated ()
   "套用前即使游標及長度相同也須檢查文件版本、服務與信任期間。"
   (dolist (event '(edit position trust server))

@@ -9,6 +9,7 @@
 (declare-function eglot-server-capable "eglot" (&rest path))
 (declare-function company-capf "company-capf" (command &optional arg &rest rest))
 (declare-function company-childframe-frontend "company-childframe" (command))
+(declare-function company-enable-overriding-keymap "company" (keymap))
 (declare-function company-idle-begin "company" (buf win tick pos))
 (declare-function company-next-page "company" (&optional arg))
 (declare-function company-previous-page "company" (&optional arg))
@@ -103,6 +104,17 @@
           (lambda (candidate status) (funcall exit (traceforge-completion--candidate candidate) status)))
     data))
 
+(defun traceforge-completion--fetch (args)
+  "傳遞 ARGS，保留原始服務錯誤，避免 Company 將其視為空結果。"
+  (condition-case failure
+      (apply #'company-capf 'candidates args)
+    (error
+     (setq traceforge-completion--reason
+           (or (and (eq (car failure) 'jsonrpc-error)
+                    (alist-get 'jsonrpc-error-message (cddr failure)))
+               (error-message-string failure)))
+     nil)))
+
 (defun traceforge-completion--request (args)
   "使用 ARGS 等候 Company 的 CAPF 結果，逾時或失去資格即撤銷。"
   (let ((tag (make-symbol "補全查詢")))
@@ -110,7 +122,7 @@
     (unwind-protect
         (catch tag
           (with-timeout (traceforge-completion--timeout 'timeout)
-            (apply #'company-capf 'candidates args)))
+            (traceforge-completion--fetch args)))
       (setq traceforge-completion--waiting nil))))
 
 (defun traceforge-completion--query (args)
@@ -122,6 +134,8 @@
   (when-let* ((state (traceforge-completion--state)))
     (let ((result (traceforge-completion--request args)))
       (cond
+       ;; 斷線時 Eglot 可能已解除接管，不能用狀態變更蓋掉服務錯誤。
+       ((stringp traceforge-completion--reason) nil)
        ((eq result 'timeout) (setq traceforge-completion--reason 'timeout) nil)
        ((or (eq result 'cancelled) (not (equal state (traceforge-completion--state))))
         (setq traceforge-completion--reason 'cancelled) nil)
@@ -175,12 +189,15 @@
   (interactive "e")
   (when (traceforge-completion--click event) (traceforge-completion--enter)))
 
+(defvar traceforge-completion--pending-map
+  (define-keymap "<escape>" #'company-abort "C-g" #'company-abort)
+  "續打中斷後只保留取消鍵，避免 Esc 變成下一個命令的前綴。")
+
 (defvar traceforge-completion--map
-  (define-keymap
+  (define-keymap :parent traceforge-completion--pending-map
     "<up>" #'company-select-previous "<down>" #'company-select-next
     "<prior>" #'company-previous-page "<next>" #'company-next-page
     "<return>" #'traceforge-completion--enter "<tab>" #'traceforge-completion--tab
-    "<escape>" #'company-abort "C-g" #'company-abort
     "<down-mouse-1>" #'ignore "<double-down-mouse-1>" #'ignore
     "<mouse-1>" #'traceforge-completion--click "<double-mouse-1>" #'traceforge-completion--double)
   "只在補全清單中生效的快捷鍵。")
@@ -200,7 +217,9 @@
         (company-childframe-show-params '(:accept-focus t)))
     (cond
      ((not (eq command 'post-command)) (company-childframe-frontend command))
-     ((not (traceforge-completion--valid-p)) (company-childframe-frontend 'hide))
+     ((not (traceforge-completion--valid-p))
+      (company-enable-overriding-keymap traceforge-completion--pending-map)
+      (company-childframe-frontend 'hide))
      (t
       (company-childframe-frontend command)
       (when (frame-live-p company-childframe--frame)
@@ -348,6 +367,7 @@
     (user-error
      (company-abort)
      (pcase traceforge-completion--reason
+       ((pred stringp) (user-error "補全查詢失敗。%s" traceforge-completion--reason))
        ('timeout (user-error "補全查詢逾時"))
        ('cancelled nil)
        (_ (user-error "沒有可用的補全候選"))))))

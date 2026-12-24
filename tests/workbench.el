@@ -1226,6 +1226,33 @@
   "取得 View 選單中的 LABEL 命令。"
   (cdr (assoc label (cdr (assoc tf-wb-view (tf-wb-groups))))))
 
+(ert-deftest tf-workbench-info-view ()
+  "View 依序提供已登記的文件、參數與錯誤說明，跟隨方案並執行相符動作。"
+  (tf-workspace t
+    (let ((doc "Quick Documentation") (args "Parameter Info")
+          (state (traceforge-actions-snapshot)) called)
+      (should-not (tf-wb-view-item doc))
+      (should-not (tf-wb-view-item args))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register "ShowErrorDescription" #'ignore nil)
+            (traceforge-actions-register "ParameterInfo" (lambda () (interactive) (push args called))
+                                         '(:context editor :keys ("C-p")))
+            (traceforge-actions-register "QuickJavaDoc" (lambda () (interactive) (push doc called))
+                                         '(:context editor :keys ("C-q" "M-<mouse-2>")))
+            (let ((labels (mapcar #'car (cdr (assoc tf-wb-view (tf-wb-groups))))))
+              (should (equal (seq-take (member doc labels) 3) (list doc args "Error Description"))))
+            (should (equal (tf-wb-hint (list tf-wb-view doc)) "Ctrl+Q"))
+            (should (equal (tf-wb-hint (list tf-wb-view args)) "Ctrl+P"))
+            (dolist (label (list doc args)) (call-interactively (tf-wb-view-item label)))
+            (should (equal called (list args doc)))
+            (traceforge-actions-copy "文件")
+            (traceforge-actions-bind "QuickJavaDoc" '("C-<f8>"))
+            (should (equal (tf-wb-hint (list tf-wb-view doc)) "Ctrl+F8")))
+        (traceforge-actions-restore state)
+        (dolist (id '("QuickJavaDoc" "ParameterInfo" "ShowErrorDescription"))
+          (traceforge-actions-unregister id))))))
+
 (ert-deftest tf-workbench-error-view ()
   "View 只在錯誤說明已登記時列出，位置在最近檔案之前，入口跟隨鍵位方案。"
   (tf-workspace t

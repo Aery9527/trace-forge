@@ -590,6 +590,13 @@
   (should (equal "Find Usages" (traceforge-actions-name "FindUsages")))
   (should (equal "Alt+F7" (traceforge-actions-key-name "M-<f7>"))))
 
+(ert-deftest tf-actions-info-labels ()
+  "顯示快速文件和參數提示的選單名稱及 Windows 快捷鍵。"
+  (should (equal (traceforge-actions-name "QuickJavaDoc") "Quick Documentation"))
+  (should (equal (traceforge-actions-name "ParameterInfo") "Parameter Info"))
+  (should (equal (mapcar #'traceforge-actions-key-name '("C-q" "M-<mouse-2>" "C-p"))
+                 '("Ctrl+Q" "Alt+Middle-Click" "Ctrl+P"))))
+
 (ert-deftest tf-actions-error-labels ()
   "在動作搜尋和鍵位設定顯示錯誤導覽的名稱與 Windows 鍵位。"
   (dolist (row '(("GotoNextError" "Next Highlighted Error" "<f2>" "F2")

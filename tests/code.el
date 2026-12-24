@@ -1788,6 +1788,299 @@
     (should (and mark-active (= 9 (mark))))
     (should-not traceforge-navigation--back)))
 
+(defconst tf-code-doc-id "QuickJavaDoc" "快速文件的動作識別碼。")
+(defconst tf-code-param-id "ParameterInfo" "參數提示的動作識別碼。")
+(defconst tf-code-doc-key "C-q" "快速文件的按鍵。")
+(defconst tf-code-doc-click "M-<mouse-2>" "快速文件的滑鼠組合。")
+(defconst tf-code-param-key "C-p" "參數提示的按鍵。")
+(defconst tf-code-info-doc '(:contents (:kind "plaintext" :value "說明")) "純文字文件。")
+(defconst tf-code-info-sig
+  '(:signatures [(:label "Add(left int, right int) int"
+                  :parameters [(:label "left int") (:label "right int")])]
+    :activeParameter 1)
+  "Go 第二個參數採用字串標籤。")
+
+(defun tf-code-info-ask (doc)
+  "用快捷鍵查詢，DOC 非空查文件，否則查參數。"
+  (let ((id (if doc tf-code-doc-id tf-code-param-id))
+        (key (if doc tf-code-doc-key tf-code-param-key))
+        (count (length tf-code-requests)))
+    (should (member key (traceforge-actions-keys id)))
+    (execute-kbd-macro (kbd key))
+    (should (= (1+ count) (length tf-code-requests)))
+    (should (eq (cadar tf-code-requests) (if doc :textDocument/hover :textDocument/signatureHelp)))))
+
+(defun tf-code-info-active (text)
+  "取出 TEXT 中以 Eglot 目前參數字型標示的所有字元。"
+  (let (chars)
+    (dotimes (i (length text))
+      (when (memq 'eldoc-highlight-function-argument (ensure-list (get-text-property i 'face text)))
+        (push (aref text i) chars)))
+    (concat (nreverse chars))))
+
+(ert-deftest tf-code-info-keys ()
+  "三個方案都登記編輯區快捷鍵，可改綁與移除。"
+  (tf-code
+    (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+      (traceforge-actions-select profile)
+      (dolist (id (list tf-code-doc-id tf-code-param-id))
+        (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor)))
+      (should (equal (traceforge-actions-keys tf-code-doc-id) (list tf-code-doc-key tf-code-doc-click)))
+      (should (equal (traceforge-actions-keys tf-code-param-id) (list tf-code-param-key))))
+    (traceforge-actions-copy tf-code-profile)
+    (traceforge-actions-bind tf-code-param-id '("C-<f8>"))
+    (execute-kbd-macro [C-f8])
+    (should (eq (cadar tf-code-requests) :textDocument/signatureHelp))
+    (traceforge-code-mode -1)
+    (dolist (id (list tf-code-doc-id tf-code-param-id))
+      (should-not (assoc id (traceforge-actions-catalog))))))
+
+(ert-deftest tf-code-info-click ()
+  "Alt 加中鍵放開時才查詢正文點擊處，不貼上。"
+  (tf-code
+    (should (member tf-code-doc-click (traceforge-actions-keys tf-code-doc-id)))
+    (let ((pos (posn-at-point tf-code-start)))
+      (tf-code-click 'M-down-mouse-2 pos)
+      (should-not tf-code-requests)
+      (tf-code-click 'M-mouse-2 pos)
+      (should (eq (cadar tf-code-requests) :textDocument/hover))
+      (should (= (caar tf-code-requests) tf-code-start))
+      (tf-code-at src tf-code-start)
+      (should-not (buffer-modified-p)))))
+
+(ert-deftest tf-code-info-text ()
+  "不同格式的文件都只顯示文字，不保留外部屬性或移動游標。"
+  (tf-code
+    (tf-code-tips
+      (dolist (pair '(("說明" . "說明")
+                      ((:kind "plaintext" :value "中文\r\n說明") . "中文\n說明")
+                      ((:kind "markdown" :value "[文件](https://example.invalid)") . "[文件](https://example.invalid)")
+                      ([(:language "go" :value "func Add()") "說明"] . "func Add()\n說明")))
+        (tf-code-info-ask t)
+        (tf-code-reply (list :contents (car pair)))
+        (should (equal tip (cdr pair)))
+        (tf-code-at src 1))
+      (tf-code-info-ask t)
+      (tf-code-reply (list :contents (propertize "原文" 'display "偽裝")))
+      (should (equal tip "原文"))
+      (should-not (text-properties-at 0 tip)))))
+
+(ert-deftest tf-code-info-signature ()
+  "處理 Go 文字與 Python UTF-16 起訖，標示跨過換行位置的參數。"
+  (tf-code
+    (tf-code-tips
+      (tf-code-info-ask nil)
+      (tf-code-reply tf-code-info-sig)
+      (should (equal tip "Add(left int, right int) int"))
+      (should (equal (tf-code-info-active tip) "right int"))
+      (let* ((prefix (concat "😀" (make-string 95 ?a) "("))
+             (label (concat prefix "right: int)"))
+             (sig (list :label label :parameters [(:label [0 2]) (:label [98 108])])))
+        (let ((eglot-move-to-linepos-function #'eglot-move-to-utf-32-linepos))
+          (tf-code-info-ask nil)
+          (tf-code-reply (list :signatures (vector sig) :activeParameter 1)))
+        (should (string-search "\n" tip))
+        (should (equal (tf-code-info-active tip) "right: int"))
+        (tf-code-at src 1)))))
+
+(ert-deftest tf-code-info-index ()
+  "先列目前簽章。參數索引由該簽章優先，缺失或越界時用零，不修改回覆。"
+  (tf-code
+    (tf-code-tips
+      (let* ((a '(:label "f(x)" :parameters [(:label "x")]))
+             (b '(:label "f(y, z)" :parameters [(:label "y") (:label "z")] :activeParameter 1))
+             (sigs (vector a b)))
+        (dolist (row '((nil "f(x)\nf(y, z)" "x")
+                       ((:activeSignature 9 :activeParameter 7) "f(x)\nf(y, z)" "x")
+                       ((:activeSignature 1 :activeParameter 0) "f(y, z)\nf(x)" "z")))
+          (tf-code-info-ask nil)
+          (tf-code-reply (append (list :signatures sigs) (car row)))
+          (should (equal tip (nth 1 row)))
+          (should (equal (tf-code-info-active tip) (nth 2 row))))
+        (let ((copy (plist-put (copy-sequence b) :activeParameter 8)))
+          (tf-code-info-ask nil)
+          (tf-code-reply (list :signatures (vector copy) :activeParameter 1))
+          (should (equal (tf-code-info-active tip) "y"))
+          (should (= (plist-get copy :activeParameter) 8)))))))
+
+(ert-deftest tf-code-info-no-parameter ()
+  "沒有參數或無法定位時不強調任何文字。"
+  (tf-code
+    (tf-code-tips
+      (dolist (params '([] [(:label "不存在")] [(:label [30 40])] [(:label [4 2])]))
+        (tf-code-info-ask nil)
+        (tf-code-reply (list :signatures (vector (list :label "add()" :parameters params))))
+        (should (equal tip "add()"))
+        (should (string-empty-p (tf-code-info-active tip)))))))
+
+(ert-deftest tf-code-info-empty ()
+  "沒有說明或簽章時依查詢種類提示，保留伺服器錯誤原文。"
+  (tf-code
+    (tf-code-tips
+      (dolist (doc '(t nil))
+        (dolist (raw '(nil (:contents "  ") (:signatures []) (:signatures [(:label 4)])))
+          (tf-code-info-ask doc)
+          (tf-code-reply raw)
+          (should (equal tip (if doc "沒有可用的快速文件" "沒有可用的參數提示"))))
+        (tf-code-info-ask doc)
+        (tf-code-reply '(:message "錯誤 %s") t)
+        (should (string-search (if doc "快速文件" "參數提示") (current-message)))
+        (should (string-search "錯誤 %s" (current-message)))))))
+
+(ert-deftest tf-code-info-stale ()
+  "移動、編輯、信任改變、切頁時都捨棄遲到的查詢結果。"
+  (tf-code
+    (tf-code-tips
+      (tf-code-info-ask t)
+      (forward-char)
+      (tf-code-reply tf-code-info-doc)
+      (tf-code-info-ask nil)
+      (save-excursion (insert "改"))
+      (tf-code-reply tf-code-info-sig)
+      (tf-code-info-ask t)
+      (cl-letf (((symbol-function 'traceforge-trust-ui-session) (lambda () nil)))
+        (tf-code-reply tf-code-info-doc))
+      (tf-code-info-ask nil)
+      (traceforge-workbench-open peer)
+      (tf-code-reply tf-code-info-sig)
+      (should-not tip))))
+
+(ert-deftest tf-code-info-escape ()
+  "編輯區的 Esc 先收提示，不會關閉尋找或停止用法整理。"
+  (tf-code
+    (traceforge-find-mode 1)
+    (traceforge-find-open)
+    (traceforge-workbench-focus)
+    (tf-code-tips
+      (tf-code-info-ask t)
+      (tf-code-reply tf-code-info-doc)
+      (should (equal tip "說明"))
+      (let (hidden cancelled)
+        (cl-letf (((symbol-function 'x-hide-tip) (lambda () (setq hidden t)))
+                  ((symbol-function 'traceforge-find-window-external-p) (lambda () t))
+                  ((symbol-function 'traceforge-find-window-cancel-external) (lambda () (setq cancelled t))))
+          (execute-kbd-macro [escape]))
+        (should hidden)
+        (should-not cancelled)
+        (should traceforge-find--file)
+        (execute-kbd-macro [escape])
+        (should-not traceforge-find--file)))))
+
+(ert-deftest tf-code-info-timeout ()
+  "舊計時器不會移除新提示的 Esc，最近的提示逾時才恢復原鍵。"
+  (tf-code
+    (tf-code-tips
+      (let ((native (key-binding [escape]))
+            (original (symbol-function 'run-at-time)) timers)
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (time repeat fn &rest args)
+                     (when (equal time 30) (push (cons fn args) timers))
+                     (apply original time repeat fn args))))
+          (dotimes (_ 2)
+            (tf-code-info-ask t)
+            (tf-code-reply tf-code-info-doc)))
+        (should (= 2 (length timers)))
+        (apply (caadr timers) (cdadr timers))
+        (should-not (eq native (key-binding [escape])))
+        (apply (caar timers) (cdar timers))
+        (should (eq native (key-binding [escape])))))))
+
+(ert-deftest tf-code-info-fallback ()
+  "無法顯示時保留文字，訊息區不會攔截 Esc。"
+  (tf-code
+    (let ((native (key-binding [escape])))
+      (cl-letf (((symbol-function 'x-show-tip) (lambda (&rest _) (error "顯示失敗"))))
+        (tf-code-info-ask t)
+        (tf-code-reply tf-code-info-doc)
+        (should (equal (current-message) "說明"))
+        (should (eq native (key-binding [escape])))))))
+
+(ert-deftest tf-code-info-position ()
+  "文件先下後上，參數先上後下，兩側不足才將文件從 20 行縮到 10 行。"
+  (tf-code
+    (let* ((h (frame-char-height))
+           (y (* h 25)) (height (* h 50))
+           (long (list :contents (make-string 2300 ?a)))
+           tip style)
+      (cl-letf (((symbol-function 'x-show-tip)
+                 (lambda (msg _frame params duration &rest _)
+                   (should (= 30 duration))
+                   (setq tip msg style params)))
+                ((symbol-function 'frame-monitor-attributes)
+                 (lambda (&rest _) (list (list 'workarea 0 0 6000 height))))
+                ((symbol-function 'window-absolute-body-pixel-edges) (lambda (&rest _) (list 100 y 3000 height))))
+        (tf-code-info-ask t)
+        (tf-code-reply long)
+        (should (alist-get 'top style))
+        (should (= 20 (length (split-string tip "\n"))))
+        (should (string-suffix-p "…" tip))
+        (tf-code-info-ask nil)
+        (tf-code-reply tf-code-info-sig)
+        (should (alist-get 'bottom style))
+        (setq y (- height (* h 2)))
+        (tf-code-info-ask t)
+        (tf-code-reply long)
+        (should (alist-get 'bottom style))
+        (setq y 0)
+        (tf-code-info-ask nil)
+        (tf-code-reply tf-code-info-sig)
+        (should (alist-get 'top style))
+        (setq height (* h 30) y (* h 15))
+        (tf-code-info-ask t)
+        (tf-code-reply long)
+        (should (= 10 (length (split-string tip "\n"))))
+        (should (string-suffix-p "…" tip))))))
+
+(defun tf-code-info-range (text start end)
+  "確認 TEXT 僅在 START 到 END 之間有強調字型。"
+  (dotimes (i (length text))
+    (should-not (get-text-property i 'font-lock-face text))
+    (let ((face (get-text-property i 'face text)))
+      (if (and (<= start i) (< i end))
+          (should (memq 'eldoc-highlight-function-argument (ensure-list face)))
+        (should-not face)))))
+
+(ert-deftest tf-code-info-range-go ()
+  "Go 不突出函式名，第二個參數換行後仍只有它有字型。"
+  (tf-code
+    (tf-code-tips
+      (let* ((label (concat (make-string 95 ?a) "(x, right int)"))
+             (sig (list :label label :parameters [(:label "x") (:label "right int")])))
+        (tf-code-info-ask nil)
+        (tf-code-reply (list :signatures (vector sig) :activeParameter 1))
+        (should (string-search "\n" tip))
+        (tf-code-info-range (string-replace "\n" "" tip) 99 108)))))
+
+(ert-deftest tf-code-info-range-python ()
+  "Python 起訖標籤前的內容不加底色。"
+  (tf-code
+    (tf-code-tips
+      (let* ((label (concat "(" (make-string 96 ?x) ", right: int)"))
+             (sig (list :label label :parameters [(:label [1 97]) (:label [99 109])])))
+        (tf-code-info-ask nil)
+        (tf-code-reply (list :signatures (vector sig) :activeParameter 1))
+        (should (string-search "\n" tip))
+        (tf-code-info-range (string-replace "\n" "" tip) 99 109)))))
+
+(ert-deftest tf-code-info-range-repeat ()
+  "同名參數依出現順序標示第二個。"
+  (tf-code
+    (tf-code-tips
+      (tf-code-info-ask nil)
+      (tf-code-reply '(:signatures [(:label "f(int, int)" :parameters [(:label "int") (:label "int")])]
+                       :activeParameter 1))
+      (should (equal tip "f(int, int)"))
+      (tf-code-info-range tip 7 10))))
+
+(ert-deftest tf-code-info-range-name ()
+  "參數出現在函式名內時，從括號後才開始尋找。"
+  (tf-code
+    (tf-code-tips
+      (tf-code-info-ask nil)
+      (tf-code-reply '(:signatures [(:label "print(int)" :parameters [(:label "int")])]))
+      (should (equal tip "print(int)"))
+      (tf-code-info-range tip 6 9))))
+
 (defun tf-code-run ()
   "在原生視窗執行程式開發測試。"
   (prefer-coding-system 'utf-8)

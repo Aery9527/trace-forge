@@ -13,18 +13,21 @@
 (declare-function jsonrpc-notify "jsonrpc" (connection method params))
 (declare-function jsonrpc-async-request "jsonrpc" (connection method params &rest args))
 (defvar eglot-move-to-linepos-function)
+(defvar eglot-ignored-server-capabilities)
 
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
   buffer window file mode tick point session resolve server coding callback id spec)
 
 (defvar traceforge-lsp-query--pending nil "目前唯一可交付的查詢。")
-(defconst traceforge-lsp-query--timeout 30 "位置查詢的逾時秒數。")
+(defconst traceforge-lsp-query--timeout 30 "語言服務查詢的逾時秒數。")
 (defconst traceforge-lsp-query--kinds
   '((definition :definitionProvider :textDocument/definition "定義")
     (references :referencesProvider :textDocument/references "用法")
     (implementation :implementationProvider :textDocument/implementation "實作")
-    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告"))
+    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告")
+    (hover :hoverProvider :textDocument/hover "快速文件")
+    (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示"))
   "各種查詢的能力、要求名稱與提示用語。")
 
 (defun traceforge-lsp-query--source-p ()
@@ -110,6 +113,13 @@
     (traceforge-lsp-query--finish job nil (concat (nth 3 (traceforge-query-spec job)) "查詢逾時"))
     (traceforge-lsp-query--notify job)))
 
+(defun traceforge-lsp-query--capable (capability)
+  "檢查 CAPABILITY。手動查文件與參數時只放行本次需要的能力。"
+  (if (memq capability '(:hoverProvider :signatureHelpProvider))
+      (let ((eglot-ignored-server-capabilities (remq capability eglot-ignored-server-capabilities)))
+        (eglot-server-capable capability))
+    (eglot-server-capable capability)))
+
 (defun traceforge-lsp-query--prepare (spec resolve callback)
   "以 RESOLVE 取得連線，核對查詢規格 SPEC 並記下 CALLBACK 和查詢情境。"
   (unless (traceforge-lsp-query--source-p) (user-error "請先選取編輯分頁"))
@@ -117,7 +127,7 @@
         (server (funcall resolve)))
     (when (stringp server) (user-error "%s" server))
     (unless (and server (jsonrpc-running-p server)) (user-error "語言服務未啟動"))
-    (when (memq (eglot-server-capable (nth 1 spec)) '(nil :json-false))
+    (when (memq (traceforge-lsp-query--capable (nth 1 spec)) '(nil :json-false))
       (user-error "語言服務不支援%s查詢" (nth 3 spec)))
     (make-traceforge-query
      :buffer (current-buffer) :window (selected-window) :file buffer-file-name
@@ -134,7 +144,7 @@
       position)))
 
 (defun traceforge-lsp-query--send (job)
-  "同步 JOB 所屬服務待送的修改後，非同步要求位置。"
+  "同步 JOB 所屬服務待送的修改後，非同步送出查詢。"
   (let ((server (traceforge-query-server job))
         (spec (traceforge-query-spec job)))
     (dolist (document (eglot--managed-buffers server))
@@ -153,8 +163,9 @@
       t)))
 
 (defun traceforge-lsp-query-request (kind resolve callback)
-  "查詢 KIND 的位置，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
-KIND 限於 definition、references、implementation 或 typeDefinition。
+  "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
+KIND 限於 definition、references、implementation、typeDefinition、
+hover 或 signatureHelp。
 送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
 同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
   (cl-check-type resolve function)

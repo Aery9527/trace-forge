@@ -948,7 +948,7 @@
                 (traceforge-workbench--menu-item "Close Tab" #'traceforge-workbench-close "CloseContent"))))
 
 (defun traceforge-workbench--view-menu ()
-  "建立工具窗、搜尋與介面入口。"
+  "建立工具窗、搜尋、程式說明與介面入口。"
   (traceforge-workbench--submenu
    "View" (list (traceforge-workbench--action-menu
                  "Tool Windows" '(("ActivateProjectToolWindow" . "Project")
@@ -957,6 +957,8 @@
                 (when (traceforge-workbench--search-available-p)
                   (traceforge-workbench--menu-item traceforge-workbench--search-label #'traceforge-workbench--search
                                                    traceforge-workbench--search-id))
+                (traceforge-workbench--action-item "QuickJavaDoc" "Quick Documentation")
+                (traceforge-workbench--action-item "ParameterInfo" "Parameter Info")
                 (traceforge-workbench--action-item "ShowErrorDescription" "Error Description")
                 (traceforge-workbench--menu-item (traceforge-workbench--recent-label) #'traceforge-workbench--recent
                                                  traceforge-workbench--recent-id)

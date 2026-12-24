@@ -138,7 +138,9 @@
   '((definition :definitionProvider :textDocument/definition "定義")
     (references :referencesProvider :textDocument/references "用法")
     (implementation :implementationProvider :textDocument/implementation "實作")
-    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告"))
+    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告")
+    (hover :hoverProvider :textDocument/hover "快速文件")
+    (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示"))
   "核對每一種要求使用的能力、方法及提示名稱。")
 
 (defconst tf-lq-context '(:context (:includeDeclaration :json-false)) "用法查詢排除宣告。")
@@ -185,7 +187,7 @@
         (tf-lq-clear)))))
 
 (ert-deftest tf-lq-request-wire ()
-  "四種能力各自支援布林真與空物件，只有用法查詢附加排除宣告的參數。"
+  "各種能力分別支援布林真與空物件，只有用法查詢附加排除宣告的參數。"
   (tf-lq
     (dolist (spec tf-lq-kinds)
       (tf-lq-wire spec t)
@@ -208,6 +210,44 @@
     (dolist (spec tf-lq-kinds)
       (tf-lq-unsupported-kind spec nil)
       (tf-lq-unsupported-kind spec :json-false))))
+
+(ert-deftest tf-lq-info-explicit ()
+  "僅在明確查詢文件或參數的能力時暫時排除對應忽略項目。"
+  (tf-lq
+    (let* ((saved '(:hoverProvider :signatureHelpProvider :definitionProvider))
+           (eglot-ignored-server-capabilities (copy-sequence saved)) seen)
+      (cl-letf (((symbol-function 'eglot-server-capable)
+                 (lambda (cap)
+                   (setq seen eglot-ignored-server-capabilities)
+                   (not (memq cap seen)))))
+        (dolist (kind '(hover signatureHelp))
+          (should (tf-lq-request kind))
+          (should (equal seen (remq (cadr (assq kind tf-lq-kinds)) saved)))
+          (should (equal eglot-ignored-server-capabilities saved))
+          (tf-lq-complete))
+        (should-not (tf-lq-ask))
+        (should (equal seen saved)))
+      (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) (error tf-lq-broken))))
+        (should-not (tf-lq-request 'hover))
+        (should (equal (nth 3 (car tf-lq-received)) tf-lq-broken))
+        (should (equal eglot-ignored-server-capabilities saved)))
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-info-replace ()
+  "文件與位置要求互相取代，最後只交付參數原文。"
+  (tf-lq
+    (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) t)))
+      (should (tf-lq-request 'hover))
+      (should (tf-lq-ask))
+      (tf-lq-cancelled)
+      (should (tf-lq-request 'signatureHelp))
+      (should (equal (car tf-lq-notes) (list tf-lq-server tf-lq-cancel '(:id 2))))
+      (dolist (old (cdr tf-lq-sent)) (tf-lq-call old :success-fn tf-lq-result))
+      (should-not tf-lq-received)
+      (let ((raw '(:signatures [(:label "f()")])))
+        (tf-lq-call (car tf-lq-sent) :success-fn raw)
+        (should (eq (nth 1 (car tf-lq-received)) raw)))
+      (tf-lq-clear))))
 
 (ert-deftest tf-lq-request-invalid ()
   "種類、解析函式或接收者無效不影響原本的要求。"

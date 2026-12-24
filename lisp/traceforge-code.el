@@ -187,6 +187,7 @@
 (declare-function traceforge-completion-auto "traceforge-completion" ())
 (declare-function traceforge-completion-basic "traceforge-completion" ())
 (declare-function traceforge-completion-stop "traceforge-completion" ())
+(declare-function traceforge-java-source-filter "traceforge-java-source" (raw))
 (declare-function traceforge-java-source-request "traceforge-java-source" (raw resolve callback))
 
 (declare-function traceforge-problems-toggle "traceforge-problems" (id state))
@@ -379,7 +380,9 @@
 (defun traceforge-code--visit (kind result)
   "依 KIND 和 RESULT 的完整性選擇提示、清單或直接跳轉。"
   (let* ((items (traceforge-locations-items result)) (count (length items))
-         (partial (or (traceforge-locations-truncated result) (> (traceforge-locations-skipped result) 0))))
+         (partial (or (traceforge-locations-truncated result)
+                      (> (traceforge-locations-skipped result) 0)
+                      (> (traceforge-locations-libraries result) 0))))
     (cond
      ((zerop count)
       (traceforge-code--hint (if partial "Results are incomplete" (traceforge-code--empty kind))))
@@ -387,17 +390,29 @@
       (traceforge-locations-show result (traceforge-code--title kind count partial) #'traceforge-code--jump))
      (t (traceforge-code--single kind (aref items 0))))))
 
+(defun traceforge-code--collect (method raw coding)
+  "依 METHOD 和欄位編碼 CODING 整理 RAW，在筆數限制之前排除 Java 類別庫位置。"
+  (if (and (eq major-mode 'java-mode)
+           (memq method '(definition typeDefinition implementation))
+           (vectorp raw) (> (length raw) 1)
+           (fboundp 'traceforge-java-source-filter))
+      (let* ((filtered (traceforge-java-source-filter raw))
+             (result (traceforge-locations-collect (car filtered) coding nil)))
+        (setf (traceforge-locations-libraries result) (cdr filtered))
+        result)
+    (traceforge-locations-collect raw coding
+                                  (when (eq method 'references) (traceforge-workbench-root)))))
+
 (defun traceforge-code--locations (kind raw coding)
   "依 KIND 和欄位編碼 CODING 整理 RAW，僅用法限制在目前專案。"
   ;; 多筆回覆會同時建立位置和摘要，離開本次回覆後恢復原門檻。
   (let* ((exclude-self (eq kind 'usages-from-declaration))
          (method (if exclude-self 'references kind))
-         (root (when (eq method 'references) (traceforge-workbench-root)))
          (gc-cons-threshold (if (and (vectorp raw) (> (length raw) 1))
                                 (max gc-cons-threshold (* 8 1024 1024))
                               gc-cons-threshold)))
     (condition-case err
-        (let ((result (traceforge-locations-collect raw coding root)))
+        (let ((result (traceforge-code--collect method raw coding)))
           (when exclude-self
             (setf (traceforge-locations-items result)
                   (cl-remove-if #'traceforge-code--self-p (traceforge-locations-items result))))

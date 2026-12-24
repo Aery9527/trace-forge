@@ -82,6 +82,11 @@
       (and (stringp uri) (string-prefix-p traceforge-java-source--prefix uri)
            (> (length uri) (length traceforge-java-source--prefix)) uri))))
 
+(defun traceforge-java-source-filter (raw)
+  "從多筆位置向量 RAW 排除類別庫，回傳剩餘位置向量與排除筆數的點對。"
+  (let ((items (cl-remove-if #'traceforge-java-source--uri raw)))
+    (cons items (- (length raw) (length items)))))
+
 (defun traceforge-java-source--request (location resolve callback)
   "以 RESOLVE 要求 LOCATION 的內容，交付給 CALLBACK。"
   (when-let* ((uri (traceforge-java-source--uri location)))

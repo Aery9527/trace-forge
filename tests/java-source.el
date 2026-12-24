@@ -98,6 +98,24 @@
            ,@body)
        (delete-directory base t))))
 
+(ert-deftest tf-js-filter ()
+  "一般位置與連結共用類別辨認規則，保留順序、重複項及無效位置。"
+  (let* ((first (tf-js-plain "file:///c:/app/Main.java"))
+         (link (list :targetUri "file:///c:/src/Job.java" :uri tf-js-uri))
+         (raw (vector (tf-js-plain tf-js-uri) first nil
+                      (list :targetUri tf-js-uri) link first))
+         (before (copy-tree raw t))
+         (filtered (traceforge-java-source-filter raw)))
+    (should (equal raw before))
+    (should (equal filtered (cons (vector first nil link first) 2)))))
+
+(ert-deftest tf-js-filter-prefix ()
+  "只略過前綴與大小寫完全相符、且前綴後還有內容的類別位置。"
+  (let ((raw (vector (tf-js-plain "JDT://contents/X") (tf-js-plain "jdt://contents/")
+                     (tf-js-plain "jdt://content/X") (tf-js-plain "jdt://contentsX")
+                     (tf-js-plain nil) 1)))
+    (should (equal (traceforge-java-source-filter raw) (cons raw 0)))))
+
 (ert-deftest tf-js-ordinary ()
   "一般、空、混合及其他協定位置皆交回原流程，不寫檔。"
   (tf-js

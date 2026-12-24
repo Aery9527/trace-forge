@@ -2268,6 +2268,104 @@
           (should-not (traceforge-lsp-query-active-p)))))
     (should (= 2 (length tf-code-requests)))))
 
+(defconst tf-code-invalid-note "1 invalid result skipped" "略過單一無效位置的提示。")
+(defconst tf-code-library-note "1 library result skipped" "略過單筆類別位置的提示。")
+
+(defun tf-code-popup-text ()
+  "取得目前位置清單的標題、提示與可見列。"
+  (should (frame-parent))
+  (with-current-buffer (window-buffer) (buffer-string)))
+
+(ert-deftest tf-code-class-comparable ()
+  "第 736 筆的專案實作可由清單開啟並返回來源。"
+  (tf-code
+    (let* ((main (tf-code-class-open root)) (from (point))
+           (job (expand-file-name "Job.java" root))
+           (raw (make-vector 1287 tf-code-class-item)))
+      (with-temp-file job (insert "class\n   Job {}\n"))
+      (aset raw 735 (tf-code-target job))
+      (execute-kbd-macro (kbd "C-M-b"))
+      (tf-code-reply raw)
+      (tf-code-list (concat "Choose Implementation of String (" tf-code-shown ")"))
+      (let ((text (tf-code-popup-text)))
+        (should (string-search "Job.java" text))
+        (should (string-search "1,286 library results skipped" text))
+        (should-not (string-search "invalid" text))
+        (should-not (string-search "Only the first" text)))
+      (execute-kbd-macro [return])
+      (tf-code-at job 10)
+      (execute-kbd-macro (kbd tf-code-back))
+      (tf-code-at main from)
+      (should (= 1 (length tf-code-requests))))))
+
+(ert-deftest tf-code-class-three-kinds ()
+  "三種 Java 跳轉分開計算類別與無效位置，取消保留原分頁。"
+  (tf-code
+    (let* ((main (tf-code-class-open root)) (from (point))
+           (raw (vector nil tf-code-class-item (tf-code-target peer))))
+      (dolist (key tf-code-class-keys)
+        (execute-kbd-macro (kbd key))
+        (tf-code-reply raw)
+        (let ((text (tf-code-popup-text)))
+          (should (string-search tf-code-library-note text))
+          (should (string-search tf-code-invalid-note text)))
+        (execute-kbd-macro [escape])
+        (tf-code-at main from))
+      (should (= (length tf-code-class-keys) (length tf-code-requests)))
+      (should (equal "位置無效，共 1 筆" (tf-code-message (vector tf-code-class-item nil)))))))
+
+(ert-deftest tf-code-class-truncation ()
+  "第 501 筆一般位置超過處理上限，類別位置不佔額度。"
+  (tf-code
+    (tf-code-class-open root)
+    (let ((raw (make-vector 501 (tf-code-target src))))
+      (aset raw 499 (tf-code-target peer))
+      (aset raw 500 (tf-code-target sdk))
+      (tf-code-ask)
+      (tf-code-reply (vconcat (vector tf-code-class-item) raw))
+      (let ((text (tf-code-popup-text)))
+        (should (string-search "Only the first 500 of 501 results were processed" text))
+        (should (string-search tf-code-library-note text))
+        (should-not (string-search "invalid" text)))
+      (execute-kbd-macro [end return])
+      (tf-code-at peer tf-code-start))))
+
+(ert-deftest tf-code-class-project-pair ()
+  "兩個專案位置沒有不完整提示，方向鍵選取仍可跳轉。"
+  (tf-code
+    (tf-code-class-open root)
+    (execute-kbd-macro (kbd "C-M-b"))
+    (tf-code-reply (vector (tf-code-target src) (tf-code-target peer)))
+    (tf-code-list "Choose Implementation of String (2 found)")
+    (should-not (string-search "skipped" (tf-code-popup-text)))
+    (execute-kbd-macro [down return])
+    (tf-code-at peer tf-code-start)))
+
+(ert-deftest tf-code-class-no-filter ()
+  "其他語言、用法及從宣告改查用法都不套用 Java 跳轉篩選。"
+  (tf-code
+    (require 'traceforge-java-source)
+    (let ((raw (vector tf-code-class-item (tf-code-target peer))) calls)
+      (cl-letf (((symbol-function 'traceforge-java-source-filter)
+                 (lambda (data) (push data calls) (cons data 0))))
+        (dolist (mode '(go-mode python-mode java-mode))
+          (let ((major-mode mode))
+            (if (eq mode 'java-mode)
+                (execute-kbd-macro (kbd "C-M-<f7>"))
+              (tf-code-ask))
+            (tf-code-reply raw)
+            (should (string-search tf-code-invalid-note (tf-code-popup-text)))
+            (execute-kbd-macro [escape])))
+        (let ((major-mode 'java-mode))
+          (goto-char tf-code-start)
+          (tf-code-ask)
+          (tf-code-reply (tf-code-target src))
+          (should (eq (cadar tf-code-requests) tf-code-reference))
+          (tf-code-reply raw)
+          (should (string-search tf-code-invalid-note (tf-code-popup-text)))
+          (execute-kbd-macro [escape]))
+        (should-not calls)))))
+
 (defun tf-code-run ()
   "在原生視窗執行程式開發測試。"
   (prefer-coding-system 'utf-8)

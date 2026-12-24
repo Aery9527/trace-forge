@@ -10,11 +10,12 @@
 (require 'traceforge-text-search)
 
 (cl-defstruct traceforge-locations
-  "已整理的位置、原始筆數、無效筆數和截斷狀態。"
+  "已整理的位置、傳入筆數、無效筆數、截斷狀態和另行排除的類別庫筆數。"
   items       ; 依回覆順序去重後的位置向量。
-  total       ; 原始回覆筆數，含未處理項目。
+  total       ; 傳入筆數，含超過上限的項目，不含已排除的類別庫。
   skipped     ; 已處理但無效的位置數量。
-  truncated)  ; 是否只處理了回覆的前段。
+  truncated   ; 是否只處理了傳入資料的前段。
+  (libraries 0)) ; 呼叫端在限制處理筆數之前排除的類別庫位置數量。
 
 (defconst traceforge-locations--limit 500 "每次回覆最多解析的位置數量。")
 
@@ -70,7 +71,8 @@
 
 (defun traceforge-locations--headers (result title)
   "為 RESULT 產生 TITLE 及必要提示，避免暗示只有畫面上這些位置。"
-  (let ((skipped (traceforge-locations-skipped result)))
+  (let ((skipped (traceforge-locations-skipped result))
+        (libraries (traceforge-locations-libraries result)))
     (delq nil
           (list (propertize (substring-no-properties title) 'face 'bold)
                 (when (traceforge-locations-truncated result)
@@ -78,7 +80,10 @@
                           traceforge-locations--limit
                           (traceforge-locations--number (traceforge-locations-total result))))
                 (when (> skipped 0)
-                  (format "%d invalid result%s skipped" skipped (if (= skipped 1) "" "s")))))))
+                  (format "%d invalid result%s skipped" skipped (if (= skipped 1) "" "s")))
+                (when (> libraries 0)
+                  (format "%s library result%s skipped"
+                          (traceforge-locations--number libraries) (if (= libraries 1) "" "s")))))))
 
 (defun traceforge-locations--offset (coding column)
   "用 CODING 將 COLUMN 轉為單行緩衝區內的字元位移。"
@@ -363,6 +368,7 @@
                (cl-every #'traceforge-location-p (traceforge-locations-items result))
                (natnump (traceforge-locations-total result))
                (natnump (traceforge-locations-skipped result))
+               (natnump (traceforge-locations-libraries result))
                (booleanp (traceforge-locations-truncated result))
                (stringp title) (not (string-blank-p title)) (not (string-match-p "[\r\n]" title))
                (functionp choose))

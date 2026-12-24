@@ -631,6 +631,26 @@
         (should (string-search "class Library" (tf-lv-text child)))
         (traceforge-locations-close)))))
 
+(ert-deftest tf-lv-libraries ()
+  "類別庫筆數預設為零，提示有單複數及千分位。"
+  (tf-lv
+    (let ((result (tf-lv-many root)))
+      (should (= 0 (traceforge-locations-libraries result)))
+      (dolist (pair '((1 . "1 library result skipped") (1286 . "1,286 library results skipped")))
+        (setf (traceforge-locations-libraries result) (car pair))
+        (let ((child (tf-lv-open result)))
+          (should (string-search (cdr pair) (tf-lv-text child)))
+          (traceforge-locations-close))))))
+
+(ert-deftest tf-lv-libraries-invalid ()
+  "略過筆數不是非負整數時不開窗。"
+  (tf-lv
+    (let ((result (tf-lv-many root)))
+      (dolist (value '(nil -1 2.5 "3"))
+        (setf (traceforge-locations-libraries result) value)
+        (should-error (tf-lv-open result) :type 'user-error)
+        (should-not (frame-parent))))))
+
 (defun tf-lv-run ()
   "在原生視窗執行位置清單測試。"
   (prefer-coding-system 'utf-8)

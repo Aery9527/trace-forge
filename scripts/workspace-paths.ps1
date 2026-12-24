@@ -20,11 +20,16 @@ function Test-LocalVolume([string]$Drive) {
         [IO.DriveInfo]::new($Drive).DriveType -eq [IO.DriveType]::Fixed
 }
 
+# 重解析點同時帶有改指標記時，才會將路徑導向其他位置。
+function Test-PathRedirect($Entry) {
+    return ($Entry.flags -band [IO.FileAttributes]::ReparsePoint) -and ($Entry.tag -band 0x20000000)
+}
+
 # 只在已檢查的父目錄中查詢一個名稱，遇到改指其他位置的重解析點就停止。
 function Read-PathEntry([string]$Parent, [string]$Name, [string]$Prefix = '') {
     $entry = [WorkspacePath]::Read("$Parent\$Name")
     if ($null -eq $entry) { return $null }
-    if (($entry.flags -band [IO.FileAttributes]::ReparsePoint) -and ($entry.tag -band 0x20000000)) {
+    if (Test-PathRedirect $entry) {
         Stop-PathCheck "${Prefix}link"
     }
     if (!$entry.name.Equals($Name, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck "${Prefix}short" }

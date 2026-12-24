@@ -176,6 +176,22 @@
     (tf-pw-packages base)
     (tf-pw-success root)))
 
+(ert-deftest tf-pw-package-metadata ()
+  "模擬 .venv 為不改指其他位置的重解析點，仍應選用套件目錄。"
+  (tf-pw
+    (let* ((name "workspace-paths.ps1")
+           (source (expand-file-name name (file-name-directory tf-pw-script)))
+           (traceforge-python-workspace-script (expand-file-name (file-name-nondirectory tf-pw-script) base))
+           (coding-system-for-write 'utf-8-with-signature-dos)
+           (packages (tf-pw-packages root)))
+      (copy-file tf-pw-script traceforge-python-workspace-script)
+      (with-temp-file (expand-file-name name base)
+        (insert-file-contents source)
+        (goto-char (point-min))
+        (should (search-forward "FindClose(handle);" nil t))
+        (insert "\n        if (data.name == \".venv\") { data.flags |= 0x400; data.tag = 0x8000001B; }"))
+      (tf-pw-success root packages))))
+
 (ert-deftest tf-pw-package-link ()
   "略過連結的虛擬環境，再找共用的套件。"
   (tf-pw

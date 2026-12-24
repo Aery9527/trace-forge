@@ -28,7 +28,7 @@ function Get-PythonPackages([string]$Folder) {
     foreach ($name in '.venv', 'Lib', 'site-packages') {
         $entry = [WorkspacePath]::Read("$path\$name")
         if ($null -eq $entry -or !($entry.flags -band [IO.FileAttributes]::Directory) -or
-            ($entry.flags -band [IO.FileAttributes]::ReparsePoint) -or
+            (Test-PathRedirect $entry) -or
             !$entry.name.Equals($name, [StringComparison]::OrdinalIgnoreCase)) { return '' }
         $path = "$path\$($entry.name)"
     }

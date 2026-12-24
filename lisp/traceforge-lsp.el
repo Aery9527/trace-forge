@@ -39,7 +39,13 @@
     :missing "Python 編輯模式未啟用"
     :files '("traceforge-python-workspace.el" "traceforge-python-lsp.el")
     :start 'traceforge-python-lsp-start :stop 'traceforge-python-lsp-stop
-    :server 'traceforge-python-lsp-server :hook 'traceforge-python-lsp-state-hook))
+    :server 'traceforge-python-lsp-server :hook 'traceforge-python-lsp-state-hook)
+   (make-traceforge-language
+    :label "Java" :mode 'java-mode :extensions '("java")
+    :missing "Java 編輯模式未啟用"
+    :files '("traceforge-java-workspace.el" "traceforge-java-lsp.el")
+    :start 'traceforge-java-lsp-start :stop 'traceforge-java-lsp-stop
+    :server 'traceforge-java-lsp-server :hook 'traceforge-java-lsp-state-hook))
   "支援的來源檔與各語言公開介面。列出名稱不會載入模組。")
 
 (defvar native-comp-jit-compilation)

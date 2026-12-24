@@ -1010,6 +1010,131 @@
     (jsonrpc-notify (traceforge-lsp-server) :traceforge/testExit nil)
     (tf-la-python-stopped "basedpyright 行程意外結束")))
 
+(defconst tf-la-java "Main.java" "Java 來源檔。")
+(defconst tf-la-java-files '("traceforge-java-workspace.el" "traceforge-java-lsp.el")
+  "只在要求 Java 服務時載入的模組。")
+(defvar tf-la-java-stops nil "Java 停止次數。")
+(defvar traceforge-java-lsp-state-hook nil)
+
+(defmacro tf-la-three (initial &rest body)
+  "從 INITIAL 開始，準備 Go、Python 和 Java 的公開介面替身。"
+  (declare (indent 1))
+  `(tf-la-mixed ,initial
+     (let ((tf-la-files tf-la-java-files))
+       (tf-la-fake traceforge-lsp-directory))
+     (let ((tf-la-java-stops 0))
+       (cl-letf (((symbol-function 'traceforge-java-lsp-start) #'tf-la-start)
+                 ((symbol-function 'traceforge-java-lsp-stop) (lambda () (cl-incf tf-la-java-stops)))
+                 ((symbol-function 'traceforge-java-lsp-server) (lambda () 'java-server)))
+         (unwind-protect (progn ,@body) (traceforge-lsp-mode -1))))))
+
+(ert-deftest tf-la-java-sources ()
+  "依檔名辨認 Java 來源。"
+  (cl-letf (((symbol-function 'file-exists-p) #'tf-la-unexpected))
+    (should (traceforge-lsp-source-p tf-la-java))
+    (should (traceforge-lsp-source-p "測試.JAVA"))
+    (dolist (file '("Main.class" "Main.java/" "Main.java.txt"))
+      (should-not (traceforge-lsp-source-p file)))))
+
+(ert-deftest tf-la-java-only ()
+  "開啟 Java 只載入相應的模組，重載文件可以再次要求服務。"
+  (tf-la-three tf-la-java
+    (traceforge-lsp-mode 1)
+    (should (equal (traceforge-lsp-server) "Java 語言服務準備中"))
+    (should-not tf-la-loads)
+    (tf-la-step)
+    (should (eq (traceforge-lsp-server) 'java-server))
+    (revert-buffer t t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-java tf-la-java)))
+    (should (equal (reverse tf-la-loads)
+                   (mapcar (lambda (name) (list (expand-file-name name traceforge-lsp-directory) nil))
+                           tf-la-java-files)))
+    (traceforge-lsp-mode -1)
+    (should (zerop tf-la-stops))
+    (should (zerop tf-la-python-stops))
+    (should (= tf-la-java-stops 1))))
+
+(ert-deftest tf-la-java-trust ()
+  "預覽時不載入，信任後啟動，撤銷後立即停止。"
+  (tf-la-three tf-la-java
+    (tf-la-trust root 'preview)
+    (tf-la-enable)
+    (should-not (or tf-la-loads tf-la-starts))
+    (should (equal (traceforge-lsp-server) "工作台尚未信任此專案"))
+    (tf-la-trust root 'trusted)
+    (tf-la-step)
+    (should (equal tf-la-starts (list tf-la-java)))
+    (let ((before tf-la-java-stops))
+      (tf-la-trust root 'preview)
+      (should (> tf-la-java-stops before)))))
+
+(ert-deftest tf-la-java-disabled ()
+  "停用自動啟動時保留 Java 編輯，不載入或提出服務要求。"
+  (tf-la-three tf-la-java
+    (let ((traceforge-lsp-auto-start nil))
+      (tf-la-enable)
+      (should (equal (traceforge-lsp-server) "語言服務自動啟動已停用"))
+      (should-not (or tf-la-loads tf-la-starts)))))
+
+(ert-deftest tf-la-java-outside ()
+  "專案外 Java 來源不啟動服務並提示範圍。"
+  (tf-la-three tf-la-text
+    (tf-la-open (tf-la-outside) tf-la-java)
+    (tf-la-enable)
+    (should (equal (traceforge-lsp-server) "專案外的 Java 來源檔不支援語言服務"))
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-java-mode ()
+  "純文字開啟的 Java 分頁不能使用服務。"
+  (tf-la-three tf-la-java
+    (fundamental-mode)
+    (tf-la-enable)
+    (should (equal (traceforge-lsp-server) "Java 編輯模式未啟用"))
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-java-observe ()
+  "只在啟用期間轉送 Java 服務的狀態通知。"
+  (tf-la-three tf-la-java
+    (let* ((count 0) (traceforge-lsp-state-hook (list (lambda () (cl-incf count)))))
+      (traceforge-lsp-mode 1)
+      (setq count 0)
+      (run-hooks 'traceforge-java-lsp-state-hook)
+      (should (= count 1))
+      (traceforge-lsp-mode -1)
+      (setq count 0)
+      (run-hooks 'traceforge-java-lsp-state-hook)
+      (should (zerop count)))))
+
+(defun tf-la-java-background (failure)
+  "模擬 Java 載入或啟動 FAILURE，核對其他分頁仍可要求服務。"
+  (tf-la-three tf-la-go
+    (insert "// edit")
+    (tf-la-open root tf-la-python)
+    (insert "# edit")
+    (tf-la-open root tf-la-java)
+    (when (eq failure 'load) (tf-la-broken-module tf-la-java-files))
+    (let (started)
+      (cl-letf (((symbol-function 'traceforge-java-lsp-start)
+                 (lambda () (setq started t) (error "連線失敗"))))
+        (traceforge-lsp-mode 1)
+        (tf-la-step)
+        (if (eq failure 'load)
+            (should (equal (traceforge-lsp-server) "Java 語言服務載入失敗"))
+          (should started))))
+    (tf-la-step)
+    (tf-la-step)
+    (should (equal (sort tf-la-starts #'string-lessp)
+                   (sort (list tf-la-go tf-la-python) #'string-lessp)))))
+
+(ert-deftest tf-la-java-load-failure ()
+  "Java 模組損壞不阻擋背景 Go 與 Python 分頁。"
+  (tf-la-java-background 'load))
+
+(ert-deftest tf-la-java-start-failure ()
+  "Java 啟動失敗不阻擋背景 Go 與 Python 分頁。"
+  (tf-la-java-background 'start))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

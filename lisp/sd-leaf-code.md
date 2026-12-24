@@ -17,7 +17,7 @@
 
 ## 職責與邊界
 
-[程式開發模組](traceforge-code.el) 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。目前支援 Go 與 Python。啟動時在還原個人鍵位之前啟用本模組。
+[程式開發模組](traceforge-code.el) 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。目前支援 Go、Python 與 Java。啟動時在還原個人鍵位之前啟用本模組。
 
 ## 資料流
 
@@ -57,7 +57,7 @@ flowchart LR
 - `traceforge-code-mode` 為全域模式。重複啟用不重複註冊。註冊失敗時只撤回本次已註冊的動作。啟用時若尚未啟用導覽模式，則一併啟用。停用或工作台關閉時取消查詢、關閉位置清單、隱藏提示、移除自己的快捷鍵與動作。由本模式啟用的導覽模式也會停用。
 - 啟用時登記左下 Problems 入口與全域動作 `ActivateProblemsViewToolWindow`，預設 Alt+6。首次執行才從指定目錄載入清單模組。與錯誤導覽共用檢查狀態，啟用 Flymake 時才判斷後端已回報或等待中。其餘情況回傳服務不可用的原因或檢查狀態說明，不會啟動連線或交付服務物件。停用時移除入口及已載入的清單。
 - `CodeCompletion` 只適用於編輯區，預設 Ctrl+Space，IDEA 與 GoLand 個人方案為 Alt+,。沿用目前分頁的服務。不可用時提示原因，可用時才從指定目錄載入補全模組。
-- 受管的 Go 或 Python 編輯分頁直接鍵入英文字母、數字、底線或點號後，等候 120 毫秒。註解、字串和數字開頭的詞不排程。下一個命令或停用模式時撤銷。只有原視窗仍有焦點且分頁、版本、游標、信任、服務未變，才載入補全模組並要求自動展開。貼上、復原、搜尋欄與 minibuffer 不發起要求。為避免中文輸入法組字觸發，自動入口不處理非 ASCII 文字。非 ASCII 識別字可用手動補全。
+- 受管的 Go、Python 或 Java 編輯分頁直接鍵入英文字母、數字、底線或點號後，等候 120 毫秒。註解、字串和數字開頭的詞不排程。下一個命令或停用模式時撤銷。只有原視窗仍有焦點且分頁、版本、游標、信任、服務未變，才載入補全模組並要求自動展開。貼上、復原、搜尋欄與 minibuffer 不發起要求。為避免中文輸入法組字觸發，自動入口不處理非 ASCII 文字。非 ASCII 識別字可用手動補全。
 - `GotoDeclaration` 執行 `traceforge-code-declaration`，編輯區預設 Ctrl+B、Ctrl+Click 或 Middle-Click。
 - `FindUsages` 預設 Alt+F7。由 `traceforge-code-find-usages` 查詢專案用法，送出與 Show Usages 相同的要求，收到回覆後交給專案用法模組。
 - `ShowUsages` 預設 Ctrl+Alt+F7。`GotoImplementation` 預設 Ctrl+Alt+B 或 Ctrl+Alt+Click。`GotoTypeDeclaration` 預設 Ctrl+Shift+B 或 Ctrl+Shift+Click。

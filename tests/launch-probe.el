@@ -132,12 +132,15 @@
   "需要跟進服務啟動的指定驗收情境。")
 (defvar traceforge-test-lsp-checks nil "實際啟動的工作區檢查腳本。")
 (defvar traceforge-test-python-checks nil "實際要求的 Python 工作區檢查。")
+(defvar traceforge-test-java-checks nil "實際要求的 Java 工作區檢查。")
+(defvar traceforge-test-java-process nil "是否啟動 Java。")
 (defvar traceforge-test-node nil "是否啟動 Node.js。")
 (defvar traceforge-test-lsp-since nil "開始等待語言服務的時間。")
 (defvar traceforge-test-lsp-answered nil "是否已在首次詢問執行指定的回答。")
 (defconst traceforge-test-lsp-late
   '("traceforge-go-workspace" "traceforge-go-lsp" "traceforge-workspace" "traceforge-service"
-    "traceforge-python-workspace" "traceforge-python-lsp")
+    "traceforge-python-workspace" "traceforge-python-lsp"
+    "traceforge-java-workspace" "traceforge-java-lsp")
   "不屬於啟動核心的模組。")
 
 (defun traceforge-test-lsp-process (child)
@@ -146,6 +149,10 @@
     (push (car (last (process-command child))) traceforge-test-lsp-checks))
   (when (string-prefix-p "TraceForge Python workspace" (process-name child))
     (push (car (last (process-command child))) traceforge-test-python-checks))
+  (when (string-prefix-p "TraceForge Java workspace" (process-name child))
+    (push (car (last (process-command child))) traceforge-test-java-checks))
+  (when (string-suffix-p "java.exe" (or (car (process-command child)) "") t)
+    (setq traceforge-test-java-process t))
   (when (string-suffix-p "node.exe" (or (car (process-command child)) "") t)
     (setq traceforge-test-node t))
   child)
@@ -175,6 +182,13 @@
           :workspace (symbol-file 'traceforge-go-workspace-check)
           :server (symbol-file 'traceforge-go-lsp-start)
           :node traceforge-test-node
+          :javaProcess traceforge-test-java-process
+          :javaScript (bound-and-true-p traceforge-java-workspace-script)
+          :javaChecks (vconcat traceforge-test-java-checks)
+          :javaWorkspace (symbol-file 'traceforge-java-workspace-check)
+          :javaServer (symbol-file 'traceforge-java-lsp-start)
+          :javaProblem (when (and editor (featurep 'traceforge-java-lsp))
+                         (with-current-buffer (window-buffer editor) (traceforge-java-lsp-status)))
           :pythonScript (bound-and-true-p traceforge-python-workspace-script)
           :pythonChecks (vconcat traceforge-test-python-checks)
           :pythonWorkspace (symbol-file 'traceforge-python-workspace-check)
@@ -199,6 +213,8 @@
      ((and (not traceforge-test-lsp-answered)
            (member traceforge-test-lsp-case '("accept" "preview"))) (> elapsed 2))
      ((< elapsed 0.8) nil)
+     ((equal traceforge-test-lsp-case "java")
+      (or (plist-get (traceforge-test-lsp) :javaProblem) (> elapsed 12)))
      ((equal traceforge-test-lsp-case "python")
       (or (plist-get (traceforge-test-lsp) :pythonProblem) (> elapsed 12)))
      ((or (not (bound-and-true-p traceforge-lsp-mode))

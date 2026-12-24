@@ -225,6 +225,17 @@
     (insert text)
     (run-hooks 'post-self-insert-hook)))
 
+(ert-deftest tf-code-java-auto ()
+  "受管 Java 分頁輸入點號後自動查詢補全。"
+  (tf-code-auto
+    (let ((major-mode 'java-mode)
+          (buffer-file-name (expand-file-name "Demo.java" default-directory))
+          (prefix "System."))
+      (tf-code-type prefix)
+      (should-not calls)
+      (sleep-for 0.2)
+      (should (equal calls (list prefix))))))
+
 (ert-deftest tf-code-python-auto ()
   "受管 Python 分頁輸入點號後自動查詢補全。"
   (tf-code-auto

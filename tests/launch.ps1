@@ -29,6 +29,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-python-workspace.ps1') -Destination $suite
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-java-workspace.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/workspace-paths.ps1') -Destination $suite
     [void][IO.Directory]::CreateDirectory("$temp/native")
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../native/traceforge-shift.el') -Destination "$temp/native"
@@ -54,6 +55,7 @@ function Initialize-LaunchFixture {
     foreach ($module in 'traceforge-lsp.el','traceforge-workspace.el','traceforge-service.el',
                           'traceforge-go-workspace.el','traceforge-go-lsp.el',
                           'traceforge-python-workspace.el','traceforge-python-lsp.el',
+                          'traceforge-java-workspace.el','traceforge-java-lsp.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
@@ -982,6 +984,8 @@ $goText = "package main`nfunc main() {}`n"
 [IO.File]::WriteAllText($goFile, $goText)
 [IO.File]::WriteAllText("$workspace/tf-second.go", $goText)
 [IO.File]::WriteAllText("$workspace/go.mod", "module demo.invalid/test`n")
+$javaFile = Join-Path $workspace 'Main.java'
+[IO.File]::WriteAllText($javaFile, "class Main {}`n")
 $pythonFile = Join-Path $workspace 'demo.py'
 [IO.File]::WriteAllText($pythonFile, "pass`n")
 
@@ -1093,12 +1097,53 @@ Test-LaunchCache '首次詢問選擇信任後查詢一次並保留編輯' {
     if (!$view.lsp.answered) { throw '未在首次詢問選擇信任' }
 }
 
+# Java 採用延後載入，其他語言、未信任或停用時不應有載入或行程。
+function Assert-NoJavaService($State) {
+    if ($State.javaProcess -or $State.javaChecks.Count -or $State.javaServer -or $State.javaWorkspace) {
+        throw "不應載入或啟動 Java 服務 $State"
+    }
+}
+
+Test-LaunchCache 'Java 未信任時設定腳本位置但不載入服務' {
+    $view = Read-LaunchLsp 'passive' @('-File',$javaFile)
+    Assert-LaunchPassive $view
+    Assert-NoJavaService $view.lsp
+    if ($view.mode -ne 'java-mode' -or !$view.save) { throw '未保留 Java 編輯' }
+    Assert-SamePath $view.lsp.javaScript (Join-Path $suite 'check-java-workspace.ps1')
+}
+
+Test-LaunchCache 'Java 使用 NoLsp 時保留編輯和腳本設定' {
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'passive' @('-NoLsp','-File',$javaFile)
+    Assert-LaunchPassive $view
+    Assert-NoJavaService $view.lsp
+    if ($view.mode -ne 'java-mode' -or !$view.save -or $view.lsp.auto) { throw '停用選項未生效' }
+    Assert-SamePath $view.lsp.javaScript (Join-Path $suite 'check-java-workspace.ps1')
+}
+
+Test-LaunchCache 'Java 只載入專屬模組與共用模組，沒有安裝服務時保留編輯' {
+    Set-LaunchChoice $workspace 'trusted'
+    $view = Read-LaunchLsp 'java' @('-NoPlugins','-File',$javaFile)
+    $state = $view.lsp
+    if ($view.mode -ne 'java-mode' -or !$view.save -or !$state.eglot -or $state.checks.Count -or
+        $state.workspace -or $state.server -or $state.node -or $state.pythonChecks.Count -or
+        $state.pythonServer -or $state.pythonWorkspace -or $state.javaChecks.Count -ne 1 -or
+        $state.javaProcess -or $state.javaProblem -notlike '*install-jdtls.ps1*' -or
+        $view.core.files.Count -ne 23 -or $view.core.compiled -ne 23) {
+        throw "Java 自動檢查狀態錯誤 $state"
+    }
+    Assert-SamePath $state.javaChecks[0] (Join-Path $suite 'check-java-workspace.ps1')
+    Assert-SamePath $state.javaServer (Join-Path $sourceDir 'traceforge-java-lsp.el')
+    Assert-SamePath $state.javaWorkspace (Join-Path $sourceDir 'traceforge-java-workspace.el')
+}
+
 Test-LaunchCache '只開 Go 時不載入 Python 服務或啟動 Node' {
     $null = Copy-LaunchGoMode
     Set-LaunchChoice $workspace 'trusted'
     $view = Read-LaunchLsp 'check'
     Assert-LaunchMissing $view
     $state = $view.lsp
+    Assert-NoJavaService $state
     if ($state.pythonServer -or $state.pythonWorkspace -or $state.pythonChecks.Count -or $state.node) {
         throw "開啟 Go 觸發 Python $state"
     }
@@ -1123,6 +1168,7 @@ Test-LaunchCache '載入 Python 及檢查腳本，不載入 Go 服務或增加�
         $state.workspace -or $state.server -or $state.node -or $state.pythonChecks.Count -ne 1 -or
         $state.pythonProblem -notlike '*TRACEFORGE_NODE*' -or $view.core.files.Count -ne 23 -or
         $view.core.compiled -ne 23) { throw "Python 自動檢查狀態錯誤 $state" }
+    Assert-NoJavaService $state
     Assert-SamePath $state.pythonChecks[0] (Join-Path $suite 'check-python-workspace.ps1')
     Assert-SamePath $state.pythonServer (Join-Path $sourceDir 'traceforge-python-lsp.el')
     Assert-SamePath $state.pythonWorkspace (Join-Path $sourceDir 'traceforge-python-workspace.el')

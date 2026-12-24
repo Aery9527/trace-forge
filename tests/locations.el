@@ -622,6 +622,15 @@
           (should (string-search "pyiFunction" (tf-lv-text child)))
           (traceforge-locations-close))))))
 
+(ert-deftest tf-lv-external-java ()
+  "使用協調器實際的副檔名判斷預覽專案外 Java 命中行。"
+  (tf-lv
+    (let ((path (expand-file-name "Library.java" base)))
+      (with-temp-file path (insert "class Library {}\n"))
+      (let ((child (tf-lv-open (tf-lv-list (vector (tf-lv-raw path) (tf-lv-raw other))))))
+        (should (string-search "class Library" (tf-lv-text child)))
+        (traceforge-locations-close)))))
+
 (defun tf-lv-run ()
   "在原生視窗執行位置清單測試。"
   (prefer-coding-system 'utf-8)

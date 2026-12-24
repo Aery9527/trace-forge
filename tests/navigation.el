@@ -1011,6 +1011,14 @@
         (should (equal buffer-file-name path))
         (should buffer-read-only)))))
 
+(ert-deftest tf-nv-outside-java ()
+  "專案外 Java 來源沿用協調器的實際判斷，首次跳轉時唯讀。"
+  (tf-nv
+    (let ((path (tf-nv-write (expand-file-name "External.java" outside) "class External {}\n")))
+      (tf-nv-jump path)
+      (should (equal buffer-file-name path))
+      (should buffer-read-only))))
+
 (defun tf-nv-run ()
   "在原生視窗執行工作台導覽測試。"
   (prefer-coding-system 'utf-8)

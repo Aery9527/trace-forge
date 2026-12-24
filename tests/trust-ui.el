@@ -1299,6 +1299,26 @@
     (execute-kbd-macro [escape])
     (should-not (file-exists-p store))))
 
+(defun tf-tu-java-guide ()
+  "在說明中顯示信任後執行的 Java 工具，保留對應按鈕。"
+  (let ((guide (replace-regexp-in-string "[[:space:]]" "" (buffer-string))))
+    (dolist (detail '("純Java" "JDK" "JDTLS" "自動啟動" "-NoLsp"))
+      (should (string-search detail guide))))
+  (if traceforge-trust-ui--first (tf-tc-fit '(back)) (tf-tu-fit '(back))))
+
+(ert-deftest tf-trust-ui-guide-java ()
+  "首次詢問與安全模式說明在決定前揭露 JDK 和 JDT LS。"
+  (tf-tc
+    (tf-tu-link tf-tu-read)
+    (tf-tu-java-guide)
+    (tf-tu-fit-body)
+    (execute-kbd-macro [escape])
+    (tf-tc-ask)
+    (tf-tu-click 'help)
+    (tf-tu-java-guide)
+    (execute-kbd-macro [escape])
+    (should-not (file-exists-p store))))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

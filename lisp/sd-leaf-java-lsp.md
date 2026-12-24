@@ -1,0 +1,88 @@
+# Java 語言服務
+
+- `parts`:
+- `depends`:
+    - [Java 工作區檢查](sd-leaf-java-workspace.md): 檢查純 Java 工作區、JDK 與 JDT LS，取消待處理的檢查。
+    - [Eglot 連線](sd-leaf-service.md): 建立和停止服務，取得已核准的工作區與工具，接管文件與診斷。
+- `tags`:
+
+## 職責與邊界
+
+[Java 服務模組](traceforge-java-lsp.el) 只為已核准的 `java-mode` 來源檔啟動 Eclipse JDT LS 1.61.0。只處理純 Java。連線、狀態和診斷沿用工作台的 Eglot 服務，載入時不啟動行程。
+
+## 資料流
+
+```mermaid
+flowchart LR
+    File[Java 文件] --> Service[要求共用連線]
+    Service --> Check[工作區檢查]
+    Check -->|已有同一工作區連線| Manage[交由 Eglot 接管]
+    Check -->|新工作區| Cache[準備專用快取並取得鎖]
+    Cache -->|首次取得鎖| Verify[核對先前行程記錄]
+    Verify -->|仍占用或失敗| Release[釋放新鎖] --> Fail
+    Verify -->|可用| Java
+    Cache -->|已持有鎖| Java[以 JDK 啟動 JDT LS]
+    Java --> Save[記錄行程編號和建立時間]
+    Save -->|失敗| End
+    Save -->|成功| Init[送出純 Java 設定與觸發檔]
+    Init --> Manage
+    Manage --> Event[狀態通知與診斷]
+    Cache -->|占用或錯誤| Fail[顯示原因並保留編輯]
+    Stop[停止或撤銷信任] --> End[取消查詢並停止服務]
+    Quit[退出工作台行程] --> End
+    End -->|退出行程時| Unlock[解除此行程持有的鎖]
+```
+
+## 介面與資料
+
+- `traceforge-java-lsp-start` 對目前文件要求服務。`traceforge-java-lsp-status` 回報 `starting`、`ready`、錯誤說明或 nil。`traceforge-java-lsp-server` 只查詢已接管目前文件的服務或原因。`traceforge-java-lsp-state-hook` 不帶參數，供協調器通知工作台重新查詢。
+- 首份通過檢查的文件觸發啟動。以工作台根作為工作區，該文件的 URI 為 `triggerFiles` 唯一一項，由 [JDT LS](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/managers/InvisibleProjectImporter.java) 推斷套件與來源根。同一信任期間、同一工作區共用行程。握手與文件接管完成即可查詢，不保證背景索引已完成。
+- 透過標準輸入輸出使用 `java` 語言識別碼。依[固定版本啟動器](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.product/scripts/jdtls.py) 設定 Eclipse 應用程式與產品、啟動層級、模組與開放套件。指定 `-Xms128m -Xmx1G`。使用已核准的 Java 執行檔和 Equinox 啟動 jar。共用 `config_win` 設為唯讀，`-configuration` 與 `-data` 分別指向獨立目錄。握手逾時 60 秒。
+- 初始化明確送出空陣列 `projectConfigurations`、`java.project.referencedLibraries`。停用 Maven、Gradle 匯入和 Gradle wrapper，指定兩者離線。明確啟用 [`java.signatureHelp.enabled`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/preferences/Preferences.java#L984)。此版本預設停用，實測未啟用時參數提示為空。關閉遙測與動態檔案監看，不要求 Eglot 掃描工作區。工作區設定查詢沿用相同選項，不載入外部設定。
+- 只提供 Windows 系統、已核准 JDK 和專用資料目錄所需的環境變數。使用獨立的使用者目錄與暫存位置。PATH 僅含 JDK 的 `bin` 與系統目錄。不繼承 `JAVA_TOOL_OPTIONS`、`JDK_JAVA_OPTIONS`、`_JAVA_OPTIONS`、`CLASSPATH` 或父行程的搜尋路徑。
+
+### 快取與互斥
+
+- 在工作台資料目錄的 `cache/java/1.61.0/` 下，以工作區和 JDK 目錄的完整路徑區分快取。將路徑轉為小寫與正斜線，去除尾端分隔符，兩個路徑以換行分隔，取 UTF-8 的 SHA-256 前 24 個十六進位字元。使用短子目錄 `c`、`d`、`home` 和 `tmp`。快取由使用者管理，不檢查連結。拒絕位於工作區路徑下的快取。不自動清除快取。
+- 啟動前以 Emacs 檔案鎖保護此快取，在 `-data` 之外鎖定。即使個人設定停用鎖或改寫位置，也使用此專用位置。無法確認持有時不啟動。不搶鎖，不跳出詢問。占用時提示「此專案的 Java 服務仍在使用中。請關閉另一個 TraceForge。若剛才異常結束，請稍候一分鐘，再重新載入文件。」
+- 新取得鎖時讀取同目錄的 `jdt-process`。無記錄、舊 PID 已消失或建立時間不同時允許啟動。PID 與建立時間都相符時顯示占用提示。記錄損壞、讀取失敗、PID 仍存在但無法取得建立時間時，提示路徑與確認 Java 已結束後的處理方式。上述拒絕均先釋放新鎖。已持有鎖的同一 Emacs 可立即重連，不重查舊記錄。
+- 在 Eglot 取得初始化選項時，以同目錄暫存檔改名更新記錄。內容為行程編號、空格、建立時間（從 Unix 紀元起算的奈秒整數），以換行結尾。無法記錄時停止該行程並顯示原因。退出後保留記錄。建立 Java 行程與發布記錄之間，若 Emacs 異常結束，這次的行程可能沒有記錄。
+- 同一 Emacs 可重用自己的鎖。停止、握手失敗及撤銷信任後仍保留鎖，直到 `kill-emacs-hook` 先停止本行程的 Java 服務再解鎖。解鎖失敗不阻擋退出。
+
+## 限制與錯誤
+
+- `traceforge-java-lsp-stop` 只取消 Java 檢查並立即停止工作台管理的 Java 服務。異常退出時鎖可能暫時無法取得。服務或快取失敗不影響其他語言及一般編輯。
+- 不載入 `lib` 中的 jar，不支援 Lombok 或建置工具的相依解析。服務可能回報找不到這些類別。不保證外部程式改動檔案後立即更新。信任檢查與匯入設定不提供沙箱。
+
+### 用法查詢的範圍
+
+- `src/main/java` 與 `src/test/java` 並存時，Find Usages 和 Show Usages 實測只涵蓋已開過檔案的來源根，漏列時沒有提示。只開主程式，等收到診斷後再等 10 秒仍只列 3 處。開啟測試檔後會列出含測試呼叫的 4 處。重用同一快取重啟兩次，每次都要先在每個來源根各開一份檔案再查詢。
+- 在[來源根推斷](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/managers/InvisibleProjectImporter.java#L149-L165)中，`java.project.sourcePaths` 會取代自動推斷。試設前述兩個目錄時首次查詢即列出 4 處，但再開 `src/extra/java` 下的檔案只能檢查語法，失去原有型別診斷，因此未採用。
+
+### 停止方式的依據
+
+- 使用 Windows Emacs 31.1 批次 Eglot、JDK 21.0.13.1 與 JDT LS 1.61.0，重複開啟兩個 Java 檔案的同一工作區。每組略過首次啟動，10 筆重連取最大值為 P95。各組都查到跨檔定義和預期診斷。部分樣本與其他 Java 試驗同時執行。這是選擇停止方式的試驗，不代表工作台效能。
+
+| 上一次服務的停止方式 | 握手完成 | 服務回報 Started | 定義和診斷皆已收到 |
+| --- | --- | --- | --- |
+| 立即停止 | 3.961 秒 | 4.281 秒 | 5.572 秒 |
+| 等 3 秒後立即停止 | 4.065 秒 | 4.217 秒 | 5.469 秒 |
+| 等 3 秒後要求正常關閉 | 2.675 秒 | 3.447 秒 | 4.708 秒 |
+
+- 立即停止的兩組握手慢 1.286 至 1.390 秒，定義與診斷均收到慢 0.761 至 0.864 秒。另兩次在收到診斷後立即要求正常關閉，等候 10 秒仍未退出。沿用共用停止方式，不讓介面等待。
+- 兩次強制結束測試 Emacs，舊 Java 行程約 37 秒後退出。第二個 Emacs 立即取鎖時均遭拒，稍後舊行程退出後可取得。鎖仍視為占用的原因未確認，不能假設它會等候所有舊行程退出。另一次工作台 GUI 測試在第 36.7 秒取得鎖，當下行程清單仍有舊 PID，稍後查詢已退出。無法確認實際重疊時間，因此加入行程核對。
+
+- 加入行程記錄後，使用同一套工具在隔離的原生 GUI 工作台重測 5 次。第一個 Emacs 收到診斷後，第二個先確認拒絕，再每隔約 20 毫秒重試取鎖。強制結束第一個 Emacs。第二個確認持鎖後重新載入文件。五次都查到定義與診斷。下表的等待時間自開始重試起算，包含強制結束前的檢查。行程間隔依 Windows 記錄的舊 JVM 退出和新 JVM 建立時間計算。這些結果不能證明所有異常退出情況都不會重疊。
+
+| 次序 | 等待取得鎖（秒） | 舊 JVM 退出至新 JVM 建立（秒） |
+| --- | --- | --- |
+| 1 | 34.711 | 1.106 |
+| 2 | 35.395 | 1.086 |
+| 3 | 34.592 | 1.014 |
+| 4 | 35.396 | 1.056 |
+| 5 | 34.682 | 1.334 |
+
+## 效能要求
+
+- 在 Windows 原生 GUI 量測按鍵處理與收到回覆至重繪，P95 分別不超過 50 與 150 毫秒。另列語言服務等待時間。
+- 啟動 Java 服務期間 Emacs 單次停頓不得超過 150 毫秒。另列首次和重用快取的就緒時間與 JVM 記憶體，不另設上限。

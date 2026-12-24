@@ -1,0 +1,37 @@
+# 語言服務查詢
+
+- `parts`:
+- `depends`:
+    - [工作台](sd-leaf-workbench.md): 核對發起查詢的文件分頁和編輯視窗。
+    - [專案信任提示](sd-leaf-trust-ui.md): 核對發起查詢的信任期間。
+- `tags`:
+
+## 職責與邊界
+
+向目前分頁所屬的 Eglot 服務非同步查詢定義。呼叫端提供取得服務的函式與結果接收者。本模組不啟動服務、不切換分頁、不顯示位置清單。
+
+## 資料流
+
+```mermaid
+flowchart LR
+    Source[目前編輯分頁] --> Check[核對信任與服務能力]
+    Check -->|可用| Change[送出同服務待同步的修改]
+    Change --> Request[要求定義位置]
+    Request -->|仍在原情境| Result[交付結果或原因]
+    Check -->|不可用| Result
+    Request -->|主動取消或情境改變| Cancel[撤銷並忽略遲到回應]
+```
+
+## 介面與資料
+
+- [查詢模組](traceforge-lsp-query.el) 提供 `traceforge-lsp-query-definition` 和 `traceforge-lsp-query-cancel`。
+- `traceforge-lsp-query-definition` 接受兩個函式。第一個無參數，回傳目前文件可用的服務或原因字串。第二個接收原始結果、欄位換算函式和失敗原因。成功時原因為 nil，換算函式採用發出請求時來源文件的 `eglot-move-to-linepos-function`。失敗時前兩項為 nil，原因為文字或伺服器傳回的錯誤物件。空結果與失敗分開處理。
+- 只有編輯視窗被選取時才能查詢。送出後回傳 t，之後最多交付一次。初始條件不符或送出失敗時，在回傳 nil 前交付原因。同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。結果接收者在來源緩衝區執行。參數不是函式時直接報錯，不交付結果。
+- 同一工作台一次只保留一項查詢。新要求取代前一項。`traceforge-lsp-query-cancel` 撤銷現有要求時回傳 t，沒有要求時回傳 nil。取消後不通知結果接收者。
+- 等待期間在`post-command-hook` 執行時與交付前核對工作台、信任期間、編輯視窗、文件、檔名、主模式、內容修改次數、游標位置和服務。情境不符時捨棄回應。這是工作台避免過期跳轉的保護措施。非命令造成的變化可能到下一次操作、回應或逾時才被發現。
+
+## 限制與錯誤
+
+- 只使用已接管的文件。查詢前以 Eglot 的 `eglot--managed-buffers`、`eglot--signal-textDocument/didChange` 同步編輯，以 `eglot--TextDocumentPositionParams` 取得位置。更換 Emacs 時須重驗這些內部介面。
+- 以 `jsonrpc-async-request` 送出請求，逾時上限為 30 秒。取消時嘗試通知仍在運行的伺服器。對方仍可能回覆，底層 JSON-RPC 會保留回應處理函式到回覆或逾時。
+- 在交付前結束本次查詢。攔截接收者的錯誤與中止，避免中斷 JSON-RPC 對其他要求的處理。

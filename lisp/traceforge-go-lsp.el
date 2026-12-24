@@ -457,5 +457,28 @@
       (if (traceforge-go-link-ready link) 'ready 'starting)
     traceforge-go-lsp--problem))
 
+(defun traceforge-go-lsp--managed (link)
+  "回傳 LINK 正在接管目前文件的服務，不推測其他專案或服務。"
+  (let ((server (traceforge-go-link-server link)))
+    (and (traceforge-go-lsp--current-p link)
+         (equal buffer-file-name (cdr (assq (current-buffer) (traceforge-go-link-files link))))
+         (traceforge-go-link-ready link)
+         (eglot-managed-p)
+         server
+         (eq server eglot--cached-server)
+         (jsonrpc-running-p server)
+         server)))
+
+(defun traceforge-go-lsp-server ()
+  "取得目前工作台 Go 分頁可用的服務，否則回傳原因字串。"
+  (let ((link (traceforge-go-lsp--owner)))
+    (cond
+     ((not (traceforge-trust-ui-session)) "工作台尚未信任此專案")
+     ((not (traceforge-go-lsp--eligible-p)) "Go 語言服務不支援此文件")
+     ((assq (current-buffer) traceforge-go-lsp--requests) "Go 工作區檢查中")
+     ((not link) (or traceforge-go-lsp--problem "Go 語言服務未啟動"))
+     ((not (traceforge-go-link-ready link)) "Go 語言服務連線中")
+     (t (or (traceforge-go-lsp--managed link) "Go 語言服務未接管此文件")))))
+
 (provide 'traceforge-go-lsp)
 ;;; traceforge-go-lsp.el ends here

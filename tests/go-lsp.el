@@ -988,6 +988,80 @@
       (should (= 0 (tf-gl-guard-count)))
       (should (= 1 (length tf-gl-children))))))
 
+(ert-deftest tf-gl-access-live ()
+  "只有已接管的核准分頁能取得對應服務。"
+  (tf-gl
+    (should (stringp (traceforge-go-lsp-server)))
+    (let ((server (tf-gl-ready)))
+      (should (eq server (traceforge-go-lsp-server)))
+      (tf-gl-open tf-gl-other)
+      (should (stringp (traceforge-go-lsp-server)))
+      (should (eq server (tf-gl-ready)))
+      (should (eq server (traceforge-go-lsp-server)))
+      (traceforge-go-lsp-stop)
+      (should (stringp (traceforge-go-lsp-server))))))
+
+(ert-deftest tf-gl-access-handshake ()
+  "尚在握手時不能取得服務。"
+  (tf-gl
+    (setq tf-gl-behavior tf-gl-delay)
+    (traceforge-go-lsp-start)
+    (should (eq 'starting (traceforge-go-lsp-status)))
+    (should (string-match-p "連線中" (traceforge-go-lsp-server)))))
+
+(ert-deftest tf-gl-access-retrusted ()
+  "撤銷後重新信任也不能取得上個信任期間的服務。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should (string-match-p "信任" (traceforge-go-lsp-server)))
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (should (jsonrpc-running-p server))
+      (should (stringp (traceforge-go-lsp-server))))))
+
+(ert-deftest tf-gl-access-foreign ()
+  "不回傳已被其他連線取代的服務。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (setq tf-gl-folder (expand-file-name tf-gl-child root))
+      (tf-gl-open tf-gl-other)
+      (should-not (eq server (tf-gl-ready)))
+      (let ((eglot--cached-server server))
+        (should (stringp (traceforge-go-lsp-server)))))))
+
+(ert-deftest tf-gl-access-passive ()
+  "對未接管分頁只回報狀態，不觸碰專案查詢和服務快取。"
+  (tf-gl
+    (let ((before eglot--cached-server))
+      (cl-letf (((symbol-function 'project-try-vc) (lambda (_) (ert-fail "查詢版本控制")))
+                ((symbol-function 'project-current) (lambda (&rest _) (ert-fail "查詢專案"))))
+        (should (string-match-p "未啟動" (traceforge-go-lsp-server)))
+        (should (eq before eglot--cached-server))
+        (let ((tf-gl-reply 'delay))
+          (traceforge-go-lsp-start)
+          (should (string-match-p "檢查中" (traceforge-go-lsp-server)))
+          (funcall (car tf-gl-requests) nil tf-gl-reason))
+        (should (equal tf-gl-reason (traceforge-go-lsp-server)))
+        (should (eq before eglot--cached-server))
+        (should-not tf-gl-calls)))))
+
+(ert-deftest tf-gl-access-mismatch ()
+  "不回傳其他檔名、非 Go 或尚未接管的服務。"
+  (tf-gl
+    (let ((server (tf-gl-ready)))
+      (let ((buffer-file-name (expand-file-name tf-gl-other root)))
+        (should (stringp (traceforge-go-lsp-server))))
+      (let ((major-mode 'text-mode))
+        (should (string-match-p "不支援" (traceforge-go-lsp-server))))
+      (let ((eglot--cached-server nil))
+        (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (ert-fail "查詢專案"))))
+          (should (stringp (traceforge-go-lsp-server)))))
+      (cl-letf (((symbol-function 'eglot-managed-p) (lambda () nil)))
+        (should (stringp (traceforge-go-lsp-server))))
+      (cl-letf (((symbol-function 'jsonrpc-running-p) (lambda (_) nil)))
+        (should (stringp (traceforge-go-lsp-server))))
+      (should (eq server (traceforge-go-lsp-server))))))
+
 (defun tf-gl-run ()
   "以 Windows 原生視窗驗證 Go 語言服務生命週期。"
   (prefer-coding-system 'utf-8)

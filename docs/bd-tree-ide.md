@@ -23,6 +23,7 @@
     - [Go 編輯套件安裝](../scripts/sd-leaf-go-install.md): 在 TraceForge 的套件目錄安裝指定版本的 go-mode。
     - [語言服務安裝流程](../scripts/sd-leaf-tool-install.md): 從指定來源下載並核對封裝，只發布完整的工具目錄。
     - [Python 語言服務安裝](../scripts/sd-leaf-basedpyright-install.md): 安裝與核對 TraceForge 專用的 basedpyright。
+    - [Java 語言服務安裝](../scripts/sd-leaf-jdtls-install.md): 安裝與核對 TraceForge 專用的 Eclipse JDT LS。
     - [Go 編輯](../lisp/sd-leaf-go.md): 為 Go 程式與模組定義提供本機編輯模式。
     - [語言工作區檢查](../lisp/sd-leaf-workspace.md): 核對信任範圍、Windows 路徑和各語言的工作區查詢結果。
     - [Eglot 連線](../lisp/sd-leaf-service.md): 依語言和工作區管理已核准的文件、連線與診斷。

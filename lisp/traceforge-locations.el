@@ -85,7 +85,7 @@
   (funcall coding column)
   (- (point) (point-min)))
 
-(defun traceforge-locations--range (item text)
+(defun traceforge-locations-range (item text)
   "在 TEXT 上換算 ITEM 的首行命中範圍。"
   (let ((start (traceforge-location-start item)) (end (traceforge-location-end item))
         (coding (traceforge-location-coding item)))
@@ -103,7 +103,7 @@
               (string-suffix-p ".go" file t))
       (condition-case nil
           (let* ((text (traceforge-text-preview-line file line))
-                 (range (traceforge-locations--range item text))
+                 (range (traceforge-locations-range item text))
                  (row (make-traceforge-text-row :file file :line line :text text :ranges (list range))))
             (traceforge-text-preview-excerpt row 72))
         (error nil)))))

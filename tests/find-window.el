@@ -2295,6 +2295,47 @@
         (should-error (tf-fw-ex-begin) :type 'user-error)
         (tf-fw-absent)))))
 
+(ert-deftest tf-find-window-usages-link ()
+  "空白頁僅讓已登記的編輯區 Find Usages 執行，沿用當前鍵位和編輯位置。"
+  (tf-fw
+    (goto-char 3)
+    (tf-fw-open)
+    (let ((id "FindUsages") (page (current-buffer)) target)
+      (traceforge-actions-register id #'ignore nil)
+      (redisplay t)
+      (should-not (button-at (tf-fw-pos tf-fw-usage)))
+      (traceforge-actions-unregister id)
+      (traceforge-actions-register
+       id (lambda () (interactive) (setq target (list (current-buffer) (point) (selected-window))))
+       '(:context editor :keys ("M-<f7>")))
+      (redisplay t)
+      (should (string-search "Alt+F7" (buffer-string)))
+      (button-activate (should (button-at (tf-fw-pos tf-fw-usage))))
+      (should (equal target (list editor 3 (traceforge-workbench-editor-window))))
+      (traceforge-actions-unregister id)
+      (redisplay t)
+      (with-current-buffer page (should-not (button-at (tf-fw-pos tf-fw-usage)))))))
+
+(ert-deftest tf-find-window-usages-reset ()
+  "開始新的工作或關閉、停用工具時通知等待中的查詢，開始失敗不通知。"
+  (tf-fw-search
+    (let ((calls 0) (tf-fw-ex-calls nil))
+      (let ((listen (lambda () (cl-incf calls))))
+        (add-hook 'traceforge-find-window-reset-hook listen)
+        (unwind-protect
+            (progn
+              (should-error (traceforge-find-window-search nil nil))
+              (should (zerop calls))
+              (tf-fw-submit)
+              (should (= 1 calls))
+              (tf-fw-ex-begin)
+              (should (= 2 calls))
+              (traceforge-find-window-close)
+              (should (= 3 calls))
+              (traceforge-find-window-mode -1)
+              (should (= 4 calls)))
+          (remove-hook 'traceforge-find-window-reset-hook listen))))))
+
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"
   (prefer-coding-system 'utf-8)

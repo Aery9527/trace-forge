@@ -20,6 +20,14 @@
   "整理 RAW，可依 ROOT 過濾。"
   (traceforge-locations-collect raw tf-lv-code root))
 
+(ert-deftest tf-lv-shared-range ()
+  "清單和工具窗共用 UTF-16 的行內換算，跨行只標到首行結尾。"
+  (let* ((text "🧩 中 文")
+         (items (traceforge-locations-items
+                 (tf-lv-list (vector (tf-lv-raw tf-lv-in) (tf-lv-raw tf-lv-in nil '(1 . 2)))))))
+    (should (equal '(2 . 4) (traceforge-locations-range (aref items 0) text)))
+    (should (equal '(2 . 5) (traceforge-locations-range (aref items 1) text)))))
+
 (ert-deftest tf-lv-collect-empty ()
   "不啟動語言服務，空回覆和空向量都保留零筆。"
   (should tf-lv-passive)

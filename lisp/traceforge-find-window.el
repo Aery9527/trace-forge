@@ -46,7 +46,7 @@
 (defconst traceforge-find-window--links
   '(("SearchEverywhere" "Search Everywhere" "Classes, files, symbols, and actions.")
     ("FindInPath" "Find in Files" "Text strings across the project.")
-    (nil "Find Usages" "Usages of code elements across the project."))
+    ("FindUsages" "Find Usages" "Usages of code elements across the project."))
   "空白頁各列的動作識別碼、固定標籤與說明。")
 
 (defvar-local traceforge-find-window--state nil "目前顯示的動作、鍵位與窗格大小。")
@@ -55,13 +55,13 @@
   "傳回已登記動作的第一組鍵位，未綁定時使用空字串。"
   (let ((catalog (traceforge-actions-catalog)))
     (cl-loop for (id) in traceforge-find-window--links
-             when (eq 'global (cdr (assoc id catalog)))
+             when (eq (if (equal id "FindUsages") 'editor 'global) (cdr (assoc id catalog)))
              collect (cons id (or (car (traceforge-actions-keys id)) "")))))
 
 (defun traceforge-find-window--execute (id)
-  "聚焦 Find，再執行已登記的動作 ID。"
+  "依動作 ID 聚焦編輯區或 Find，再執行動作。"
   (when-let* ((window (get-buffer-window traceforge-find-window--page)))
-    (select-window window)
+    (if (equal id "FindUsages") (traceforge-workbench-focus) (select-window window))
     (traceforge-actions-execute id)))
 
 (defun traceforge-find-window--link-face ()
@@ -266,8 +266,18 @@
     (traceforge-find-window--discard traceforge-find-window--pending))
   (setq traceforge-find-window--pending nil))
 
+(defvar traceforge-find-window-reset-hook nil "替換工作或關閉工具時通知尚在等待回覆的來源。")
+
+(defun traceforge-find-window--reset (function)
+  "通知 FUNCTION 取消尚未開始的外部工作，失敗時仍通知其他來源。"
+  (condition-case failure
+      (funcall function)
+    ((error quit) (message "Find  %s" (error-message-string failure))))
+  nil)
+
 (defun traceforge-find-window--cancel ()
   "不再接受前次搜尋的回覆與待開啟的結果。"
+  (run-hook-wrapped 'traceforge-find-window-reset-hook #'traceforge-find-window--reset)
   (traceforge-find-window--drop-pending)
   (if (traceforge-find-window-external-p)
       (traceforge-find-window-cancel-external)

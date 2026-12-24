@@ -546,6 +546,11 @@
     (should (equal (traceforge-actions-name id) "Duplicate Line or Selection"))
     (should (equal (traceforge-actions-name custom) "Example.Plugin"))))
 
+(ert-deftest tf-actions-find-usages ()
+  "完整用法查詢的顯示名稱與預設鍵。"
+  (should (equal "Find Usages" (traceforge-actions-name "FindUsages")))
+  (should (equal "Alt+F7" (traceforge-actions-key-name "M-<f7>"))))
+
 (ert-deftest tf-actions-code-names ()
   "用法、實作和型別宣告的完整名稱與鍵位標籤。"
   (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")

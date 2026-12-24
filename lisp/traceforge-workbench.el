@@ -956,7 +956,8 @@
 
 (defun traceforge-workbench--main-menu ()
   "每次開啟時依目前的動作、鍵位與外掛建立主選單。"
-  (let ((usages (traceforge-workbench--action-menu "Find Usages" '(("ShowUsages" . "Show Usages"))))
+  (let ((usages (traceforge-workbench--action-menu "Find Usages" '(("FindUsages" . "Find Usages")
+                                                                  ("ShowUsages" . "Show Usages"))))
         (tools (mapcar (lambda (entry) (cons (cadr entry) (car entry))) (traceforge-plugins-menu))))
     (traceforge-workbench--menu-map
      (list (traceforge-workbench--file-menu)

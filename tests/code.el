@@ -887,6 +887,295 @@
     (cl-letf (((symbol-function 'x-show-tip) (lambda (&rest _) (error "顯示失敗"))))
       (should (equal tf-code-hint (tf-code-message []))))))
 
+(require 'traceforge-find-window)
+
+(defconst tf-code-full-id "FindUsages" "在工具窗查用法。")
+(defconst tf-code-full-key "M-<f7>" "完整查詢的預設鍵。")
+(defconst tf-code-full-label "Find Usages" "完整查詢的標籤。")
+(defconst tf-code-full-title "Usages of 'main' in Project Files" "測試用法標題。")
+
+(defmacro tf-code-full (&rest body)
+  "開啟與程式導覽共用的 Find 工具窗功能，並執行 BODY。"
+  (declare (indent 0))
+  `(tf-code
+     (traceforge-find-window-mode 1)
+     (unwind-protect (progn ,@body)
+       (traceforge-find-window-mode -1))))
+
+(defun tf-code-full-ask ()
+  "從目前位置用 Alt+F7 送出用法查詢。"
+  (let ((before (length tf-code-requests)))
+    (execute-kbd-macro (kbd tf-code-full-key))
+    (should (= (1+ before) (length tf-code-requests)))
+    (should (eq (cadar tf-code-requests) tf-code-reference))
+    (should-not (traceforge-find-window-external-p))))
+
+(defun tf-code-full-show (response)
+  "送入 RESPONSE，等到工具窗完成建樹。"
+  (tf-code-reply response)
+  (let ((deadline (+ (float-time) 5)))
+    (while (and (traceforge-find-window-external-p) (< (float-time) deadline)) (sleep-for 0.01)))
+  (should-not (traceforge-find-window-external-p))
+  (redisplay t)
+  (set-buffer (window-buffer (selected-window)))
+  (should (eq (current-buffer) traceforge-find-window--tree)))
+
+(ert-deftest tf-code-full-keys ()
+  "編輯區的 Alt+F7 支援改鍵、衝突檢查、解綁、還原和停用。"
+  (tf-code-full
+    (let ((other "<f9>"))
+      (should (eq (cdr (assoc tf-code-full-id (traceforge-actions-catalog))) 'editor))
+      (should (equal (list tf-code-full-key) (traceforge-actions-keys tf-code-full-id)))
+      (traceforge-actions-copy tf-code-profile)
+      (should-error (traceforge-actions-bind tf-code-full-id tf-code-keys) :type 'user-error)
+      (traceforge-actions-bind tf-code-full-id (list other))
+      (execute-kbd-macro (kbd other))
+      (should (eq tf-code-reference (cadar tf-code-requests)))
+      (execute-kbd-macro [escape])
+      (traceforge-actions-bind tf-code-full-id nil)
+      (should-not (traceforge-actions-keys tf-code-full-id))
+      (traceforge-actions-reset tf-code-full-id)
+      (tf-code-full-ask)
+      (traceforge-code-mode -1)
+      (should-not (traceforge-lsp-query-active-p))
+      (should-not (assoc tf-code-full-id (traceforge-actions-catalog))))))
+
+(ert-deftest tf-code-full-conflict ()
+  "完整查詢的鍵位被占用時，不留下部分註冊的導覽動作。"
+  (tf-code-workspace
+    (let ((occupied "Test.Occupied"))
+      (traceforge-actions-register occupied #'ignore (list :context 'editor :keys (list tf-code-full-key)))
+      (unwind-protect
+          (let ((before (traceforge-actions-catalog)))
+            (should-error (traceforge-code-mode 1) :type 'user-error)
+            (should-not traceforge-code-mode)
+            (should (equal before (traceforge-actions-catalog))))
+        (traceforge-actions-unregister occupied)))))
+
+(ert-deftest tf-code-full-one ()
+  "一筆也開樹，位置以 UTF-16 換算，按 Enter 和返回時保留工具窗。"
+  (tf-code-full
+    (forward-char 1)
+    (tf-code-full-ask)
+    (tf-code-full-show (vector (tf-code-target peer) (tf-code-target sdk)))
+    (should (string-search tf-code-full-title (buffer-string)))
+    (should (string-search "1 result" (buffer-string)))
+    (should (string-search "a😀中文z" (buffer-string)))
+    (execute-kbd-macro [return])
+    (tf-code-at peer tf-code-start)
+    (should (get-buffer-window traceforge-find-window--tree))
+    (execute-kbd-macro (kbd tf-code-back))
+    (tf-code-at src 2)))
+
+(ert-deftest tf-code-full-rerun ()
+  "修改別行後可從另一分頁回到原符號重查，確定空結果時更新為零筆。"
+  (tf-code-full
+    (forward-char 1)
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (goto-char (point-min))
+    (insert "new\n")
+    (goto-char (point-max))
+    (traceforge-workbench-open peer)
+    (execute-kbd-macro (kbd "M-3"))
+    (execute-kbd-macro [C-f5])
+    (tf-code-at src 6)
+    (should (= 6 (caar tf-code-requests)))
+    (should (= 2 (length tf-code-requests)))
+    (tf-code-full-show [])
+    (should (string-search "0 results" (buffer-string)))))
+
+(ert-deftest tf-code-full-return ()
+  "在同一分頁移動後重查，返回鍵能回到重查前的編輯位置。"
+  (tf-code-full
+    (forward-char 1)
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (goto-char (point-max))
+    (forward-line -1)
+    (let ((before (point)))
+      (execute-kbd-macro (kbd "M-3"))
+      (execute-kbd-macro [C-f5])
+      (tf-code-at src 2)
+      (tf-code-full-show (tf-code-target peer))
+      (execute-kbd-macro (kbd tf-code-back))
+      (tf-code-at src before))))
+
+(ert-deftest tf-code-full-end ()
+  "從符號結尾查用法，在尾端補上引數後仍在原欄重查。"
+  (tf-code-full
+    (end-of-line)
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (insert "(x)")
+    (execute-kbd-macro (kbd "M-3"))
+    (execute-kbd-macro [C-f5])
+    (tf-code-at src 5)
+    (should (= 2 (length tf-code-requests)))
+    (should (= 5 (caar tf-code-requests)))))
+
+(ert-deftest tf-code-full-identical ()
+  "在原位置重查不記錄移動，從其他分頁重查只記一次。"
+  (tf-code-full
+    (forward-char 1)
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (let ((count (length traceforge-navigation--back)))
+      (execute-kbd-macro [C-f5])
+      (tf-code-at src 2)
+      (should (= count (length traceforge-navigation--back))))
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (traceforge-workbench-open peer)
+    (execute-kbd-macro (kbd "M-3"))
+    (let ((count (length traceforge-navigation--back)))
+      (execute-kbd-macro [C-f5])
+      (tf-code-at src 2)
+      (should (= (1+ count) (length traceforge-navigation--back))))))
+
+(ert-deftest tf-code-full-extend ()
+  "從符號尾端查詢，延長名稱時須重新選擇符號。"
+  (tf-code-full
+    (end-of-line)
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (insert "More")
+    (execute-kbd-macro (kbd "M-3"))
+    (should-error (call-interactively (key-binding [C-f5])) :type 'user-error)
+    (should (= 1 (length tf-code-requests)))))
+
+(ert-deftest tf-code-full-prefix ()
+  "從符號開頭查詢，插入前置文字與空格後標記跟著符號移動。"
+  (tf-code-full
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (execute-kbd-macro [escape])
+    (insert "func ")
+    (execute-kbd-macro (kbd "M-3"))
+    (execute-kbd-macro [C-f5])
+    (tf-code-at src 6)
+    (should (= 6 (caar tf-code-requests)))))
+
+(ert-deftest tf-code-full-rerun-stale ()
+  "符號改名、分頁改檔名或已關閉時不移動焦點或誤查。"
+  (tf-code-full
+    (let ((doc (current-buffer)))
+      (forward-char 1)
+      (tf-code-full-ask)
+      (tf-code-full-show (tf-code-target peer))
+      (let ((focus (selected-window)) (key (key-binding [C-f5])))
+        (should (commandp key))
+        (with-current-buffer doc (insert "x"))
+        (should-error (call-interactively key) :type 'user-error)
+        (should (eq focus (selected-window)))
+        (with-current-buffer doc
+          (delete-char -1)
+          (set-buffer-modified-p nil)
+          (setq buffer-file-name peer))
+        (should-error (call-interactively key) :type 'user-error)
+        (with-current-buffer doc (setq buffer-file-name src))
+        (traceforge-workbench-close doc)
+        (select-window focus)
+        (should-error (call-interactively key) :type 'user-error)
+        (should (eq focus (selected-window)))
+        (should (= 1 (length tf-code-requests)))))))
+
+(ert-deftest tf-code-full-cancel ()
+  "Esc 或關窗能中止等待，移動游標使回覆過期，建樹中也可取消。"
+  (tf-code-full
+    (tf-code-full-ask)
+    (execute-kbd-macro [escape])
+    (should-not (traceforge-lsp-query-active-p))
+    (tf-code-full-ask)
+    (traceforge-find-window-close)
+    (should-not (traceforge-lsp-query-active-p))
+    (tf-code-full-ask)
+    (forward-char 1)
+    (tf-code-reply (tf-code-target peer))
+    (should-not (traceforge-find-window-external-p))
+    (tf-code-full-ask)
+    (tf-code-reply (make-vector 10000 (tf-code-target peer)))
+    (should (traceforge-find-window-external-p))
+    (execute-kbd-macro [escape])
+    (should-not (traceforge-find-window-external-p))
+    (execute-kbd-macro "x")
+    (should (string-prefix-p "mx" (buffer-string)))
+    (should-not traceforge-find-window--tree)))
+
+(ert-deftest tf-code-full-coexist ()
+  "Ctrl+B 不取消既有用法處理，編輯區 Esc 可同時取消兩者。"
+  (tf-code-full
+    (tf-code-full-ask)
+    (tf-code-reply (make-vector 10000 (tf-code-target peer)))
+    (tf-code-ask)
+    (should (traceforge-find-window-external-p))
+    (should (traceforge-lsp-query-active-p))
+    (execute-kbd-macro [escape])
+    (should-not (traceforge-find-window-external-p))
+    (should-not (traceforge-lsp-query-active-p))
+    (tf-code-ask)
+    (traceforge-find-window-close)
+    (should (traceforge-lsp-query-active-p))))
+
+(ert-deftest tf-code-full-trust ()
+  "撤銷信任時移除結果與預覽，未信任時不送出查詢。"
+  (tf-code-full
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (let ((tree (current-buffer)) (preview traceforge-find-window--preview))
+      (cl-letf (((symbol-function 'traceforge-trust-ui-session) #'ignore))
+        (run-hooks 'traceforge-trust-ui-session-hook)
+        (should-not (buffer-live-p tree))
+        (should-not (buffer-live-p preview))
+        (tf-code-at src 1)
+        (execute-kbd-macro (kbd tf-code-full-key))
+        (should (= 1 (length tf-code-requests)))))))
+
+(ert-deftest tf-code-full-error ()
+  "服務未就緒和服務錯誤顯示原因，首次完整零筆保留舊結果。"
+  (tf-code-full
+    (tf-code-full-ask)
+    (tf-code-full-show (tf-code-target peer))
+    (let ((tree (current-buffer)))
+      (execute-kbd-macro [escape])
+      (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing)))
+        (call-interactively (key-binding (kbd tf-code-full-key)))
+        (should (equal tf-code-missing (current-message))))
+      (tf-code-full-ask)
+      (tf-code-reply '(:message "服務拒絕") t)
+      (should (equal "服務拒絕" (current-message)))
+      (tf-code-full-ask)
+      (tf-code-reply [])
+      (let ((deadline (+ (float-time) 4)))
+        (while (and (traceforge-find-window-external-p) (< (float-time) deadline)) (sleep-for 0.01)))
+      (should (eq traceforge-find-window--tree tree))
+      (should (string-search tf-code-usage-empty (current-message))))))
+
+(ert-deftest tf-code-full-menu ()
+  "從主選單第三層及動作搜尋都可對目前的游標查詢。"
+  (tf-code-full
+    (forward-char 1)
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu) (tf-code-menu-path menu (list "Edit" tf-code-full-label tf-code-full-label)))))
+      (traceforge-workbench-menu))
+    (should (= (caar tf-code-requests) 2))
+    (execute-kbd-macro [escape])
+    (traceforge-search-mode 1)
+    (execute-kbd-macro (kbd "C-S-a"))
+    (erase-buffer)
+    (insert tf-code-full-label)
+    (let ((until (+ (float-time) 5)))
+      (while (and traceforge-search--timer (< (float-time) until)) (read-event nil nil 0.02))
+      (should-not traceforge-search--timer))
+    (execute-kbd-macro [return])
+    (should (= (length tf-code-requests) 2))
+    (should (= 2 (caar tf-code-requests)))
+    (should (eq tf-code-reference (cadar tf-code-requests)))))
+
 (defun tf-code-run ()
   "在原生視窗執行程式開發測試。"
   (prefer-coding-system 'utf-8)

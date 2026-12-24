@@ -2582,6 +2582,26 @@
       (tf-wb-note-macro (lambda () (traceforge-workbench-show-bar query replacement)))
       (tf-wb-check-bar tf-wb-two-rows))))
 
+(ert-deftest tf-workbench-find-usages ()
+  "Edit 下同名群組與動作可區分，先列完整用法，再列浮動清單。"
+  (tf-workspace t
+    (let ((show "ShowUsages") (find "FindUsages") (name "Find Usages") calls)
+      (unwind-protect
+          (progn
+            (traceforge-actions-register show #'ignore '(:context editor :keys ("C-M-<f7>")))
+            (traceforge-actions-register find (lambda () (interactive) (push find calls))
+                                         '(:context editor :keys ("M-<f7>")))
+            (let* ((edit (cdr (assoc "Edit" (tf-wb-groups)))) (items (cdr (assoc name edit))))
+              (should (equal (mapcar #'car items) (list name "Show Usages"))))
+            (should (equal "Alt+F7" (tf-wb-hint (list "Edit" name name))))
+            (traceforge-actions-unregister show)
+            (cl-letf (((symbol-function 'x-popup-menu)
+                       (lambda (_ menu) (tf-wb-path menu (list "Edit" name name)))))
+              (traceforge-workbench-menu))
+            (should (equal calls (list find))))
+        (dolist (id (list show find))
+          (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id)))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

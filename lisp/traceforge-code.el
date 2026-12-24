@@ -5,11 +5,15 @@
 (require 'traceforge-lsp-query)
 (require 'traceforge-navigation)
 (require 'traceforge-locations)
+(require 'traceforge-find-window)
+(require 'traceforge-trust-ui)
+(require 'traceforge-usages)
 (require 'thingatpt)
 
 (defconst traceforge-code--commands
   '(("GotoDeclaration" traceforge-code-declaration :context editor
      :keys ("C-b" "C-<mouse-1>" "<mouse-2>"))
+    ("FindUsages" traceforge-code-find-usages :context editor :keys ("M-<f7>"))
     ("ShowUsages" traceforge-code-usages :context editor :keys ("C-M-<f7>"))
     ("GotoImplementation" traceforge-code-implementation :context editor
      :keys ("C-M-b" "C-M-<mouse-1>"))
@@ -22,14 +26,29 @@
 (defvar traceforge-code--installed nil "本模式已註冊的動作識別碼。")
 (defvar traceforge-code--navigation nil "是否由本模式啟用導覽紀錄。")
 
+(defvar traceforge-code--waiting-for-find nil "最近送出的查詢是否仍在等候 Find Usages 回覆。")
+
+(defun traceforge-code--reset-find ()
+  "工作被取代或關閉時，只撤回等待中的 Find Usages。"
+  (when traceforge-code--waiting-for-find
+    (setq traceforge-code--waiting-for-find nil)
+    (traceforge-lsp-query-cancel)))
+
+(defun traceforge-code--clear-find ()
+  "停用或信任期間改變時清除用法結果及工作，保留文字搜尋。"
+  (traceforge-code--reset-find)
+  (traceforge-find-window-clear-external))
+
 (defun traceforge-code--cancel ()
   "停止等待位置查詢。"
   (interactive)
-  (traceforge-lsp-query-cancel))
+  (setq traceforge-code--waiting-for-find nil)
+  (traceforge-lsp-query-cancel)
+  (traceforge-find-window-cancel-external))
 
 (defun traceforge-code--escape (command)
   "僅在中央編輯區等待查詢期間提供取消命令 COMMAND。"
-  (when (and (traceforge-lsp-query-active-p)
+  (when (and (or (traceforge-lsp-query-active-p) (traceforge-find-window-external-p))
              (eq (selected-window) (traceforge-workbench-editor-window)))
     command))
 
@@ -92,13 +111,18 @@
   (unless traceforge-navigation-mode
     (traceforge-navigation-mode 1)
     (setq traceforge-code--navigation t))
+  (add-hook 'traceforge-find-window-reset-hook #'traceforge-code--reset-find)
+  (add-hook 'traceforge-trust-ui-session-hook #'traceforge-code--clear-find)
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-code--stop))
 
 (defun traceforge-code--disable ()
   "只撤回本次啟用的項目。"
   (when traceforge-code--installed
+    (traceforge-code--clear-find)
     (traceforge-lsp-query-cancel)
     (traceforge-locations-close))
+  (remove-hook 'traceforge-find-window-reset-hook #'traceforge-code--reset-find)
+  (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-code--clear-find)
   (traceforge-code--hide)
   (traceforge-code--unmap)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-code--stop)
@@ -212,15 +236,71 @@
   (if reason (traceforge-code--failure 'definition reason)
     (traceforge-code--deliver 'definition raw coding)))
 
+(defun traceforge-code--symbol (marker)
+  "在 MARKER 處取得完整符號名稱，不改變來源分頁或游標。"
+  (with-current-buffer (marker-buffer marker)
+    (save-restriction
+      (widen)
+      (save-excursion
+        (goto-char marker)
+        (thing-at-point 'symbol t)))))
+
+(defun traceforge-code--rerun (file marker name)
+  "原 FILE 分頁的 MARKER 仍指向 NAME 時，回到該處重查。"
+  (let ((doc (marker-buffer marker)))
+    (unless (and (buffer-live-p doc) (memq doc (traceforge-workbench-tabs))
+                 (equal file (buffer-file-name doc))
+                 (equal name (traceforge-code--symbol marker)))
+      (user-error "原分頁已關閉或符號已變更，請重新查詢"))
+    (traceforge-workbench-open file)
+    (unless (eq doc (current-buffer)) (user-error "找不到原分頁"))
+    (unless (<= (point-min) (marker-position marker) (point-max)) (widen))
+    (goto-char marker)
+    (deactivate-mark)
+    (run-hooks 'traceforge-workbench-move-hook)
+    (traceforge-code--find t)))
+
+(defun traceforge-code--marker ()
+  "標記目前查詢位置，位於符號結尾時留在後續插入文字之前。"
+  (save-restriction
+    (widen)
+    (copy-marker (point) (not (eq (point) (cdr (bounds-of-thing-at-point 'symbol)))))))
+
+(defun traceforge-code--find-receiver (repeat)
+  "保留原符號的標記供重查，REPEAT 表示本次為重查。"
+  (let* ((file buffer-file-name) (marker (traceforge-code--marker))
+         (name (traceforge-code--symbol marker))
+         (request (make-traceforge-usages-request
+                   :name name :repeat repeat
+                   :rerun (when name (lambda () (traceforge-code--rerun file marker name))))))
+    (lambda (raw coding reason)
+      (setq traceforge-code--waiting-for-find nil)
+      (if reason (traceforge-code--failure 'references reason)
+        (traceforge-usages-show raw coding request)))))
+
+(defun traceforge-code--watch ()
+  "等候期間優先派送編輯區的取消鍵。"
+  (traceforge-code--unmap)
+  (push 'traceforge-code--maps emulation-mode-map-alists))
+
+(defun traceforge-code--find (repeat)
+  "向目前服務查詢專案用法。REPEAT 表示重查。"
+  (unless traceforge-find-window-mode (user-error "請先啟用 Find 工具窗"))
+  (traceforge-find-window-cancel-external)
+  (setq traceforge-code--waiting-for-find nil)
+  (when (traceforge-lsp-query-request 'references #'traceforge-lsp-server (traceforge-code--find-receiver repeat))
+    (setq traceforge-code--waiting-for-find t)
+    (traceforge-code--watch)))
+
 (defun traceforge-code--request (kind)
   "送出 KIND 查詢並讓編輯區的 Esc 優先取消本次等待。"
+  (setq traceforge-code--waiting-for-find nil)
   (let ((receive (if (eq kind 'definition) #'traceforge-code--result
                    (lambda (raw coding reason)
                      (if reason (traceforge-code--failure kind reason)
                        (traceforge-code--deliver kind raw coding))))))
     (when (traceforge-lsp-query-request kind #'traceforge-lsp-server receive)
-      (traceforge-code--unmap)
-      (push 'traceforge-code--maps emulation-mode-map-alists))))
+      (traceforge-code--watch))))
 
 (defun traceforge-code--click (event)
   "只有首次點擊正文時才移到 EVENT 的位置並回傳 t。"
@@ -248,12 +328,18 @@
   (when (or (not (eq this-command command))
             (not (consp last-command-event))
             (traceforge-code--click last-command-event))
-    (traceforge-code--request kind)))
+    (if (eq kind 'find) (traceforge-code--find nil)
+      (traceforge-code--request kind))))
 
 (defun traceforge-code-declaration ()
   "跳至宣告，在宣告位置則查詢專案內用法。"
   (interactive)
   (traceforge-code--invoke 'definition #'traceforge-code-declaration))
+
+(defun traceforge-code-find-usages ()
+  "在 Find 工具窗列出目前符號的專案用法。"
+  (interactive)
+  (traceforge-code--invoke 'find #'traceforge-code-find-usages))
 
 (defun traceforge-code-usages ()
   "查詢目前符號在專案內的用法。"

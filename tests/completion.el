@@ -113,6 +113,53 @@
   (should-not (and (bound-and-true-p company-childframe--frame)
                    (frame-visible-p company-childframe--frame))))
 
+(defun tf-cp-silent ()
+  "自動請求不應顯示失敗訊息，也不應更動原文。"
+  (let (shown)
+    (cl-letf (((symbol-function 'message)
+               (lambda (format &rest args)
+                 (when (and format (not inhibit-message)) (push (cons format args) shown)))))
+      (traceforge-completion-auto))
+    (should-not shown)
+    (tf-cp-hidden)
+    (should (equal (buffer-string) tf-cp-start))))
+
+(ert-deftest tf-cp-a-auto-missing ()
+  "自動查詢沒有可用套件時不顯示安裝要求。"
+  (tf-cp
+    (let ((package-user-dir (expand-file-name "missing" user-emacs-directory)))
+      (tf-cp-silent)
+      (should-not tf-cp-messages)
+      (should-not (featurep 'company)))))
+
+(ert-deftest tf-cp-auto ()
+  "自動展開須可見，續打後再收到排程也不能重設選取或重複查詢。"
+  (tf-cp
+    (traceforge-completion-auto)
+    (should (equal (mapcar #'substring-no-properties company-candidates) tf-cp-labels))
+    (should (frame-visible-p company-childframe--frame))
+    (should (eq (selected-window) editor))
+    (tf-cp-keys "i")
+    (tf-cp-keys [down])
+    (let ((previous tf-cp-messages))
+      (traceforge-completion-auto)
+      (should (eq previous tf-cp-messages))
+      (should (= company-selection 1)))
+    (tf-cp-keys [return])
+    (should (equal (buffer-string) "fmt.Printf"))
+    (tf-cp-hidden)))
+
+(ert-deftest tf-cp-auto-failure ()
+  "查無候選、服務失敗、等候逾時皆安靜結束。"
+  (dolist (event '(empty error timeout))
+    (tf-cp
+      (let ((tf-cp-candidates (unless (eq event 'empty) tf-cp-labels))
+            (tf-cp-send (when (eq event 'error) (lambda () (error "測試斷線"))))
+            (tf-cp-delay (when (eq event 'timeout) 5)))
+        (tf-cp-silent)
+        (should tf-cp-messages)
+        (when (eq event 'timeout) (should (tf-cp-cancelled-p)))))))
+
 (ert-deftest tf-cp-a-lazy ()
   "尚未使用時保留套件，缺少套件時顯示安裝命令。"
   (tf-cp

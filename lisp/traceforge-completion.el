@@ -9,8 +9,7 @@
 (declare-function eglot-server-capable "eglot" (&rest path))
 (declare-function company-capf "company-capf" (command &optional arg &rest rest))
 (declare-function company-childframe-frontend "company-childframe" (command))
-(declare-function company-childframe-wheel-up "company-childframe" ())
-(declare-function company-childframe-wheel-down "company-childframe" ())
+(declare-function company-idle-begin "company" (buf win tick pos))
 (declare-function company-next-page "company" (&optional arg))
 (declare-function company-previous-page "company" (&optional arg))
 (declare-function company-select-next "company" (&optional arg))
@@ -186,12 +185,6 @@
     "<mouse-1>" #'traceforge-completion--click "<double-mouse-1>" #'traceforge-completion--double)
   "只在補全清單中生效的快捷鍵。")
 
-(defvar traceforge-completion--child-map
-  (define-keymap :parent traceforge-completion--map
-                 "<wheel-up>" #'company-childframe-wheel-down
-                 "<wheel-down>" #'company-childframe-wheel-up)
-  "在候選清單上捲動，其餘按鍵沿用同一份補全對應。")
-
 (defun traceforge-completion--paint (child)
   "用目前介面及編輯器的顏色設定候選子視窗 CHILD。"
   (let ((background (face-background 'header-line nil t))
@@ -203,7 +196,7 @@
 
 (defun traceforge-completion--frontend (command)
   "將 COMMAND 交給 Company 子視窗，避免顯示已過期的清單。"
-  (let ((company-childframe-buffer-map traceforge-completion--child-map)
+  (let ((company-childframe-buffer-map traceforge-completion--map)
         (company-childframe-show-params '(:accept-focus t)))
     (cond
      ((not (eq command 'post-command)) (company-childframe-frontend command))
@@ -329,6 +322,17 @@
     (push (current-buffer) traceforge-completion--buffers)
     (traceforge-completion--hooks)
     (company-mode 1)))
+
+(defun traceforge-completion-auto ()
+  "輸入停頓後自動顯示候選。"
+  (let ((inhibit-message t) (message-log-max nil))
+    (condition-case nil
+        (when (and (not (bound-and-true-p company-candidates))
+                   (traceforge-completion--state)
+                   (eglot-server-capable :completionProvider))
+          (traceforge-completion--enable)
+          (company-idle-begin (current-buffer) (selected-window) (buffer-chars-modified-tick) (point)))
+      (error nil))))
 
 (defun traceforge-completion-basic ()
   "在目前編輯區手動要求基本補全。"

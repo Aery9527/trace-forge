@@ -23,6 +23,9 @@
 ```mermaid
 flowchart LR
     Input[選單、動作搜尋與快捷鍵] --> Action[動作表]
+    Type[輸入點號或識別字] -->|受管 Go 編輯區| Auto[等候輸入停頓]
+    Auto -->|狀態未變| Complete
+    Auto -->|下一個命令或停用| Cancel[取消排程]
     Action -->|基本補全| Complete[核對服務後交給補全模組]
     Action -->|返回與前進| History[導覽紀錄]
     Action -->|錯誤導覽| Local[目前文件的 Flymake 診斷]
@@ -50,6 +53,7 @@ flowchart LR
 
 - `traceforge-code-mode` 為全域模式。重複啟用不重複註冊。註冊失敗時只撤回本次已註冊的動作。啟用時若尚未啟用導覽模式，則一併啟用。停用或工作台關閉時取消查詢、關閉位置清單、隱藏提示、移除自己的快捷鍵與動作。由本模式啟用的導覽模式也會停用。
 - `CodeCompletion` 只適用於編輯區，預設 Ctrl+Space，IDEA 與 GoLand 個人方案為 Alt+,。沿用目前分頁的服務。不可用時提示原因，可用時才從指定目錄載入補全模組。
+- 受管 Go 編輯分頁直接鍵入英文字母、數字、底線或點號後，等候 120 毫秒。註解、字串和數字開頭的詞不排程。下一個命令或停用模式時撤銷。只有原視窗仍有焦點且分頁、版本、游標、信任、服務未變，才載入補全模組並要求自動展開。貼上、復原、搜尋欄與 minibuffer 不發起要求。為避免中文輸入法組字觸發，自動入口不處理非 ASCII 文字。非 ASCII 識別字可用手動補全。
 - `GotoDeclaration` 執行 `traceforge-code-declaration`，編輯區預設 Ctrl+B、Ctrl+Click 或 Middle-Click。
 - `FindUsages` 預設 Alt+F7。由 `traceforge-code-find-usages` 查詢專案用法，送出與 Show Usages 相同的要求，收到回覆後交給專案用法模組。
 - `ShowUsages` 預設 Ctrl+Alt+F7。`GotoImplementation` 預設 Ctrl+Alt+B 或 Ctrl+Alt+Click。`GotoTypeDeclaration` 預設 Ctrl+Shift+B 或 Ctrl+Shift+Click。

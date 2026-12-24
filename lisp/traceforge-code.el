@@ -146,6 +146,8 @@
         (error nil))
       (message "%s" text)))
 
+(defvar traceforge-code--auto-timer nil "等待編輯區輸入停頓的計時器。")
+(declare-function traceforge-completion-auto "traceforge-completion" ())
 (declare-function traceforge-completion-basic "traceforge-completion" ())
 (declare-function traceforge-completion-stop "traceforge-completion" ())
 
@@ -156,6 +158,55 @@
       (user-error "未指定補全模組目錄"))
     (let ((native-comp-jit-compilation nil))
       (load (expand-file-name "traceforge-completion.el" traceforge-lsp-directory) nil t t))))
+
+(defun traceforge-code--auto-state ()
+  "記下受管編輯區、文件、信任期間及其服務，避免在其他位置補全。"
+  (when-let* (((eq major-mode 'go-mode))
+              (editor (traceforge-workbench-editor-window))
+              ((eq editor (selected-window)))
+              ((eq (window-buffer editor) (current-buffer)))
+              ((not (or buffer-read-only (active-minibuffer-window))))
+              (trust (traceforge-trust-ui-session))
+              (server (traceforge-lsp-server))
+              ((not (stringp server))))
+    (list editor (current-buffer) (buffer-chars-modified-tick) (point) trust server)))
+
+(defun traceforge-code--clear-auto ()
+  "在下一命令、停用或到期時收回待處理的補全。"
+  (when traceforge-code--auto-timer
+    (cancel-timer traceforge-code--auto-timer)
+    (setq traceforge-code--auto-timer nil)
+    (remove-hook 'pre-command-hook #'traceforge-code--clear-auto)))
+
+(defun traceforge-code--auto (state)
+  "只有 STATE 與輸入當時一致且仍有焦點，才載入補全。"
+  (traceforge-code--clear-auto)
+  (let ((inhibit-message t))
+    (condition-case nil
+        (when (and (frame-focus-state) (equal state (traceforge-code--auto-state)))
+          (traceforge-code--completion)
+          (traceforge-completion-auto))
+      (error nil))))
+
+(defun traceforge-code--identifier-p ()
+  "排除註解、字串與數字開頭的詞，避免換行誤觸補全。"
+  (save-excursion
+    (when (eq (char-before) ?.) (backward-char))
+    (skip-chars-backward "[:alnum:]_")
+    (not (or (looking-at-p "[0-9]") (nth 8 (syntax-ppss))))))
+
+(defun traceforge-code--typed ()
+  "僅在直接輸入英數字、底線或點號時等待短暫停頓。"
+  (when-let* (((eq this-command 'self-insert-command))
+              ((characterp last-command-event))
+              ((eq (char-before) last-command-event))
+              ((or (<= ?a last-command-event ?z) (<= ?A last-command-event ?Z)
+                   (<= ?0 last-command-event ?9) (memq last-command-event '(?_ ?.))))
+              (state (traceforge-code--auto-state))
+              ((traceforge-code--identifier-p)))
+    (traceforge-code--clear-auto)
+    (setq traceforge-code--auto-timer (run-at-time 0.12 nil #'traceforge-code--auto state))
+    (add-hook 'pre-command-hook #'traceforge-code--clear-auto)))
 
 (defun traceforge-code-complete ()
   "在編輯區啟動基本補全。"
@@ -177,12 +228,15 @@
   (unless traceforge-navigation-mode
     (traceforge-navigation-mode 1)
     (setq traceforge-code--navigation t))
+  (add-hook 'post-self-insert-hook #'traceforge-code--typed)
   (add-hook 'traceforge-find-window-reset-hook #'traceforge-code--reset-find)
   (add-hook 'traceforge-trust-ui-session-hook #'traceforge-code--clear-find)
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-code--stop))
 
 (defun traceforge-code--disable ()
   "只撤回本次啟用的項目。"
+  (remove-hook 'post-self-insert-hook #'traceforge-code--typed)
+  (traceforge-code--clear-auto)
   (when traceforge-code--installed
     (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)

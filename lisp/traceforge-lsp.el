@@ -4,6 +4,9 @@
 (require 'traceforge-trust-ui)
 (require 'traceforge-workbench)
 
+(declare-function eglot-managed-p "eglot" ())
+(declare-function eglot-current-server "eglot" ())
+
 (defvar traceforge-lsp-auto-start t "在信任的工作台按需連線。請在啟用模式前設定。")
 (defvar traceforge-lsp-directory nil "安裝端指定的語言模組原始碼目錄。")
 (defvar traceforge-lsp--loaded nil "已從指定位置載入的語言。")
@@ -24,7 +27,7 @@
 
 (cl-defstruct traceforge-language
   "協調器辨識分頁與延後載入所需的固定規格，各欄皆必填。"
-  label mode extensions missing files start stop server hook)
+  label mode extensions missing files start stop server status hook)
 
 (defconst traceforge-lsp--languages
   (list
@@ -33,19 +36,22 @@
     :missing "Go 編輯模式未啟用，請確認已安裝 go-mode"
     :files '("traceforge-go-workspace.el" "traceforge-go-lsp.el")
     :start 'traceforge-go-lsp-start :stop 'traceforge-go-lsp-stop
-    :server 'traceforge-go-lsp-server :hook 'traceforge-go-lsp-state-hook)
+    :server 'traceforge-go-lsp-server :status 'traceforge-go-lsp-status
+    :hook 'traceforge-go-lsp-state-hook)
    (make-traceforge-language
     :label "Python" :mode 'python-mode :extensions '("py" "pyi")
     :missing "Python 編輯模式未啟用"
     :files '("traceforge-python-workspace.el" "traceforge-python-lsp.el")
     :start 'traceforge-python-lsp-start :stop 'traceforge-python-lsp-stop
-    :server 'traceforge-python-lsp-server :hook 'traceforge-python-lsp-state-hook)
+    :server 'traceforge-python-lsp-server :status 'traceforge-python-lsp-status
+    :hook 'traceforge-python-lsp-state-hook)
    (make-traceforge-language
     :label "Java" :mode 'java-mode :extensions '("java")
     :missing "Java 編輯模式未啟用"
     :files '("traceforge-java-workspace.el" "traceforge-java-lsp.el" "traceforge-java-source.el")
     :start 'traceforge-java-lsp-start :stop 'traceforge-java-lsp-stop
-    :server 'traceforge-java-lsp-server :hook 'traceforge-java-lsp-state-hook))
+    :server 'traceforge-java-lsp-server :status 'traceforge-java-lsp-status
+    :hook 'traceforge-java-lsp-state-hook))
   "支援的來源檔與各語言公開介面。列出名稱不會載入模組。")
 
 (defvar native-comp-jit-compilation)
@@ -149,6 +155,80 @@
       (when (eq lang (traceforge-lsp--unchecked-p))
         (setq traceforge-lsp--checked (cons traceforge-lsp--round buffer-file-name))
         (traceforge-lsp--request lang)))))
+
+(defun traceforge-lsp--peer-p (buffer lang)
+  "核對 BUFFER 是工作台專案內使用 LANG 主模式的分頁。"
+  (and (memq buffer (traceforge-workbench-tabs))
+       (with-current-buffer buffer
+         (and (traceforge-lsp--inside-p)
+              (eq lang (traceforge-lsp--language buffer-file-name))
+              (eq major-mode (traceforge-language-mode lang))))))
+
+(cl-defstruct traceforge-background
+  "背景要求的原始分頁、連線與檢查記錄。"
+  language                              ; 兩個分頁的語言規格及預期主模式。
+  session                               ; 工作台的持續信任識別子。
+  server                                ; 已接管來源的服務。
+  origin                                ; 提出要求的分頁。
+  source-check                          ; 來源的原始檢查記錄，含輪次及檔名。
+  target                                ; 指定的背景分頁。
+  target-check)                         ; 目標的原始檢查記錄，含輪次及檔名。
+
+(defun traceforge-lsp-request-background (target)
+  "要求 TARGET 加入目前分頁的語言服務，回傳供後續查詢的識別物件。
+只有已取得服務的分頁可提出要求。呼叫端須自行限制等候時間。"
+  (let ((server (traceforge-lsp-server))
+        (lang (traceforge-lsp--language buffer-file-name))
+        (session (traceforge-lsp--active-p))
+        (source traceforge-lsp--checked))
+    (when (or (not session) (not server) (stringp server))
+      (user-error "請先確認來源分頁已有可用的語言服務"))
+    (unless (and (not (eq target (current-buffer))) (traceforge-lsp--peer-p target lang))
+      (user-error "請指定專案內同一語言的其他來源分頁"))
+    (traceforge-lsp--start target lang)
+    (make-traceforge-background
+     :language lang :session session :server server
+     :origin (current-buffer) :source-check source :target target
+     :target-check (and (buffer-live-p target) (buffer-local-value 'traceforge-lsp--checked target)))))
+
+(defun traceforge-lsp--same-check-p (buffer lang record)
+  "只有 BUFFER 在本輪仍使用 LANG 且保有原檢查 RECORD 時才有效。"
+  (and record (eq traceforge-lsp--round (car record))
+       (traceforge-lsp--peer-p buffer lang)
+       (eq record (buffer-local-value 'traceforge-lsp--checked buffer))
+       (equal (cdr record) (buffer-file-name buffer))))
+
+(defun traceforge-lsp--background-valid-p (request)
+  "確認 REQUEST 仍屬原信任期間、兩份原檢查及原服務。"
+  (let ((lang (traceforge-background-language request))
+        (origin (traceforge-background-origin request)))
+    (and (traceforge-background-session request)
+         (eq (traceforge-background-session request) (traceforge-lsp--active-p))
+         (traceforge-lsp--same-check-p origin lang (traceforge-background-source-check request))
+         (traceforge-lsp--same-check-p (traceforge-background-target request) lang
+                                        (traceforge-background-target-check request))
+         (eq (traceforge-background-server request) (with-current-buffer origin (traceforge-lsp-server))))))
+
+(defun traceforge-lsp--background-server (expected)
+  "確認接管目前目標分頁的服務就是 EXPECTED，否則保留拒絕原因。"
+  (let ((server (traceforge-lsp-server)))
+    (cond ((eq server expected) 'ready)
+          ((stringp server) server)
+          (t "目標與來源未使用同一個語言服務"))))
+
+(defun traceforge-lsp-background-state (request)
+  "查詢背景要求 REQUEST，回傳 checking、ready 或原因字串。"
+  (if (and (traceforge-background-p request) (traceforge-lsp--background-valid-p request))
+      (with-current-buffer (traceforge-background-target request)
+        (pcase (funcall (traceforge-language-status (traceforge-background-language request)))
+          ('nil 'checking)
+          ((and 'starting (guard (and (eglot-managed-p)
+                                      (eq (eglot-current-server) (traceforge-background-server request)))))
+           'checking)
+          ('ready (traceforge-lsp--background-server (traceforge-background-server request)))
+          ((and (pred stringp) reason) reason)
+          (_ "目標正在連線或重新載入，無法確認為同一個語言服務")))
+    "背景分頁的語言服務要求已失效"))
 
 (defun traceforge-lsp--request (lang)
   "只為目前文件要求 LANG 服務，失敗時保留其他文件的排程。"

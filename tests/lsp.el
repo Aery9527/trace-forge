@@ -1584,6 +1584,240 @@
       (should-not called)
       (should-not tf-la-starts))))
 
+(defun tf-la-background (root name)
+  "在測試 ROOT 建立已知的普通文件 NAME，保持前景不變。"
+  (let* ((path (tf-la-write (expand-file-name name root) ""))
+         (buffer (car (traceforge-workbench-open-background path))))
+    (push buffer tf-la-buffers)
+    buffer))
+
+(defmacro tf-la-bg (initial name &rest body)
+  "從 INITIAL 提出 NAME 背景要求，讓 BODY 控制檢查及服務結果。"
+  (declare (indent 2))
+  `(tf-la-three ,initial
+     (let* ((target (tf-la-background root ,name))
+            (origin-server (make-symbol "連線"))
+            (target-server origin-server) (managed t)
+            (status nil)
+            (reported (lambda () (if (eq (current-buffer) file) origin-server target-server)))
+            (progress (lambda () (if (eq (current-buffer) file) 'ready status))))
+       (cl-letf (((symbol-function 'eglot-managed-p)
+                  (lambda () (and managed (eq (current-buffer) target))))
+                 ((symbol-function 'eglot-current-server) reported)
+                 ((symbol-function 'traceforge-go-lsp-server) reported)
+                 ((symbol-function 'traceforge-java-lsp-server) reported)
+                 ((symbol-function 'traceforge-python-lsp-server) reported)
+                 ((symbol-function 'traceforge-go-lsp-status) progress)
+                 ((symbol-function 'traceforge-java-lsp-status) progress)
+                 ((symbol-function 'traceforge-python-lsp-status) progress))
+         (tf-la-enable)
+         (should (equal tf-la-starts (list ,initial)))
+         ,@body))))
+
+(defmacro tf-la-bg-join (test initial peer)
+  "建立 TEST，從 INITIAL 核對同語言背景檔案 PEER。"
+  `(ert-deftest ,test ()
+     "未修改的指定分頁可以加入原服務，不改變前景或最近檔案。"
+     (tf-la-bg ,initial ,peer
+       (let ((request (traceforge-lsp-request-background target)))
+         (should request)
+         (should (equal tf-la-starts (list ,peer ,initial)))
+         (should (eq (traceforge-lsp-background-state request) 'checking))
+         (setq status 'ready)
+         (with-temp-buffer
+           (let ((here (current-buffer)))
+             (should (eq (traceforge-lsp-background-state request) 'ready))
+             (should (eq (current-buffer) here))))
+         (tf-la-focus file)
+         (should (equal (traceforge-workbench-history) (list (buffer-file-name file))))))))
+
+(tf-la-bg-join tf-la-bg-go tf-la-go tf-la-peer)
+(tf-la-bg-join tf-la-bg-python tf-la-python tf-la-stub)
+(tf-la-bg-join tf-la-bg-java tf-la-java tf-la-helper)
+
+(ert-deftest tf-la-bg-checked ()
+  "檢查中與就緒的重複要求不會重啟。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((one (traceforge-lsp-request-background target))
+          (two (traceforge-lsp-request-background target)))
+      (should one)
+      (should (eq (traceforge-lsp-background-state two) 'checking))
+      (setq status 'ready)
+      (should (eq (traceforge-lsp-background-state (traceforge-lsp-request-background target)) 'ready))
+      (should (eq (traceforge-lsp-background-state one) 'ready))
+      (should (equal tf-la-starts (list tf-la-peer tf-la-go))))))
+
+(ert-deftest tf-la-bg-failed ()
+  "失敗狀態保留原始原因，同輪不重試。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (should (traceforge-lsp-request-background target))
+    (setq status "找不到工作區")
+    (let ((again (traceforge-lsp-request-background target)))
+      (should (equal (traceforge-lsp-background-state again) status))
+      (should (equal tf-la-starts (list tf-la-peer tf-la-go))))))
+
+(ert-deftest tf-la-bg-starting ()
+  "背景目標正在建立新連線時直接拒絕。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((request (traceforge-lsp-request-background target)))
+      (should request)
+      (setq status 'starting target-server (make-symbol "其他連線"))
+      (should (stringp (traceforge-lsp-background-state request))))))
+
+(defmacro tf-la-bg-checking (&rest body)
+  "進入已由原 Java 服務接管但仍在確認來源的狀態後執行 BODY。"
+  (declare (indent 0))
+  `(tf-la-bg tf-la-java tf-la-helper
+     (let ((request (traceforge-lsp-request-background target)))
+       (should (eq (traceforge-lsp-background-state request) 'checking))
+       (setq status 'starting)
+       (should (eq (traceforge-lsp-background-state request) 'checking))
+       ,@body)))
+
+(ert-deftest tf-la-bg-membership ()
+  "建置專案的新分頁由同一服務接管，尚在確認來源時繼續等候。"
+  (tf-la-bg-checking
+    (setq status 'ready)
+    (should (eq (traceforge-lsp-background-state request) 'ready))))
+
+(ert-deftest tf-la-bg-excluded ()
+  "同一個服務完成核對後排除目標，原樣回傳原因。"
+  (tf-la-bg-checking
+    (setq status "未納入")
+    (should (equal (traceforge-lsp-background-state request) status))))
+
+(ert-deftest tf-la-bg-reimport ()
+  "來源開始重新匯入後即使目標狀態沒變也須失效。"
+  (tf-la-bg-checking
+    (setq origin-server "正在重新匯入")
+    (should (string-search "失效" (traceforge-lsp-background-state request)))))
+
+(ert-deftest tf-la-bg-not-managed ()
+  "目標正在建立連線且尚未接管，不能呼叫 Eglot 查詢服務。"
+  (tf-la-bg tf-la-java tf-la-helper
+    (let ((request (traceforge-lsp-request-background target)))
+      (setq managed nil status 'starting)
+      (cl-letf (((symbol-function 'eglot-current-server) #'tf-la-unexpected))
+        (should (stringp (traceforge-lsp-background-state request)))))))
+
+(ert-deftest tf-la-bg-other-module ()
+  "另一個 Go 模組有就緒連線仍須拒絕。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((request (traceforge-lsp-request-background target)))
+      (should request)
+      (setq status 'ready target-server (make-symbol "連線"))
+      (should (string-search "同一" (traceforge-lsp-background-state request))))))
+
+(ert-deftest tf-la-bg-unmanaged ()
+  "語言模組已就緒但尚未接管時保留原因。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((request (traceforge-lsp-request-background target)))
+      (should request)
+      (setq status 'ready target-server "未接管")
+      (should (equal target-server (traceforge-lsp-background-state request))))))
+
+(ert-deftest tf-la-bg-others ()
+  "明確要求不擴大一般排程，其他未修改分頁維持未要求。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((other (tf-la-background root "third.go")))
+      (should (traceforge-lsp-request-background target))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-peer tf-la-go)))
+      (with-current-buffer other (should (equal tf-la-preparing (traceforge-lsp-server)))))))
+
+(ert-deftest tf-la-bg-preparing ()
+  "背景要求不會取代待處理的 Java 模組準備。"
+  (tf-la-bg tf-la-java tf-la-helper
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (should (traceforge-lsp-request-background target))
+      (tf-la-wait)
+      (should called)
+      (should (equal tf-la-starts (list tf-la-helper tf-la-java))))))
+
+(defmacro tf-la-bg-invalidated (test &rest change)
+  "建立 TEST，驗證 CHANGE 之後舊要求失效。"
+  (declare (indent 1))
+  `(ert-deftest ,test ()
+     "原始背景要求在狀態改變後不得再交付就緒。"
+     (tf-la-bg tf-la-java tf-la-helper
+       (let ((request (traceforge-lsp-request-background target)))
+         (should request)
+         ,@change
+         (setq status 'ready)
+         (should (string-search "失效" (traceforge-lsp-background-state request)))))))
+
+(tf-la-bg-invalidated tf-la-bg-restart
+  (traceforge-lsp-restart-java file)
+  (should (traceforge-lsp-request-background target)))
+(tf-la-bg-invalidated tf-la-bg-dead (kill-buffer target))
+(tf-la-bg-invalidated tf-la-bg-dead-origin (kill-buffer file))
+(tf-la-bg-invalidated tf-la-bg-renamed
+  (with-current-buffer target (set-visited-file-name (expand-file-name "New.java" root) t)))
+(tf-la-bg-invalidated tf-la-bg-mode (with-current-buffer target (fundamental-mode)))
+(tf-la-bg-invalidated tf-la-bg-trust (tf-la-trust root 'preview))
+(tf-la-bg-invalidated tf-la-bg-new-session
+  (tf-la-trust root 'preview)
+  (tf-la-trust root 'trusted)
+  (tf-la-wait))
+(tf-la-bg-invalidated tf-la-bg-disabled (traceforge-lsp-mode -1))
+(tf-la-bg-invalidated tf-la-bg-server (setq origin-server (make-symbol "新服務")))
+
+(ert-deftest tf-la-bg-no-origin ()
+  "來源尚無連線時不要求目標。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (setq origin-server tf-la-preparing)
+    (should-error (traceforge-lsp-request-background target) :type 'user-error)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-language ()
+  "目標是另一種語言時不要求服務。"
+  (tf-la-bg tf-la-go tf-la-python
+    (should-error (traceforge-lsp-request-background target) :type 'user-error)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-off ()
+  "自動啟動停用時不要求服務。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((traceforge-lsp-auto-start nil))
+      (should-error (traceforge-lsp-request-background target) :type 'user-error))
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-wrong-mode ()
+  "拒絕未使用對應模式的目標分頁。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (with-current-buffer target (fundamental-mode))
+    (should-error (traceforge-lsp-request-background target) :type 'user-error)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-self ()
+  "拒絕以來源為自己的背景目標。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (should-error (traceforge-lsp-request-background file) :type 'user-error)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-outside ()
+  "專案外文件即使已經是分頁也不得要求。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((outside (tf-la-open base tf-la-peer)))
+      (traceforge-workbench-open (buffer-file-name file))
+      (should-error (traceforge-lsp-request-background outside) :type 'user-error))
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-not-tab ()
+  "工作台外文件不適用。"
+  (tf-la-bg tf-la-go tf-la-peer
+    (let ((foreign (find-file-noselect (tf-la-write (expand-file-name "foreign.go" root) ""))))
+      (push foreign tf-la-buffers)
+      (should-error (traceforge-lsp-request-background foreign) :type 'user-error))
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-bg-invalid ()
+  "空值及無效物件一律回報失效。"
+  (dolist (item '(nil unrelated))
+    (let ((reason (traceforge-lsp-background-state item)))
+      (should (and (stringp reason) (string-search "失效" reason))))))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

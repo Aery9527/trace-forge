@@ -5,11 +5,14 @@
 在隔離的 Windows 工作台量測 Java 服務啟動、跳轉及補全。
 .PARAMETER Jdk
 含 lib/src.zip 的 JDK 21 安裝目錄。
+.PARAMETER Suite
+預設 All 依序量測導覽及補全。選 Navigation 或 Completion 時只量測該組。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 #>
 param(
     [Parameter(Mandatory)][string]$Jdk,
+    [ValidateSet('All','Navigation','Completion')][string]$Suite = 'All',
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1')
 )
 
@@ -35,6 +38,25 @@ $limits = [ordered]@{
     type = 50
     cancel = 50
 }
+
+# 失敗時只核對收到報告當下的前景視窗是否屬於本輪 Emacs。
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class JavaBenchmarkFocus {
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    // 無法取得前景視窗時回傳空值。
+    public static bool? IsForeground(uint expected) {
+        uint found;
+        if (GetWindowThreadProcessId(GetForegroundWindow(), out found) == 0) return null;
+        return found == expected;
+    }
+}
+'@
 
 # 核對量測工具與受測產品的版本。
 function Get-JavaRevision {
@@ -148,7 +170,6 @@ function Read-JavaReport([string]$Path, $Timer, [double]$Limit) {
 
 # 完整性與數值檢查失敗時中止整組，不從剩餘樣本計算百分位。
 function Assert-JavaData($View, $Kind) {
-    if ($View.failure) { throw "量測失敗 $($View.stage) $($View.failure)" }
     Assert-JavaNumber $View.startGapMs 'startGapMs'
     Assert-JavaNumber $View.startupCollections 'startupCollections'
     Assert-JavaNumber $View.startupGcMs 'startupGcMs'
@@ -221,6 +242,16 @@ function Complete-JavaSession($Session, $Report) {
     if (!$Session.WaitForExit(60000) -or $Session.ExitCode) { throw "Emacs 未正常結束 $Report" }
 }
 
+# 保存失敗當下的探針資料，不取代原始報告。
+function Stop-JavaMeasurement($View, $Session, $Report) {
+    $active = [JavaBenchmarkFocus]::IsForeground($Session.Id)
+    $View | Add-Member -NotePropertyName ForegroundAtReceipt -NotePropertyValue $active
+    [IO.File]::WriteAllText("$Report.failure", ($View | ConvertTo-Json -Depth 5))
+    [IO.File]::WriteAllText("$Report.ack", '')
+    if (!$Session.WaitForExit(60000)) { throw "失敗後 Emacs 未退出 $Report" }
+    throw "量測失敗 $Report $($View.stage) $($View.failure) $($View.state) 前景=$($active ?? '無法確認')"
+}
+
 # 新啟動一個工作台，保留單輪分段時間和資源數據。
 function Measure-JavaSession($Index, $Kind, $ClassName) {
     $report = "$temp/$Kind-$Index.json"
@@ -231,6 +262,7 @@ function Measure-JavaSession($Index, $Kind, $ClassName) {
         [void]$session.Handle
         if ($session.ProcessName -ne 'emacs') { throw 'Emacs 行程不符' }
         $view = Wait-JavaReport $report 135 | ConvertFrom-Json
+        if ($view.failure) { Stop-JavaMeasurement $view $session $report }
         Assert-JavaData $view $Kind
         if ($Kind -eq 'idle') {
             Complete-JavaSession $session $report
@@ -311,44 +343,54 @@ New-JavaLab
 $project = Join-Path $temp '暖機 專案'
 New-JavaSample $project
 $idle = Measure-JavaSession 0 idle ''
-$warmup = Measure-JavaSession 0 navigation 'Runtime'
-$seen = @($warmup.cache)
-$navigation = foreach ($pair in 1..10) {
-    $project = Join-Path $temp "導覽 專案 $pair"
-    New-JavaSample $project
-    $first = 2 * $pair - 1
-    $cold = Measure-JavaSession $first navigation $classes[$first - 1]
-    if (!$cold.cache -or $cold.cache -in $seen) { throw '新專案沒有獨立的服務快取' }
-    $seen += $cold.cache
-    $warm = Measure-JavaSession ($first + 1) navigation $classes[$first]
-    if ($warm.cache -ne $cold.cache) { throw '沒有重用同一個服務快取' }
-    $cold
-    $warm
-}
-$project = Join-Path $temp '補全 專案'
-New-JavaSample $project
-$completion = foreach ($index in 0..$rounds) {
-    foreach ($kind in 'manual','auto') {
-        Measure-JavaSession $index $kind ''
-    }
-}
-$rows = @($navigation) + @($completion | Where-Object Index -GT 0)
-if ($commit -ne (Get-JavaRevision)) { throw '受測版本有變動' }
 $summary = [ordered]@{
     Commit = $commit
     Jdk = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Jdk/bin/java.exe").ProductVersion
     Workspace = $temp
     IdleGapMs = $idle.startGapMs
-    Cold = Get-JavaStartup @($navigation | Where-Object { $_.Index % 2 })
-    Warm = Get-JavaStartup @($navigation | Where-Object { !($_.Index % 2) })
-    CrossP95Ms = Get-JavaP95 $navigation.crossMs
 }
-foreach ($kind in 'navigation','manual','auto') {
-    $summary["${kind}Resources"] = Get-JavaResources $rows $kind
+$rows = @()
+if ($Suite -ne 'Completion') {
+    $warmup = Measure-JavaSession 0 navigation 'Runtime'
+    $seen = @($warmup.cache)
+    $navigation = foreach ($pair in 1..10) {
+        $project = Join-Path $temp "導覽 專案 $pair"
+        New-JavaSample $project
+        $first = 2 * $pair - 1
+        $cold = Measure-JavaSession $first navigation $classes[$first - 1]
+        if (!$cold.cache -or $cold.cache -in $seen) { throw '新專案沒有獨立的服務快取' }
+        $seen += $cold.cache
+        $warm = Measure-JavaSession ($first + 1) navigation $classes[$first]
+        if ($warm.cache -ne $cold.cache) { throw '沒有重用同一個服務快取' }
+        $cold
+        $warm
+    }
+    $rows += $navigation
+    $summary.Cold = Get-JavaStartup @($navigation | Where-Object { $_.Index % 2 })
+    $summary.Warm = Get-JavaStartup @($navigation | Where-Object { !($_.Index % 2) })
+    $summary.CrossP95Ms = Get-JavaP95 $navigation.crossMs
+    $summary.navigationResources = Get-JavaResources $navigation navigation
+    foreach ($group in 'definition','fresh','reuse') {
+        $summary[$group] = Get-JavaTiming $navigation $group
+    }
 }
-foreach ($group in @('definition','fresh','reuse') + @($limits.Keys)) {
-    $summary[$group] = Get-JavaTiming $rows $group
+if ($Suite -ne 'Navigation') {
+    $project = Join-Path $temp '補全 專案'
+    New-JavaSample $project
+    $completion = foreach ($index in 0..$rounds) {
+        Measure-JavaSession $index manual ''
+        Measure-JavaSession $index auto ''
+    }
+    $items = @($completion | Where-Object Index -GT 0)
+    $rows += $items
+    foreach ($kind in 'manual','auto') {
+        $summary["${kind}Resources"] = Get-JavaResources $items $kind
+    }
+    foreach ($group in $limits.Keys) {
+        $summary[$group] = Get-JavaTiming $items $group
+    }
 }
+if ($commit -ne (Get-JavaRevision)) { throw '受測版本有變動' }
 $summary.Samples = $rows
 $output = $summary | ConvertTo-Json -Depth 7
 [IO.File]::WriteAllText("$temp/summary.json", $output)

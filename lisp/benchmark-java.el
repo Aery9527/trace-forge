@@ -44,10 +44,27 @@
     (write-region data nil temp nil 'silent)
     (rename-file temp name)))
 
+(defun tf-bj-state ()
+  "在失敗時記錄目前分頁、插入點及補全視窗各項核對值。"
+  (let* ((editor (traceforge-workbench-editor-window))
+         (child (bound-and-true-p company-childframe--frame))
+         (live (frame-live-p child)))
+    (list :editor (eq (selected-window) editor)
+          :current (eq (current-buffer) (window-buffer))
+          :focus (frame-focus-state)
+          :editor-focus (and (window-live-p editor) (frame-focus-state (window-frame editor)))
+          :child-focus (and child live (frame-focus-state child))
+          :visible (and child live (frame-visible-p child))
+          :selection (bound-and-true-p company-selection)
+          :line (line-number-at-pos) :column (current-column) :end (eolp)
+          :text (thing-at-point 'line t)
+          :candidates (mapcar #'substring-no-properties (bound-and-true-p company-candidates)))))
+
 (defun tf-bj-finish (&optional failure)
-  "回報 FAILURE 或本輪結果，成功時等候量測端讀取行程尖峰工作集。"
+  "回報 FAILURE 或本輪結果，等候量測端讀取前景狀態或尖峰工作集。"
   (when tf-bj-timer (cancel-timer tf-bj-timer))
-  (let ((report (if failure (list :failure failure :stage (format "%s" tf-bj-stage))
+  (let ((report (if failure (list :failure failure :stage (format "%s" tf-bj-stage)
+                                   :state (format "%S" (tf-bj-state)))
                   (list :java (or tf-bj-java :null) :readyMs (or tf-bj-ready :null)
                         :diagMs (or tf-bj-diag :null) :crossMs (or tf-bj-cross :null)
                         :cache (if tf-bj-java (car traceforge-java-lsp--guards) :null)
@@ -55,10 +72,9 @@
                         :startupCollections tf-bj-start-cycles :startupGcMs tf-bj-start-gc
                         :samples (vconcat (reverse tf-bj-samples))))))
     (tf-bj-write tf-bj-report (json-serialize report)))
-  (unless failure
-    (let ((limit (+ (float-time) 8)) (ack (concat tf-bj-report ".ack")))
-      (while (and (< (float-time) limit) (not (file-exists-p ack)))
-        (sleep-for 0.02))))
+  (let ((limit (+ (float-time) 8)) (ack (concat tf-bj-report ".ack")))
+    (while (and (< (float-time) limit) (not (file-exists-p ack)))
+      (sleep-for 0.02)))
   (kill-emacs (if failure 1 0)))
 
 (defun tf-bj-tick ()
@@ -210,8 +226,7 @@
                  (equal (sort (mapcar #'tf-bj-method company-candidates) #'string<)
                         (and index tf-bj-labels))
                  (or (not index) (= index company-selection)))
-      (error "編輯區或候選不符 %s %S %S" tf-bj-stage index
-             (mapcar #'substring-no-properties company-candidates))))
+      (error "編輯區或候選不符 %s，預期選取 %S" tf-bj-stage index)))
   (when (and (memq tf-bj-stage '(firstManual firstAuto)) (zerop tf-bj-requests))
     (error "首次補全沒有發出查詢")))
 

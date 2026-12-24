@@ -646,6 +646,35 @@
   '("Go 工作區檢查中" "Go 語言服務連線中" "Go 語言服務未接管此文件" "未找到 gopls")
   "後端的檢查、連線與錯誤狀態。")
 
+(defvar traceforge-lsp-state-hook)
+
+(ert-deftest tf-la-state-change ()
+  "啟用、載入失敗與停用時可在通知中取得新狀態，隔離接收端錯誤。"
+  (tf-la tf-la-go
+    (let* (states (traceforge-lsp-directory nil)
+           (traceforge-lsp-state-hook
+            (list (lambda () (signal 'quit nil)) (lambda () (error "通知接收端測試"))
+                  (lambda () (push (with-current-buffer file (traceforge-lsp-server)) states)))))
+      (traceforge-lsp-mode 1)
+      (should (equal (car states) tf-la-preparing))
+      (tf-la-step)
+      (should (equal (car states) "Go 語言服務載入失敗"))
+      (traceforge-lsp-mode -1)
+      (should (equal (car states) "語言服務未啟用")))))
+
+(ert-deftest tf-la-state-forward ()
+  "只在啟用時轉送 Go 的狀態通知。"
+  (tf-la tf-la-go
+    (let* ((count 0) (traceforge-lsp-state-hook (list (lambda () (cl-incf count)))))
+      (traceforge-lsp-mode 1)
+      (setq count 0)
+      (run-hooks 'traceforge-go-lsp-state-hook)
+      (should (= count 1))
+      (traceforge-lsp-mode -1)
+      (setq count 0)
+      (run-hooks 'traceforge-go-lsp-state-hook)
+      (should (zerop count)))))
+
 (ert-deftest tf-la-server-type ()
   "其他格式與未加入工作台的 Go 文件不可查詢，缺少編輯套件時另行提示。"
   (tf-la tf-la-text

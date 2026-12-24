@@ -217,6 +217,71 @@
         (should (eq panel (tf-pr-open)))
         (should-not (get-buffer-window find))))))
 
+(defconst tf-pr-shift-rows '((1 3 :warning "B") (4 6 :warning "B") (7 9 :note "C") (10 12 :error "D"))
+  "四個依序排列的問題。")
+
+(ert-deftest tf-pr-shift-remove ()
+  "移除前一行後重報，選取仍在 B。"
+  (tf-pr
+    (tf-pr-report tf-pr-shift-rows)
+    (let ((panel (tf-pr-open)))
+      (execute-kbd-macro [down])
+      (execute-kbd-macro [escape])
+      (delete-region 1 4)
+      (tf-pr-report '((1 3 :warning "B") (4 6 :note "C") (7 9 :error "D")))
+      (tf-pr-sync)
+      (should (string-match-p "B.*1:1" (tf-pr-selected panel))))))
+
+(ert-deftest tf-pr-shift-insert ()
+  "在 B 起點換行又加入新問題，重新聚焦後重報仍選在 B。"
+  (tf-pr
+    (tf-pr-report tf-pr-shift-rows)
+    (let ((panel (tf-pr-open)))
+      (execute-kbd-macro [down])
+      (execute-kbd-macro [escape])
+      (goto-char 4)
+      (insert "\n")
+      (tf-pr-open)
+      (with-current-buffer file
+        (tf-pr-report '((1 3 :warning "B") (4 5 :note "新增") (5 7 :warning "B") (8 10 :note "C"))))
+      (tf-pr-sync)
+      (should (string-match-p "B.*3:1" (tf-pr-selected panel))))))
+
+(ert-deftest tf-pr-shift-other ()
+  "透過一般命令改選 C，刪除前文後重報仍選在 C。停止後不再追蹤。"
+  (tf-pr
+    (tf-pr-report tf-pr-shift-rows)
+    (let ((panel (tf-pr-open)))
+      (local-set-key [f19] (lambda () (interactive) (forward-line 2)))
+      (execute-kbd-macro [f19])
+      (should (string-match-p "C.*3:1" (tf-pr-selected panel)))
+      (with-current-buffer file
+        (delete-region 1 4)
+        (tf-pr-report '((1 3 :warning "B") (4 6 :note "C") (7 9 :error "D"))))
+      (tf-pr-sync)
+      (should (string-match-p "C.*2:1" (tf-pr-selected panel)))
+      (let ((marker traceforge-problems--marker))
+        (should (eq (marker-buffer marker) file))
+        (traceforge-problems-stop)
+        (should-not (marker-buffer marker))))))
+
+(ert-deftest tf-pr-shift-service ()
+  "沒有啟用 Flymake 也能收到啟動失敗的狀態。停止時解除訂閱。"
+  (tf-pr
+    (flymake-mode -1)
+    (setq tf-pr-reason "Go 語言服務準備中")
+    (let ((panel (tf-pr-open)))
+      (should (string-search "準備中" (tf-pr-text panel)))
+      (with-current-buffer file (setq tf-pr-reason "找不到 gopls.exe"))
+      (run-hooks 'traceforge-lsp-state-hook)
+      (tf-pr-sync)
+      (should (string-search "找不到 gopls.exe" (tf-pr-text panel)))
+      (should (eq (selected-window) (get-buffer-window panel)))
+      (should (eq (window-buffer editor) file))
+      (traceforge-problems-stop)
+      (should-not traceforge-problems--timer)
+      (should-not (memq #'traceforge-problems--schedule (default-value 'traceforge-lsp-state-hook))))))
+
 (ert-deftest tf-pr-updates ()
   "連續回報只更新一次，保留位置、等級和訊息相同的選取，移除後選鄰近列。"
   (tf-pr

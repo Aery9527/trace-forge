@@ -8,7 +8,18 @@
 (defvar traceforge-lsp--loaded nil "兩個 Go 模組是否已從指定位置載入。")
 (defvar traceforge-lsp--timer nil "下一次處理分頁的計時器。")
 (defvar traceforge-lsp-mode)
+(defvar traceforge-lsp-state-hook nil "通知工作台重新核對分頁的服務狀態。")
 
+(defun traceforge-lsp--notify (receiver)
+  "通知 RECEIVER 重新核對狀態，失敗時讓其他接收者繼續。"
+  (condition-case err
+      (funcall receiver)
+    ((error quit) (message "語言服務狀態通知失敗。%s" (error-message-string err))))
+  nil)
+
+(defun traceforge-lsp--state-changed ()
+  "在狀態更新後通知接收者，不要求服務已接管文件。"
+  (run-hook-wrapped 'traceforge-lsp-state-hook #'traceforge-lsp--notify))
 
 (declare-function traceforge-go-lsp-server "traceforge-go-lsp")
 (declare-function traceforge-go-lsp-start "traceforge-go-lsp")
@@ -91,7 +102,8 @@
         (setq traceforge-lsp--checked (cons traceforge-lsp--round buffer-file-name))
         (condition-case err
             (traceforge-go-lsp-start)
-          (error (message "無法啟動 Go 語言服務。%s" (error-message-string err))))))))
+          (error (message "無法啟動 Go 語言服務。%s" (error-message-string err))))
+        (traceforge-lsp--state-changed)))))
 
 (defvar traceforge-lsp--libraries '(ert diff-mode flymake eglot)
   "首次需要 Go 服務時依序載入的內建套件。")
@@ -122,6 +134,7 @@
           (traceforge-lsp--step candidates)
         (error
          (setq traceforge-lsp--failed t)
+         (traceforge-lsp--state-changed)
          (message "無法載入 Go 語言服務。%s" (error-message-string err)))))))
 
 (defun traceforge-lsp--cancel ()
@@ -162,6 +175,7 @@
   (traceforge-lsp--cancel)
   (setq traceforge-lsp--round (make-symbol "lsp")
         traceforge-lsp--failed nil)
+  (traceforge-lsp--state-changed)
   (traceforge-lsp--schedule))
 
 (defun traceforge-lsp--renamed ()
@@ -192,6 +206,8 @@
   (add-hook 'traceforge-trust-ui-session-hook #'traceforge-lsp--trust)
   (add-hook 'traceforge-trust-changed-hook #'traceforge-lsp--trust 90)
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-lsp--stop -90)
+  (add-hook 'traceforge-go-lsp-state-hook #'traceforge-lsp--state-changed)
+  (traceforge-lsp--state-changed)
   (traceforge-lsp--schedule))
 
 (defun traceforge-lsp--disable ()
@@ -205,8 +221,11 @@
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-lsp--trust)
   (remove-hook 'traceforge-trust-changed-hook #'traceforge-lsp--trust)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-lsp--stop)
+  (remove-hook 'traceforge-go-lsp-state-hook #'traceforge-lsp--state-changed)
   (traceforge-lsp--cancel)
-  (when traceforge-lsp--loaded (traceforge-go-lsp-stop)))
+  (unwind-protect
+      (when traceforge-lsp--loaded (traceforge-go-lsp-stop))
+    (traceforge-lsp--state-changed)))
 
 (define-minor-mode traceforge-lsp-mode
   "在工作台中隨分頁狀態及信任選擇啟動語言服務。"

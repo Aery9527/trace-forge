@@ -2,6 +2,7 @@
 (require 'traceforge-workbench)
 (require 'traceforge-actions)
 (require 'traceforge-trust-ui)
+(require 'traceforge-lsp)
 (require 'flymake)
 (require 'hl-line)
 
@@ -10,6 +11,8 @@
 (defvar traceforge-problems--state nil "在來源分頁查詢無結果原因的函式。")
 (defvar traceforge-problems--timer nil "合併診斷回報、分頁及服務狀態變更的計時器。")
 (defvar-local traceforge-problems--keys nil "工具窗目前採用的複製快捷鍵。")
+(defvar-local traceforge-problems--tracked nil "目前追蹤的選取列所屬診斷。")
+(defvar-local traceforge-problems--marker nil "用於比對新回報的選取位置，不供定位或複製。")
 
 (defun traceforge-problems--window ()
   "只在工具窗可見時回傳其窗格。"
@@ -116,12 +119,36 @@
             (or (traceforge-problems--ordered items)
                 (traceforge-problems--empty))))))))
 
-(defun traceforge-problems--index (rows)
-  "在更新後的 ROWS 找回相同診斷，否則保留最接近的選取列。"
+(defun traceforge-problems--untrack ()
+  "解除選取列的位置追蹤。"
+  (when traceforge-problems--marker (set-marker traceforge-problems--marker nil))
+  (setq traceforge-problems--tracked nil traceforge-problems--marker nil))
+
+(defun traceforge-problems--track ()
+  "依命令或更新後的實際選取列，追蹤原診斷隨編輯移動的位置。"
+  (let ((overlay (get-text-property (line-beginning-position) 'tf-problem)))
+    (unless (eq overlay traceforge-problems--tracked)
+      (traceforge-problems--untrack)
+      (when (and overlay (overlay-buffer overlay))
+        (setq traceforge-problems--tracked overlay
+              traceforge-problems--marker (make-marker))
+        (set-marker-insertion-type traceforge-problems--marker t)
+        (set-marker traceforge-problems--marker (overlay-start overlay) (overlay-buffer overlay))))))
+
+(defun traceforge-problems--selection ()
+  "診斷已由新回報取代時，用追蹤位置比對同一筆選取。"
   (let* ((position (line-beginning-position))
          (overlay (get-text-property position 'tf-problem))
-         (key (if (and overlay (overlay-buffer overlay)) (traceforge-problems--key overlay)
-                (get-text-property position 'tf-key))))
+         (key (get-text-property position 'tf-key)))
+    (cond ((and overlay (overlay-buffer overlay)) (traceforge-problems--key overlay))
+          ((and overlay (eq overlay traceforge-problems--tracked)
+                (eq (marker-buffer traceforge-problems--marker) flymake--diagnostics-buffer-source))
+           (cons (marker-position traceforge-problems--marker) (cdr key)))
+          (t key))))
+
+(defun traceforge-problems--index (rows)
+  "在更新後的 ROWS 找回相同診斷，否則保留最接近的選取列。"
+  (let ((key (traceforge-problems--selection)))
     (or (cl-position key rows :key (lambda (row) (get-text-property 0 'tf-key row)) :test #'equal)
         (min (1- (line-number-at-pos)) (1- (length rows))))))
 
@@ -142,6 +169,7 @@
       (goto-char (point-min))
       (forward-line index)
       (set-window-point window (point))
+      (traceforge-problems--track)
       (unless same (set-window-start window (point-min)))
       (hl-line-highlight)
       (set-buffer-modified-p nil))))
@@ -251,6 +279,8 @@
 (defun traceforge-problems--release ()
   "移除通知並停止未完成的更新。"
   (traceforge-problems--cancel)
+  (traceforge-problems--untrack)
+  (remove-hook 'traceforge-lsp-state-hook #'traceforge-problems--schedule)
   (remove-hook 'flymake-mode-hook #'traceforge-problems--schedule)
   (remove-hook 'eglot-managed-mode-hook #'traceforge-problems--schedule)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-problems--schedule)
@@ -269,7 +299,9 @@
                 header-line-format nil mode-line-format nil)
     (face-remap-add-relative 'default 'traceforge-workbench-panel)
     (hl-line-mode 1)
+    (add-hook 'post-command-hook #'traceforge-problems--track nil t)
     (add-hook 'kill-buffer-hook #'traceforge-problems--release nil t))
+  (add-hook 'traceforge-lsp-state-hook #'traceforge-problems--schedule)
   (add-hook 'flymake-mode-hook #'traceforge-problems--schedule)
   (add-hook 'eglot-managed-mode-hook #'traceforge-problems--schedule)
   (add-hook 'traceforge-trust-ui-session-hook #'traceforge-problems--schedule)

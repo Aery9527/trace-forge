@@ -692,6 +692,32 @@
   (should (= 1 (length tf-gl-calls)))
   (tf-gl-stopped))
 
+(defvar traceforge-go-lsp-state-hook)
+
+(ert-deftest tf-gl-state-check ()
+  "工作區拒絕後可從通知取得原因。"
+  (tf-gl
+    (let* (states
+           (traceforge-go-lsp-state-hook
+            (list (lambda () (push (with-current-buffer file (traceforge-go-lsp-server)) states)))))
+      (setq tf-gl-reply 'delay)
+      (traceforge-go-lsp-start)
+      (funcall (car tf-gl-requests) nil tf-gl-reason)
+      (should (equal (car states) tf-gl-reason))
+      (should-not tf-gl-calls))))
+
+(ert-deftest tf-gl-state-rejected ()
+  "連線開始與初始化遭拒皆有通知，異常的接收端不妨礙清理。"
+  (tf-gl
+    (let* (states
+           (traceforge-go-lsp-state-hook
+            (list (lambda () (error "通知接收端測試"))
+                  (lambda () (signal 'quit nil))
+                  (lambda () (push (with-current-buffer file (traceforge-go-lsp-server)) states)))))
+      (tf-gl-failure "refuse")
+      (should (member "Go 語言服務連線中" states))
+      (should (string-search "測試拒絕初始化" (car states))))))
+
 (ert-deftest tf-gl-failed-start ()
   "建立行程失敗保留提示。"
   (tf-gl

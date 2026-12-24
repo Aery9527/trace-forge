@@ -14,6 +14,14 @@
 (defvar traceforge-go-lsp--links nil "仍有效的 Go 連線，包含正在握手的連線。")
 (defvar traceforge-go-lsp--requests nil "以文件為鍵，保留最後一次尚未回報的要求。")
 (defvar-local traceforge-go-lsp--problem nil "目前分頁的最近一次失敗原因。")
+(defvar traceforge-go-lsp-state-hook nil "工作區檢查或 Go 連線狀態改變後的通知。")
+
+(defun traceforge-go-lsp--notify (receiver)
+  "通知 RECEIVER 重新查詢分頁，失敗時讓其他接收者繼續。"
+  (condition-case err
+      (funcall receiver)
+    ((error quit) (message "Go 服務狀態通知失敗。%s" (error-message-string err))))
+  nil)
 
 (defun traceforge-go-lsp--owner ()
   "取得曾核准目前文件且仍在使用的連線。"
@@ -49,7 +57,8 @@
         (condition-case err
             (if reason (traceforge-go-lsp--fail reason)
               (traceforge-go-lsp--join tools (nth 2 request)))
-          (error (traceforge-go-lsp--fail (error-message-string err))))))))
+          (error (traceforge-go-lsp--fail (error-message-string err))))
+        (run-hook-wrapped 'traceforge-go-lsp-state-hook #'traceforge-go-lsp--notify)))))
 
 (defconst traceforge-go-lsp--settings
   '("PATHEXT=.EXE" "NoDefaultCurrentDirectoryInExePath=1"
@@ -312,6 +321,7 @@
         (with-current-buffer (car pair)
           (when (and (equal buffer-file-name (cdr pair)) (not (traceforge-go-lsp--owner)))
             (setq traceforge-go-lsp--problem reason)))))
+    (run-hook-wrapped 'traceforge-go-lsp-state-hook #'traceforge-go-lsp--notify)
     (message "Go  %s" reason)))
 
 (defun traceforge-go-lsp--cleanup (server)
@@ -357,7 +367,8 @@
   "只將尚未停止的 SERVER 標示為已連線。"
   (when-let* ((link (traceforge-go-lsp--lookup server)))
     (traceforge-go-lsp--disarm link)
-    (setf (traceforge-go-link-ready link) t)))
+    (setf (traceforge-go-link-ready link) t)
+    (run-hook-wrapped 'traceforge-go-lsp-state-hook #'traceforge-go-lsp--notify)))
 
 (defun traceforge-go-lsp--spawn (link tools server)
   "只允許 LINK 以核准的 TOOLS 為 SERVER 建立一次行程。"

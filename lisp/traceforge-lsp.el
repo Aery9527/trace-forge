@@ -49,6 +49,7 @@
   "支援的來源檔與各語言公開介面。列出名稱不會載入模組。")
 
 (defvar native-comp-jit-compilation)
+(defvar traceforge-lsp--loading nil "正在載入模組或套件時，延後其他計時器的載入要求。")
 
 (defconst traceforge-lsp--delay 0.2 "等候編輯分頁穩定的秒數。")
 (defconst traceforge-lsp--interval 0.5 "處理其他未儲存分頁前等候的秒數。")
@@ -79,6 +80,7 @@
 (defun traceforge-lsp--load-files (lang)
   "只有 LANG 的模組全部載入後才登記為可用。"
   (let ((native-comp-jit-compilation nil)
+        (traceforge-lsp--loading t)
         (directory traceforge-lsp-directory))
     (unless (and (stringp directory) (file-name-absolute-p directory))
       (user-error "未指定語言服務模組目錄"))
@@ -159,18 +161,29 @@
 (defvar traceforge-lsp--libraries '(ert diff-mode flymake eglot)
   "首次需要語言服務時依序載入的內建套件。")
 
-(defun traceforge-lsp--preload (library)
-  "載入 LIBRARY 後讓事件迴圈處理輸入，下次再核對分頁與信任。"
-  (let ((native-comp-jit-compilation nil))
-    (require library))
+(defun traceforge-lsp--require (library)
+  "載入 LIBRARY 期間停用背景原生編譯。"
+  (let ((native-comp-jit-compilation nil)
+        (traceforge-lsp--loading t))
+    (require library)))
+
+(defun traceforge-lsp--preload ()
+  "需要讓出事件迴圈時回傳非 nil。每次最多載入一個套件。"
+  (or traceforge-lsp--loading
+      (when-let* ((library (seq-find (lambda (item) (not (featurep item))) traceforge-lsp--libraries)))
+        (traceforge-lsp--require library)
+        t)))
+
+(defun traceforge-lsp--continue ()
+  "讓事件迴圈處理輸入，分頁仍有效時再繼續。"
   (when (and (not traceforge-lsp--timer) (traceforge-lsp--active-p))
     (setq traceforge-lsp--timer (run-at-time 0.03 nil #'traceforge-lsp--tick))))
 
 (defun traceforge-lsp--step (buffer lang)
   "載入下一個內建套件或為 BUFFER 啟動 LANG，載入錯誤只停用該語言。"
   (condition-case err
-      (if-let* ((library (seq-find (lambda (item) (not (featurep item))) traceforge-lsp--libraries)))
-          (traceforge-lsp--preload library)
+      (if (traceforge-lsp--preload)
+          (traceforge-lsp--continue)
         (traceforge-lsp--start buffer lang))
     (error
      (push lang traceforge-lsp--failed)
@@ -226,6 +239,7 @@
 (defun traceforge-lsp--reset ()
   "放棄原來的排程，讓仍受信任的分頁重新要求服務。"
   (traceforge-lsp--cancel)
+  (traceforge-lsp--cancel-preparation)
   (setq traceforge-lsp--round (make-symbol "lsp")
         traceforge-lsp--failed nil)
   (traceforge-lsp--state-changed)
@@ -246,6 +260,7 @@
 (defun traceforge-lsp--trust ()
   "信任識別子或位置變更時，立即停止原服務再核對所有分頁。"
   (traceforge-lsp--cancel)
+  (traceforge-lsp--cancel-preparation)
   (unwind-protect
       (traceforge-lsp--stop-services traceforge-lsp--loaded)
     (traceforge-lsp--reset)))
@@ -253,6 +268,120 @@
 (defun traceforge-lsp--stop ()
   "在工作台停用前撤回服務。"
   (traceforge-lsp-mode -1))
+
+(cl-defstruct traceforge-lsp-task
+  "手動要求的原分頁及信任期間。只有非同步準備需要回呼及計時器。"
+  buffer file round session language callback timer)
+
+(defun traceforge-lsp--java (buffer)
+  "取得仍可提出 Java 要求的 BUFFER 的語言規格。"
+  (when (and (traceforge-lsp--active-p) (memq buffer (traceforge-workbench-tabs)))
+    (with-current-buffer buffer
+      (when-let* (((eq major-mode 'java-mode))
+                  ((traceforge-lsp--inside-p))
+                  (lang (traceforge-lsp--language buffer-file-name))
+                  ((eq major-mode (traceforge-language-mode lang))))
+        lang))))
+
+(defun traceforge-lsp--task (buffer &optional callback)
+  "核對 BUFFER 並保留本次要求的上下文和 CALLBACK。"
+  (let ((lang (traceforge-lsp--java buffer)))
+    (unless lang (user-error "請在已信任且啟用語言服務的專案中開啟 Java 來源檔"))
+    (make-traceforge-lsp-task :buffer buffer :file (buffer-file-name buffer) :language lang
+                              :round traceforge-lsp--round :session (traceforge-trust-ui-session)
+                              :callback callback)))
+
+(defvar traceforge-lsp--preparing nil "目前正在準備模組的手動要求。")
+
+(defun traceforge-lsp--valid-p (task)
+  "只有原分頁、路徑、信任期間及輪次都符合時才繼續 TASK。"
+  (let ((buffer (traceforge-lsp-task-buffer task)))
+    (and (eq traceforge-lsp--round (traceforge-lsp-task-round task))
+         (eq (traceforge-trust-ui-session) (traceforge-lsp-task-session task))
+         (eq (traceforge-lsp--java buffer) (traceforge-lsp-task-language task))
+         (equal (buffer-file-name buffer) (traceforge-lsp-task-file task)))))
+
+(defun traceforge-lsp--cancel-preparation ()
+  "解除手動要求，不影響自動排程。"
+  (when-let* ((task traceforge-lsp--preparing))
+    (setq traceforge-lsp--preparing nil)
+    (cancel-timer (traceforge-lsp-task-timer task))))
+
+(defun traceforge-lsp--deliver (task)
+  "先釋放等待位置，再於 TASK 原分頁內交付結果。"
+  (when (eq task traceforge-lsp--preparing)
+    (setq traceforge-lsp--preparing nil)
+    (when (traceforge-lsp--valid-p task)
+      (with-current-buffer (traceforge-lsp-task-buffer task)
+        (funcall (traceforge-lsp-task-callback task))))))
+
+(defun traceforge-lsp--prepare-error (task err)
+  "只有 TASK 仍在載入時才將 ERR 記為模組載入失敗。"
+  (if (not (eq task traceforge-lsp--preparing))
+      (message "執行 Java 操作失敗。%s" (error-message-string err))
+    (traceforge-lsp--cancel-preparation)
+    (cl-pushnew (traceforge-lsp-task-language task) traceforge-lsp--failed)
+    (traceforge-lsp--state-changed)
+    (message "無法載入 Java 語言服務。%s" (error-message-string err))))
+
+(defun traceforge-lsp--load-step (task)
+  "為 TASK 載入一個套件，或在套件齊備後載入模組。"
+  (let ((lang (traceforge-lsp-task-language task)))
+    (if (traceforge-lsp--preload)
+        (when (eq task traceforge-lsp--preparing)
+          (setf (traceforge-lsp-task-timer task) (run-at-time 0.03 nil #'traceforge-lsp--prepare task)))
+      (traceforge-lsp--load lang)
+      (when (and (eq task traceforge-lsp--preparing) (memq lang traceforge-lsp--failed))
+        (setq traceforge-lsp--failed (delq lang traceforge-lsp--failed))
+        (traceforge-lsp--state-changed))
+      (traceforge-lsp--deliver task))))
+
+(defun traceforge-lsp--prepare (task)
+  "只為仍有效的 TASK 準備模組。"
+  (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))))
+    (cond
+     ((not (eq task traceforge-lsp--preparing)) nil)
+     ((not (traceforge-lsp--valid-p task)) (traceforge-lsp--cancel-preparation))
+     (t
+      (condition-case err
+          (traceforge-lsp--load-step task)
+        ((error quit) (traceforge-lsp--prepare-error task err)))))))
+
+(defun traceforge-lsp-prepare-java (buffer callback)
+  "為 BUFFER 準備 Java 模組，再於原分頁執行 CALLBACK。"
+  (unless (functionp callback) (user-error "請提供接收 Java 準備結果的函式"))
+  (when traceforge-lsp--preparing (user-error "正在準備 Java 模組"))
+  (let ((task (traceforge-lsp--task buffer callback)))
+    (setf (traceforge-lsp-task-timer task) (run-at-time 0 nil #'traceforge-lsp--prepare task))
+    (setq traceforge-lsp--preparing task))
+  nil)
+
+(defun traceforge-lsp--clear-language (lang)
+  "清除所有 LANG 分頁的檢查記錄。"
+  (dolist (tab (traceforge-workbench-tabs))
+    (with-current-buffer tab
+      (when (eq lang (traceforge-lsp--language buffer-file-name))
+        (setq traceforge-lsp--checked nil)))))
+
+(defun traceforge-lsp--stop-java (lang)
+  "停止 LANG 後清除其分頁記錄。失敗時保留記錄並回傳 nil。"
+  (condition-case err
+      (progn
+        (funcall (traceforge-language-stop lang))
+        (traceforge-lsp--clear-language lang)
+        t)
+    ((error quit) (message "無法停止 Java 語言服務。%s" (error-message-string err)) nil)))
+
+(defun traceforge-lsp-restart-java (buffer)
+  "只重啟 Java，優先檢查 BUFFER。"
+  (let* ((task (traceforge-lsp--task buffer))
+         (lang (traceforge-lsp-task-language task)))
+    (unless (memq lang traceforge-lsp--loaded) (user-error "請先準備 Java 模組"))
+    (let ((stopped (traceforge-lsp--stop-java lang)))
+      (traceforge-lsp--state-changed)
+      (when (and stopped (traceforge-lsp--valid-p task))
+        (traceforge-lsp--start buffer lang)
+        (traceforge-lsp--schedule)))))
 
 (defun traceforge-lsp--enable ()
   "以現有分頁與目前信任選擇開始第一輪檢查。"
@@ -275,6 +404,7 @@
 (defun traceforge-lsp--disable ()
   "停止自動檢查與已載入的服務。"
   (setq traceforge-lsp--round nil traceforge-lsp--shown nil)
+  (traceforge-lsp--cancel-preparation)
   (remove-hook 'window-buffer-change-functions #'traceforge-lsp--display)
   (remove-hook 'first-change-hook #'traceforge-lsp--edit)
   (remove-hook 'after-change-major-mode-hook #'traceforge-lsp--changed)

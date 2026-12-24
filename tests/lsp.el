@@ -1135,6 +1135,394 @@
   "Java 啟動失敗不阻擋背景 Go 與 Python 分頁。"
   (tf-la-java-background 'start))
 
+(defconst tf-la-pom "pom.xml" "沒有語言服務的 Maven 分頁。")
+(defconst tf-la-helper "Helper.java" "第二份 Java 來源檔。")
+
+(defmacro tf-la-manual (&rest body)
+  "焦點留在 POM，背景保留尚未啟動的 Java 文件。"
+  (declare (indent 0))
+  `(tf-la-three tf-la-java
+     (let ((pom (tf-la-open root tf-la-pom)))
+       (traceforge-lsp-mode 1)
+       ,@body)))
+
+(defun tf-la-focus (buffer)
+  "確認焦點和編輯區仍在 BUFFER。"
+  (should (eq (current-buffer) buffer))
+  (should (eq (selected-window) (traceforge-workbench-editor-window)))
+  (should (eq (window-buffer) buffer)))
+
+(defun tf-la-prepare (buffer)
+  "準備 BUFFER 的模組，確認在原文件非同步交付一次。"
+  (let (calls)
+    (should-not (traceforge-lsp-prepare-java buffer (lambda () (push (current-buffer) calls))))
+    (should-not calls)
+    (tf-la-wait)
+    (should (equal calls (list buffer)))))
+
+(ert-deftest tf-la-explicit-background ()
+  "只準備未修改的背景分頁，不變更焦點或要求服務。"
+  (tf-la-manual
+    (tf-la-prepare file)
+    (should (equal (reverse tf-la-loads)
+                   (mapcar (lambda (name) (list (expand-file-name name traceforge-lsp-directory) nil))
+                           tf-la-java-files)))
+    (should-not tf-la-starts)
+    (tf-la-focus pom)))
+
+(ert-deftest tf-la-explicit-loaded ()
+  "已載入的分頁仍非同步回呼，不重載也不重啟。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (let ((loads tf-la-loads))
+      (tf-la-prepare file)
+      (should (eq loads tf-la-loads))
+      (should (equal tf-la-starts (list tf-la-java))))))
+
+(ert-deftest tf-la-explicit-busy ()
+  "同時只能準備一次，在回呼中則可提出下一次。"
+  (tf-la-manual
+    (let ((count 0))
+      (traceforge-lsp-prepare-java
+       file (lambda ()
+              (cl-incf count)
+              (traceforge-lsp-prepare-java file (lambda () (cl-incf count)))))
+      (should-error (traceforge-lsp-prepare-java file #'ignore) :type 'user-error)
+      (tf-la-wait)
+      (should (= count 2))
+      (should-not tf-la-starts))))
+
+(ert-deftest tf-la-explicit-stale-closed ()
+  "分頁關閉後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (traceforge-workbench-close file)
+      (tf-la-wait)
+      (should-not called)
+      (should-not tf-la-loads))))
+
+(ert-deftest tf-la-explicit-stale-renamed ()
+  "改為其他 Java 檔名後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (with-current-buffer file (set-visited-file-name (expand-file-name tf-la-helper root) t))
+      (tf-la-wait)
+      (should-not called)
+      (should (buffer-modified-p file))
+      (should (equal tf-la-starts (list tf-la-helper))))))
+
+(ert-deftest tf-la-explicit-stale-mode ()
+  "切換為純文字後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (with-current-buffer file (fundamental-mode))
+      (tf-la-wait)
+      (should-not called)
+      (should-not tf-la-loads))))
+
+(ert-deftest tf-la-explicit-stale-revoke ()
+  "撤銷信任後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (tf-la-trust root 'preview)
+      (tf-la-wait)
+      (should-not called)
+      (should-not tf-la-loads))))
+
+(ert-deftest tf-la-explicit-stale-disable ()
+  "停用語言服務後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (traceforge-lsp-mode -1)
+      (tf-la-wait)
+      (should-not called)
+      (should-not tf-la-loads))))
+
+(ert-deftest tf-la-explicit-stale-reset ()
+  "其他分頁改名而進入新一輪檢查後不執行原回呼。"
+  (tf-la-manual
+    (let (called)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (set-visited-file-name (expand-file-name tf-la-text root) t)
+      (tf-la-wait)
+      (should-not called)
+      (should-not tf-la-loads))))
+
+(ert-deftest tf-la-explicit-reject-invalid ()
+  "回呼並非函式時拒絕準備。"
+  (tf-la-manual
+    (should-error (traceforge-lsp-prepare-java file nil) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-non-java ()
+  "非 Java 分頁時拒絕準備。"
+  (tf-la-manual
+    (should-error (traceforge-lsp-prepare-java pom #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-outside ()
+  "專案外 Java 分頁時拒絕準備。"
+  (tf-la-manual
+    (tf-la-open (tf-la-outside) tf-la-java)
+    (should-error (traceforge-lsp-prepare-java (current-buffer) #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-trust ()
+  "預覽模式時拒絕準備。"
+  (tf-la-manual
+    (tf-la-trust root 'preview)
+    (should-error (traceforge-lsp-prepare-java file #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-off ()
+  "自動啟動已關閉時拒絕準備。"
+  (tf-la-manual
+    (setq traceforge-lsp-auto-start nil)
+    (should-error (traceforge-lsp-prepare-java file #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-inactive ()
+  "停用模式時拒絕準備。"
+  (tf-la-manual
+    (traceforge-lsp-mode -1)
+    (should-error (traceforge-lsp-prepare-java file #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(ert-deftest tf-la-explicit-reject-wrong-mode ()
+  "Java 未啟用編輯模式時拒絕準備。"
+  (tf-la-manual
+    (with-current-buffer file (fundamental-mode))
+    (should-error (traceforge-lsp-prepare-java file #'ignore) :type 'user-error)
+    (should-not tf-la-loads)))
+
+(defmacro tf-la-report (&rest body)
+  "執行 BODY，確認模擬的錯誤有提示。"
+  (declare (indent 0))
+  `(let ((original (symbol-function 'message)) found)
+     (cl-letf (((symbol-function 'message)
+                (lambda (&rest args)
+                  (when (and (car args) (string-search tf-la-failure (apply #'format args)))
+                    (setq found t))
+                  (apply original args))))
+       ,@body)
+     (should found)))
+
+(ert-deftest tf-la-explicit-libraries ()
+  "逐步載入內建套件，自動排程與手動準備不重複載入。"
+  (tf-la-manual
+    (let ((traceforge-lsp--libraries tf-la-group)
+          (load-path (cons traceforge-lsp-directory load-path))
+          (tf-la-sequence nil) done)
+      (unwind-protect
+          (progn
+            (dolist (library tf-la-group)
+              (tf-la-write (expand-file-name (concat (symbol-name library) ".el") traceforge-lsp-directory)
+                           (format "(push '%s tf-la-sequence)\n(provide '%s)\n" library library)))
+            (tf-la-open root tf-la-go)
+            (redisplay t)
+            (traceforge-lsp-prepare-java file (lambda () (setq done (current-buffer))))
+            (should-not (or done tf-la-sequence tf-la-loads))
+            (tf-la-step)
+            (should (equal tf-la-sequence (list (car tf-la-group))))
+            (tf-la-wait)
+            (should (eq done file))
+            (should (equal tf-la-sequence (reverse tf-la-group)))
+            (should (equal tf-la-starts (list tf-la-go)))
+            (should (= 5 (length tf-la-loads))))
+        (setq features (seq-difference features tf-la-group))))))
+
+(ert-deftest tf-la-explicit-retry ()
+  "Java 載入失敗可再次準備，完成後自動啟動能再處理。"
+  (tf-la-manual
+    (tf-la-broken-module tf-la-java-files)
+    (let (called)
+      (tf-la-report
+        (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+        (tf-la-wait))
+      (should-not called))
+    (with-current-buffer file
+      (should (equal (traceforge-lsp-server) "Java 語言服務載入失敗")))
+    (let ((tf-la-files tf-la-java-files)) (tf-la-fake traceforge-lsp-directory))
+    (tf-la-prepare file)
+    (should-not tf-la-starts)
+    (traceforge-workbench-open (buffer-file-name file))
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-java)))))
+
+(ert-deftest tf-la-explicit-callback-error ()
+  "回呼錯誤有提示，不會停用其他語言或讓準備要求卡住。"
+  (tf-la-manual
+    (tf-la-open root tf-la-go)
+    (tf-la-report
+      (traceforge-lsp-prepare-java file (lambda () (error "%s" tf-la-failure)))
+      (tf-la-wait))
+    (should (equal tf-la-starts (list tf-la-go)))
+    (tf-la-open root tf-la-python)
+    (tf-la-prepare file)
+    (should (equal tf-la-starts (list tf-la-python tf-la-go)))))
+
+(ert-deftest tf-la-explicit-restart-first ()
+  "POM 仍有焦點時立即為指定文件啟動一次。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (let ((pom (tf-la-open root tf-la-pom)))
+      (traceforge-lsp-restart-java file)
+      (should (= tf-la-java-stops 1))
+      (should (equal tf-la-starts (list tf-la-java tf-la-java)))
+      (tf-la-focus pom)
+      (traceforge-workbench-open (buffer-file-name file))
+      (tf-la-wait)
+      (should (= (length tf-la-starts) 2))
+      (should (eq (traceforge-lsp-server) 'java-server)))))
+
+(ert-deftest tf-la-explicit-restart-pending ()
+  "已送出的工作區檢查要先取消，再提出新要求。"
+  (tf-la-three tf-la-java
+    (let (events pending)
+      (cl-letf (((symbol-function 'traceforge-java-lsp-start)
+                 (lambda ()
+                   (push (if pending 'overlap 'start) events)
+                   (setq pending (make-symbol "查詢"))))
+                ((symbol-function 'traceforge-java-lsp-stop)
+                 (lambda () (push 'cancel events) (setq pending nil))))
+        (tf-la-enable)
+        (let ((old pending))
+          (should old)
+          (traceforge-lsp-restart-java file)
+          (should (equal events '(start cancel start)))
+          (should pending)
+          (should-not (eq pending old)))))))
+
+(ert-deftest tf-la-explicit-restart-unloaded ()
+  "尚未載入模組時拒絕，不停止也不啟動。"
+  (tf-la-manual
+    (should-error (traceforge-lsp-restart-java file) :type 'user-error)
+    (should (zerop tf-la-java-stops))
+    (should-not (or tf-la-loads tf-la-starts))))
+
+(ert-deftest tf-la-explicit-restart-wrong ()
+  "拒絕不適用的分頁，原有 Java 服務保持可用。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (let ((pom (tf-la-open root tf-la-pom)))
+      (should-error (traceforge-lsp-restart-java pom) :type 'user-error)
+      (should (zerop tf-la-java-stops))
+      (with-current-buffer file (should (eq (traceforge-lsp-server) 'java-server))))))
+
+(ert-deftest tf-la-explicit-restart-close ()
+  "停止時分頁已關閉，不再要求服務。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (tf-la-open root tf-la-pom)
+    (cl-letf (((symbol-function 'traceforge-java-lsp-stop)
+               (lambda () (traceforge-workbench-close file))))
+      (traceforge-lsp-restart-java file))
+    (should-not (memq file (traceforge-workbench-tabs)))
+    (should (equal tf-la-starts (list tf-la-java)))))
+
+(ert-deftest tf-la-explicit-restart-notification ()
+  "重啟期間的通知可使原要求失效。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (tf-la-open root tf-la-pom)
+    (let ((traceforge-lsp-state-hook
+           (list (lambda ()
+                   (when (memq file (traceforge-workbench-tabs))
+                     (traceforge-workbench-close file))))))
+      (traceforge-lsp-restart-java file))
+    (should-not (memq file (traceforge-workbench-tabs)))
+    (should (equal tf-la-starts (list tf-la-java)))))
+
+(ert-deftest tf-la-explicit-restart-only ()
+  "只停止 Java 並重設其記錄，未儲存的另一份 Java 依一般排程再次要求。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (let* ((go (tf-la-open root tf-la-go))
+           (python (progn (tf-la-wait) (tf-la-open root tf-la-python)))
+           (peer (progn (tf-la-wait) (tf-la-open root tf-la-helper))))
+      (insert "// 改動")
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-helper tf-la-python tf-la-go tf-la-java)))
+      (tf-la-open root tf-la-pom)
+      (setq tf-la-starts nil)
+      (traceforge-lsp-restart-java file)
+      (should (equal tf-la-starts (list tf-la-java)))
+      (with-current-buffer peer
+        (should (equal (traceforge-lsp-server) "Java 語言服務準備中")))
+      (cl-letf (((symbol-function 'traceforge-go-lsp-server) (lambda () 'go-server)))
+        (with-current-buffer go (should (eq (traceforge-lsp-server) 'go-server))))
+      (with-current-buffer python (should (eq (traceforge-lsp-server) 'python-server)))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-helper tf-la-java)))
+      (should (= tf-la-java-stops 1))
+      (should (zerop tf-la-stops))
+      (should (zerop tf-la-python-stops)))))
+
+(defun tf-la-restart-error (function)
+  "Java 重啟在 FUNCTION 失敗時須通報，且不停止其他語言。"
+  (tf-la-three tf-la-java
+    (tf-la-enable)
+    (tf-la-open root tf-la-pom)
+    (let* ((events 0) (traceforge-lsp-state-hook (list (lambda () (cl-incf events)))))
+      (cl-letf (((symbol-function function) (lambda () (error "%s" tf-la-failure))))
+        (tf-la-report (traceforge-lsp-restart-java file)))
+      (should (> events 0))
+      (should (equal tf-la-starts (list tf-la-java)))
+      (should (zerop tf-la-stops))
+      (should (zerop tf-la-python-stops)))))
+
+(ert-deftest tf-la-explicit-restart-stop-error ()
+  "停止失敗不要求新服務。"
+  (tf-la-restart-error 'traceforge-java-lsp-stop))
+
+(ert-deftest tf-la-explicit-restart-start-error ()
+  "啟動失敗仍需提示及通知。"
+  (tf-la-restart-error 'traceforge-java-lsp-start))
+
+(ert-deftest tf-la-explicit-yield ()
+  "手動準備每次只載入一個套件，兩次之間撤銷信任就停下。"
+  (tf-la-manual
+    (let ((traceforge-lsp--libraries tf-la-group)
+          (load-path (cons traceforge-lsp-directory load-path))
+          (tf-la-sequence nil) called)
+      (unwind-protect
+          (progn
+            (tf-la-write (expand-file-name "tf-la-one.el" traceforge-lsp-directory)
+                         (concat "(push 'tf-la-one tf-la-sequence)\n"
+                                 "(run-at-time 0 nil #'tf-la-trust (traceforge-workbench-root) 'preview)\n"
+                                 "(provide 'tf-la-one)\n"))
+            (tf-la-write (expand-file-name "tf-la-two.el" traceforge-lsp-directory)
+                         "(push 'tf-la-two tf-la-sequence)\n(provide 'tf-la-two)\n")
+            (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+            (tf-la-wait)
+            (should (equal tf-la-sequence (list (car tf-la-group))))
+            (should-not (traceforge-trust-ui-session))
+            (should-not (or tf-la-loads called)))
+        (setq features (seq-difference features tf-la-group))))))
+
+(ert-deftest tf-la-explicit-release ()
+  "分頁關閉或信任撤銷後，可再次為有效分頁要求準備。"
+  (tf-la-three tf-la-java
+    (let ((peer (tf-la-open root tf-la-helper)) called)
+      (tf-la-open root tf-la-pom)
+      (traceforge-lsp-mode 1)
+      (traceforge-lsp-prepare-java file (lambda () (setq called t)))
+      (traceforge-workbench-close file)
+      (tf-la-wait)
+      (should-not called)
+      (tf-la-prepare peer)
+      (traceforge-lsp-prepare-java peer (lambda () (setq called t)))
+      (tf-la-trust root 'preview)
+      (tf-la-trust root 'trusted)
+      (tf-la-prepare peer)
+      (should-not called)
+      (should-not tf-la-starts))))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

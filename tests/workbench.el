@@ -36,13 +36,98 @@
     (should (commandp command))
     (call-interactively command)))
 
+(defun tf-wb-popup ()
+  "保留真正交給原生選單的按鍵映射。"
+  (let (map)
+    (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (setq map menu) nil)))
+      (traceforge-workbench-menu))
+    (should (keymapp map))
+    map))
+
+(defun tf-wb-entries (menu)
+  "照 MENU 順序列出各標籤與對應的命令或子選單內容。"
+  (let (items)
+    (map-keymap
+     (lambda (event entry)
+       (let ((value (lookup-key menu (vector event))))
+         (push (cons (nth 1 entry) (if (keymapp value) (tf-wb-entries value) value)) items)))
+     menu)
+    (nreverse items)))
+
+(defun tf-wb-path (menu labels)
+  "取得 MENU 中依序符合 LABELS 的原生事件路徑。"
+  (let (events)
+    (dolist (label labels)
+      (let (key)
+        (map-keymap (lambda (event item) (when (equal (nth 1 item) label) (setq key event))) menu)
+        (push (should key) events)
+        (setq menu (lookup-key menu (vector key)))))
+    (nreverse events)))
+
+(defun tf-wb-groups ()
+  "取得主選單各群組，不執行其中的命令。"
+  (tf-wb-entries (tf-wb-popup)))
+
 (defun tf-wb-navigate ()
   "擷取主選單中的 Navigate 群組，未註冊時應完全不存在。"
-  (let (group)
-    (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu) (setq group (assoc "Navigate" (cdr menu))) nil)))
-      (traceforge-workbench-menu))
-    group))
+  (assoc "Navigate" (tf-wb-groups)))
+
+(defun tf-wb-hint (labels)
+  "取得 LABELS 所指項目的原生快捷鍵欄。"
+  (let* ((menu (tf-wb-popup)) (path (tf-wb-path menu labels)) item)
+    (dolist (key (butlast path)) (setq menu (lookup-key menu (vector key))))
+    (map-keymap (lambda (event entry) (when (eq event (car (last path))) (setq item entry))) menu)
+    (plist-get (nthcdr 3 item) :keys)))
+
+(ert-deftest tf-workbench-popup-keys ()
+  "快捷鍵欄跟隨第一個設定、連續鍵、解綁和還原。"
+  (tf-workspace t
+    (let ((state (traceforge-actions-snapshot)) (id "ShowUsages")
+          (labels '("Edit" "Find Usages" "Show Usages")))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register id #'ignore '(:keys ("C-M-<f7>" "<f9>")))
+            (should (equal "Ctrl+Alt+F7" (tf-wb-hint labels)))
+            (should (equal "Ctrl+F4" (tf-wb-hint '("File" "Close Tab"))))
+            (should (equal "Alt+1" (tf-wb-hint '("View" "Project"))))
+            (traceforge-actions-copy "選單")
+            (traceforge-actions-bind id '("C-k C-j"))
+            (should (equal "Ctrl+K, Ctrl+J" (tf-wb-hint labels)))
+            (traceforge-actions-bind id nil)
+            (should (string-empty-p (or (tf-wb-hint labels) "")))
+            (traceforge-actions-reset id)
+            (should (equal "Ctrl+Alt+F7" (tf-wb-hint labels))))
+        (traceforge-actions-restore state)
+        (traceforge-actions-unregister id)))))
+
+(ert-deftest tf-workbench-popup-choice ()
+  "重名外掛以各自的事件執行。取消、無效和不完整路徑都不執行。"
+  (tf-workspace t
+    (let ((ids '("Sample.One" "Sample.Two")) calls)
+      (unwind-protect
+          (progn
+            (dolist (id ids)
+              (let ((name id))
+                (traceforge-actions-register name (lambda () (interactive) (push name calls)) nil)))
+            (cl-letf (((symbol-function 'traceforge-plugins-menu)
+                       (lambda () '(("Same" "Sample.One") ("Same" "Sample.Two")))))
+              (dolist (choice '(nil missing short long quit second first))
+                (cl-letf (((symbol-function 'x-popup-menu)
+                           (lambda (_ map)
+                             (let* ((prefix (tf-wb-path map '("Tools")))
+                                    (tools (lookup-key map (vconcat prefix))) keys)
+                               (map-keymap (lambda (key _) (push key keys)) tools)
+                               (should (= 2 (length keys)))
+                               (pcase choice
+                                 ('quit (signal 'quit nil))
+                                 ('missing '(unknown))
+                                 ('short prefix)
+                                 ('long (append prefix keys))
+                                 ('second (append prefix (list (car keys))))
+                                 ('first (append prefix (last keys))))))))
+                  (traceforge-workbench-menu))))
+            (should (equal calls ids)))
+        (mapc #'traceforge-actions-unregister ids)))))
 
 (ert-deftest tf-workbench-navigate ()
   "只列出已註冊的導覽動作，順序固定，呼叫時沿用動作表。"
@@ -63,14 +148,6 @@
           (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))
       (should-not (tf-wb-navigate)))))
 
-(defun tf-wb-groups ()
-  "取得主選單各群組，不執行其中的命令。"
-  (let (groups)
-    (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu) (setq groups (cdr menu)) nil)))
-      (traceforge-workbench-menu))
-    groups))
-
 (ert-deftest tf-workbench-code-menu ()
   "依註冊狀態建立 Edit、Navigate 群組，選單順序不受註冊順序影響。"
   (tf-workspace t
@@ -81,9 +158,11 @@
             (dolist (id ids)
               (let ((name id))
                 (traceforge-actions-register name (lambda () (interactive) (push name called)) nil)))
-            (let* ((groups (tf-wb-groups)) (edit (cdr (assoc "Edit" groups)))
+            (let* ((groups (tf-wb-groups)) (parent (cdr (assoc "Edit" groups)))
+                   (edit (cdr (assoc "Find Usages" parent)))
                    (navigate (cdr (assoc "Navigate" groups))))
               (should (equal (seq-take (mapcar #'car groups) 4) '("File" "Edit" "View" "Navigate")))
+              (should (equal (mapcar #'car parent) '("Find Usages")))
               (should (equal (mapcar #'car edit) '("Show Usages")))
               (should (equal (mapcar #'car navigate) '("Implementation(s)" "Type Declaration")))
               (mapc #'call-interactively (mapcar #'cdr (append edit navigate)))
@@ -643,13 +722,7 @@
 
 (defun tf-workbench-settings-item ()
   "取得實際傳給原生 File 選單的設定入口，不執行動作。"
-  (let (item)
-    (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu)
-                 (setq item (assoc "Settings..." (cdr (assoc "File" (cdr menu)))))
-                 nil)))
-      (traceforge-workbench-menu))
-    item))
+  (assoc "Settings..." (cdr (assoc "File" (tf-wb-groups)))))
 
 (ert-deftest tf-workbench-settings ()
   "設定動作稍後才註冊時，頂欄與 File 同時出現並能開啟設定。"
@@ -665,7 +738,7 @@
             (call-interactively (nth 3 (funcall gear)))
             (should (= calls 1))
             (cl-letf (((symbol-function 'x-popup-menu)
-                       (lambda (_ menu) (cdr (assoc "Settings..." (cdr (assoc "File" (cdr menu))))))))
+                       (lambda (_ menu) (tf-wb-path menu '("File" "Settings...")))))
               (traceforge-workbench-menu))
             (should (= calls 2)))
         (traceforge-actions-unregister "ShowSettings"))
@@ -770,7 +843,7 @@
   "選單與鍵盤執行同一動作，切換擴充工具時只顯示一個。"
   (tf-wb-extension
     (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu) (cdr (assoc "Inspect Here" (cdr (assoc "Tools" (cdr menu))))))))
+               (lambda (_ menu) (tf-wb-path menu '("Tools" "Inspect Here")))))
       (traceforge-workbench-menu))
     (should (eq (current-buffer) inspect))
     (traceforge-workbench-show-tool "Output" output)
@@ -1104,13 +1177,7 @@
 
 (defun tf-wb-view-item (label)
   "取得 View 選單中的 LABEL 命令。"
-  (let (item)
-    (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu)
-                 (setq item (cdr (assoc label (cdr (assoc tf-wb-view (cdr menu))))))
-                 nil)))
-      (traceforge-workbench-menu))
-    item))
+  (cdr (assoc label (cdr (assoc tf-wb-view (tf-wb-groups))))))
 
 (ert-deftest tf-workbench-history-search-entry ()
   "搜尋動作註冊後才有頂欄和選單入口，兩者呼叫同一動作。"

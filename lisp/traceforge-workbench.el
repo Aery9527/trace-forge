@@ -899,48 +899,78 @@
   "設定動作已註冊時才顯示入口。"
   (assoc traceforge-workbench--settings-id (traceforge-actions-catalog)))
 
-(defun traceforge-workbench--tools-menu ()
-  "只有存在擴充選單時才加入 Tools，沿用動作表的情境檢查。"
-  (when-let* ((items (traceforge-plugins-menu)))
-    (list (cons "Tools"
-                (mapcar (lambda (entry)
-                          (cons (car entry) (lambda () (interactive)
-                                              (traceforge-actions-execute (cadr entry)))))
-                        items)))))
-
 (defconst traceforge-workbench--navigate
   '(("Back" . "Back") ("Forward" . "Forward") ("GotoDeclaration" . "Declaration or Usages")
     ("GotoImplementation" . "Implementation(s)") ("GotoTypeDeclaration" . "Type Declaration"))
   "依選單順序列出動作與導覽標籤。")
+
+(defun traceforge-workbench--menu-item (label command &optional id)
+  "建立 LABEL 的選單項目，執行 COMMAND，並顯示 ID 的第一組快捷鍵。"
+  (let ((key (and id (assoc id (traceforge-actions-catalog)) (car (traceforge-actions-keys id)))))
+    (list 'menu-item label command :keys (if key (traceforge-actions-key-name key) ""))))
+
+(defun traceforge-workbench--menu-map (items)
+  "依 ITEMS 的順序建立原生選單，讓同名項目也有獨立的事件。"
+  ;; define-key 會合併同名的未駐留符號，改用群組內的序號。
+  (let ((map (make-sparse-keymap)) (index 0))
+    (dolist (item (reverse items) map)
+      (when item
+        (let ((event (intern (format "traceforge-menu-%d" (cl-incf index)))))
+          (define-key map (vector event) item))))))
+
+(defun traceforge-workbench--submenu (label items)
+  "有可選的 ITEMS 時才建立 LABEL 子選單。"
+  (when (seq-some #'identity items)
+    (list 'menu-item label (traceforge-workbench--menu-map items))))
 
 (defun traceforge-workbench--action-menu (title entries)
   "用 TITLE 和 ENTRIES 建立選單群組，只顯示已註冊的動作。"
   (let ((catalog (traceforge-actions-catalog)) items)
     (pcase-dolist (`(,id . ,label) entries)
       (when (assoc id catalog)
-        (push (cons label (lambda () (interactive) (traceforge-actions-execute id))) items)))
-    (when items (list (cons title (nreverse items))))))
+        (push (traceforge-workbench--menu-item
+               label (lambda () (interactive) (traceforge-actions-execute id)) id) items)))
+    (traceforge-workbench--submenu title (nreverse items))))
+
+(defun traceforge-workbench--file-menu ()
+  "建立檔案操作和設定入口。"
+  (traceforge-workbench--submenu
+   "File" (list (traceforge-workbench--menu-item "Open..." #'traceforge-workbench-open)
+                (traceforge-workbench--menu-item "Save All" #'traceforge-workbench--save "SaveAll")
+                (when (traceforge-workbench--settings-available-p)
+                  (traceforge-workbench--menu-item "Settings..." #'traceforge-workbench--settings
+                                                   traceforge-workbench--settings-id))
+                (traceforge-workbench--menu-item "Close Tab" #'traceforge-workbench-close "CloseContent"))))
+
+(defun traceforge-workbench--view-menu ()
+  "建立工具窗、搜尋與介面入口。"
+  (traceforge-workbench--submenu
+   "View" (list (traceforge-workbench--menu-item "Project" #'traceforge-workbench-project "ActivateProjectToolWindow")
+                (when (traceforge-workbench--search-available-p)
+                  (traceforge-workbench--menu-item traceforge-workbench--search-label #'traceforge-workbench--search
+                                                   traceforge-workbench--search-id))
+                (traceforge-workbench--menu-item (traceforge-workbench--recent-label) #'traceforge-workbench--recent
+                                                 traceforge-workbench--recent-id)
+                (traceforge-workbench--menu-item "Keymap..." #'traceforge-actions-select)
+                (traceforge-workbench--menu-item "Emacs Menu" #'menu-bar-mode))))
+
+(defun traceforge-workbench--main-menu ()
+  "每次開啟時依目前的動作、鍵位與外掛建立主選單。"
+  (let ((usages (traceforge-workbench--action-menu "Find Usages" '(("ShowUsages" . "Show Usages"))))
+        (tools (mapcar (lambda (entry) (cons (cadr entry) (car entry))) (traceforge-plugins-menu))))
+    (traceforge-workbench--menu-map
+     (list (traceforge-workbench--file-menu)
+           (traceforge-workbench--submenu "Edit" (list usages))
+           (traceforge-workbench--view-menu)
+           (traceforge-workbench--action-menu "Navigate" traceforge-workbench--navigate)
+           (traceforge-workbench--action-menu "Tools" tools)))))
 
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
   (interactive)
-  (let ((choice
-         (x-popup-menu t
-                       `("TraceForge"
-                         ("File" ("Open..." . traceforge-workbench-open)
-                          ("Save All" . traceforge-workbench--save)
-                          ,@(when (traceforge-workbench--settings-available-p)
-                              '(("Settings..." . traceforge-workbench--settings)))
-                          ("Close Tab" . traceforge-workbench-close))
-                         ,@(traceforge-workbench--action-menu "Edit" '(("ShowUsages" . "Show Usages")))
-                         ("View" ("Project" . traceforge-workbench-project)
-                          ,@(when (traceforge-workbench--search-available-p)
-                              `((,traceforge-workbench--search-label . traceforge-workbench--search)))
-                          (,(traceforge-workbench--recent-label) . traceforge-workbench--recent)
-                          ("Keymap..." . traceforge-actions-select)
-                          ("Emacs Menu" . menu-bar-mode))
-                         ,@(traceforge-workbench--action-menu "Navigate" traceforge-workbench--navigate)
-                         ,@(traceforge-workbench--tools-menu)))))
+  (let* ((map (traceforge-workbench--main-menu))
+         (path (condition-case nil (x-popup-menu t map) (quit nil)))
+         (choice (and (consp path) (lookup-key map (vconcat path)))))
     (when (commandp choice) (call-interactively choice))))
 
 (defun traceforge-workbench--top ()

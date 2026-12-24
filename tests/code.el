@@ -185,6 +185,16 @@
     (execute-kbd-macro (kbd tf-code-forward))
     (tf-code-at peer tf-code-start)))
 
+(defun tf-code-menu-path (menu labels)
+  "從原生 MENU 依 LABELS 取得事件清單。"
+  (let (events)
+    (dolist (label labels)
+      (let (key)
+        (map-keymap (lambda (event item) (when (equal (nth 1 item) label) (setq key event))) menu)
+        (push (should key) events)
+        (setq menu (lookup-key menu (vector key)))))
+    (nreverse events)))
+
 (ert-deftest tf-code-menu ()
   "由頂欄點擊選單而來時仍用文件游標。"
   (tf-code
@@ -193,7 +203,7 @@
           (last-command-event (list 'mouse-1 (list (selected-frame) 'tab-bar '(1 . 1) 0))))
       (cl-letf (((symbol-function 'x-popup-menu)
                  (lambda (_ menu)
-                   (cdr (assoc "Declaration or Usages" (cdr (assoc "Navigate" (cdr menu))))))))
+                   (tf-code-menu-path menu '("Navigate" "Declaration or Usages")))))
         (traceforge-workbench-menu)))
     (should (equal (caar tf-code-requests) 2))
     (tf-code-reply (tf-code-target peer))
@@ -635,7 +645,9 @@
             (last-command-event (list 'mouse-1 (list (selected-frame) 'tab-bar '(1 . 1) 0))))
         (cl-letf (((symbol-function 'x-popup-menu)
                    (lambda (_ menu)
-                     (cdr (assoc (nth 6 row) (cdr (assoc (nth 5 row) (cdr menu))))))))
+                     (tf-code-menu-path menu (if (equal (nth 5 row) "Edit")
+                                                 (list "Edit" "Find Usages" (nth 6 row))
+                                               (list (nth 5 row) (nth 6 row)))))))
           (traceforge-workbench-menu))
         (should (eq (cadar tf-code-requests) (nth 2 row)))
         (should (= 2 (caar tf-code-requests)))))))

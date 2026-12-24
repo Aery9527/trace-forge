@@ -190,11 +190,20 @@
      (traceforge-lsp--state-changed)
      (message "無法載入 %s 語言服務。%s" (traceforge-language-label lang) (error-message-string err)))))
 
+(defun traceforge-lsp--switched-p (buffer)
+  "若編輯區已換成 BUFFER，重新等候分頁穩定並回傳 t。"
+  (unless (eq buffer traceforge-lsp--shown)
+    (setq traceforge-lsp--shown buffer)
+    (traceforge-lsp--schedule)
+    t))
+
 (defun traceforge-lsp--tick ()
   "重新核對分頁，一次只載入一個內建套件或送出一項檢查。"
   (setq traceforge-lsp--timer nil)
   (let ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024))))
+    ;; 舊計時器可能比視窗的重繪通知先執行。
     (when-let* (((traceforge-lsp--active-p))
+                ((not (traceforge-lsp--switched-p (traceforge-lsp--current))))
                 (candidates (traceforge-lsp--candidates))
                 (buffer (car candidates))
                 (lang (with-current-buffer buffer (traceforge-lsp--unchecked-p))))
@@ -215,14 +224,10 @@
     (traceforge-lsp--cancel)
     (setq traceforge-lsp--timer (run-at-time traceforge-lsp--delay nil #'traceforge-lsp--tick))))
 
-(defun traceforge-lsp--display (frame)
-  "只在 FRAME 的工作台編輯區換了文件時排程。"
-  (when-let* ((window (traceforge-workbench-editor-window))
-              ((eq frame (window-frame window)))
-              (buffer (window-buffer window))
-              ((not (eq buffer traceforge-lsp--shown))))
-    (setq traceforge-lsp--shown buffer)
-    (traceforge-lsp--schedule)))
+(defun traceforge-lsp--display (window)
+  "重繪 WINDOW 前只核對編輯區，涵蓋兩次重繪間已切回原頁的情況。"
+  (when (eq window (traceforge-workbench-editor-window))
+    (traceforge-lsp--switched-p (window-buffer window))))
 
 (defun traceforge-lsp--changed ()
   "重新載入或改變主模式後，只為工作台的分頁排程。"
@@ -388,7 +393,7 @@
   (setq traceforge-lsp--round (make-symbol "lsp")
         traceforge-lsp--failed nil
         traceforge-lsp--shown (traceforge-lsp--current))
-  (add-hook 'window-buffer-change-functions #'traceforge-lsp--display)
+  (add-hook 'pre-redisplay-functions #'traceforge-lsp--display)
   (add-hook 'first-change-hook #'traceforge-lsp--edit)
   (add-hook 'after-change-major-mode-hook #'traceforge-lsp--changed)
   (add-hook 'after-revert-hook #'traceforge-lsp--changed)
@@ -405,7 +410,7 @@
   "停止自動檢查與已載入的服務。"
   (setq traceforge-lsp--round nil traceforge-lsp--shown nil)
   (traceforge-lsp--cancel-preparation)
-  (remove-hook 'window-buffer-change-functions #'traceforge-lsp--display)
+  (remove-hook 'pre-redisplay-functions #'traceforge-lsp--display)
   (remove-hook 'first-change-hook #'traceforge-lsp--edit)
   (remove-hook 'after-change-major-mode-hook #'traceforge-lsp--changed)
   (remove-hook 'after-revert-hook #'traceforge-lsp--changed)

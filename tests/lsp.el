@@ -403,7 +403,7 @@
 (ert-deftest tf-la-idempotent ()
   "重複啟用與停用不重複要求，停用後移除監聽。"
   (tf-la tf-la-go
-    (let* ((hooks '(window-buffer-change-functions after-change-major-mode-hook first-change-hook
+    (let* ((hooks '(pre-redisplay-functions after-change-major-mode-hook first-change-hook
                     after-revert-hook after-set-visited-file-name-hook traceforge-trust-ui-session-hook
                     traceforge-trust-changed-hook traceforge-workbench-stop-hook))
            (before (copy-tree (mapcar #'default-value hooks))))
@@ -548,6 +548,67 @@
     (tf-la-wait)
     (should (equal tf-la-sequence (list (car tf-la-group))))
     (should-not (or traceforge-lsp--timer tf-la-loads tf-la-starts))))
+
+(defun tf-la-other-tab (root original)
+  "先在 ROOT 開啟另一個分頁，回到 ORIGINAL 後回傳該分頁。"
+  (prog1 (tf-la-open root tf-la-peer)
+    (traceforge-workbench-open (buffer-file-name original))
+    (redisplay t)))
+
+(defun tf-la-early-tick (target)
+  "換到 TARGET 後，在重繪通知之前送達舊的計時器回呼。"
+  (cancel-timer traceforge-lsp--timer)
+  (set-window-buffer (traceforge-workbench-editor-window) target)
+  (tf-la-step))
+
+(ert-deftest tf-la-switch-before-continue ()
+  "分頁已換但重繪尚未通知時，不讓上一頁的計時器繼續載入套件。"
+  (tf-la-libraries tf-la-go
+    (let ((target (tf-la-other-tab root file)))
+      (tf-la-first-step)
+      (tf-la-early-tick target)
+      (should (equal tf-la-sequence (list (car tf-la-group))))
+      (should-not tf-la-starts)
+      (should (timerp traceforge-lsp--timer))
+      (tf-la-wait 0.07)
+      (should (equal tf-la-sequence (list (car tf-la-group))))
+      (should-not tf-la-starts)
+      (tf-la-wait)
+      (should (equal tf-la-sequence (reverse tf-la-group)))
+      (should (equal tf-la-starts (list tf-la-peer))))))
+
+(ert-deftest tf-la-switch-from-project ()
+  "焦點在 Project 時，重繪也會排程檢查編輯區的新分頁。"
+  (tf-la tf-la-go
+    (let ((target (tf-la-other-tab root file)))
+      (tf-la-enable)
+      (should (equal tf-la-starts (list tf-la-go)))
+      (traceforge-workbench-project)
+      (redisplay t)
+      (let ((project (selected-window))
+            (editor (traceforge-workbench-editor-window)))
+        (should-not (eq project editor))
+        (should-not traceforge-lsp--timer)
+        (set-window-buffer editor target)
+        (tf-la-wait 0.07)
+        (should (timerp traceforge-lsp--timer))
+        (should (equal tf-la-starts (list tf-la-go)))
+        (tf-la-wait)
+        (should (equal tf-la-starts (list tf-la-peer tf-la-go)))
+        (should (eq (selected-window) project))))))
+
+(ert-deftest tf-la-switch-before-start ()
+  "不必預載時，分頁已換但尚未重繪也要重新等候。"
+  (tf-la tf-la-go
+    (let ((target (tf-la-other-tab root file)))
+      (traceforge-lsp-mode 1)
+      (tf-la-early-tick target)
+      (should-not (or tf-la-loads tf-la-starts))
+      (should (timerp traceforge-lsp--timer))
+      (tf-la-wait 0.07)
+      (should-not (or tf-la-loads tf-la-starts))
+      (tf-la-wait)
+      (should (equal tf-la-starts (list tf-la-peer))))))
 
 (ert-deftest tf-la-libraries-switch ()
   "第一步後出現新文件，重新等候且不重載舊套件。"

@@ -255,7 +255,8 @@
   (let ((pos (traceforge-search--target item)))
     (unless (<= (point-min) pos (point-max)) (widen))
     (goto-char pos)
-    (deactivate-mark)))
+    (deactivate-mark)
+    (run-hooks 'traceforge-workbench-move-hook)))
 
 (defun traceforge-search--confirm ()
   "開啟目前的選取項目。"

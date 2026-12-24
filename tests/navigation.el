@@ -6,6 +6,8 @@
 (require 'traceforge-navigation)
 (require 'traceforge-find)
 (require 'traceforge-search)
+(require 'traceforge-find-window)
+(require 'traceforge-find-in-path)
 (require 'eglot)
 
 (defconst tf-nv-text "首行\na😀中b\n第三行\n" "用於核對行號和欄位編碼的文件。")
@@ -772,9 +774,19 @@
     (tf-nv-at src 0 1)))
 
 (ert-deftest tf-nv-input-drag ()
-  "跨行拖曳選取與點選專案樹不增加返回紀錄。"
+  "同行按下再跨行拖曳與點選專案樹不增加返回紀錄，前進可還原選取。"
   (tf-nv-input
-    (tf-nv-click 5 10)
+    (traceforge-workbench-open peer)
+    (tf-nv-jump src)
+    (tf-nv-click 2 10)
+    (should (use-region-p))
+    (traceforge-navigation-back)
+    (tf-nv-at peer 0 0)
+    (traceforge-navigation-forward)
+    (tf-nv-at src 2 1)
+    (should (= (mark) 2))
+    (traceforge-navigation-mode -1)
+    (traceforge-navigation-mode 1)
     (should (use-region-p))
     (should-not traceforge-navigation--back)
     (traceforge-workbench-project)
@@ -816,6 +828,142 @@
       (should-not (memq (cdr pair) (default-value (car pair)))))
     (execute-kbd-macro tf-nv-end)
     (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-nv-input-extend ()
+  "向檔尾與檔首延伸選取不記錄。"
+  (tf-nv-input
+    (execute-kbd-macro (kbd "C-S-<end>"))
+    (should (use-region-p))
+    (tf-nv-at src 3 0)
+    (execute-kbd-macro (kbd "<right> C-S-<home>"))
+    (should (use-region-p))
+    (tf-nv-at src 0 0)
+    (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-nv-input-previous ()
+  "編輯器內找上一筆保留出發時的選取，輸入列內的上一筆不記錄。"
+  (tf-nv-input
+    (erase-buffer)
+    (insert tf-nv-matches)
+    (goto-char (point-min))
+    (traceforge-find-open)
+    (insert "a")
+    (execute-kbd-macro [f3 f3 S-f3 f3 escape])
+    (tf-nv-at src 0 5)
+    (should-not traceforge-navigation--back)
+    (execute-kbd-macro [S-f3])
+    (tf-nv-at src 0 3)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 5)
+    (should (use-region-p))
+    (should (= (mark) 5))))
+
+(ert-deftest tf-nv-input-drag-away ()
+  "在不同行按下後拖曳，返回原行，前進恢復整段選取。"
+  (tf-nv-input
+    (forward-char)
+    (tf-nv-click 5 10)
+    (should (use-region-p))
+    (should (= 1 (length traceforge-navigation--back)))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 1)
+    (should-not (use-region-p))
+    (traceforge-navigation-forward)
+    (tf-nv-at src 2 1)
+    (should (use-region-p))
+    (should (= 5 (mark)))))
+
+(defconst tf-nv-hit "行" "在首行與第三行結尾的命中文字。")
+
+(defun tf-nv-rows (file)
+  "從 FILE 的範例原文建立兩筆搜尋結果。"
+  (list (make-traceforge-text-row :file file :line 1 :text "首行" :ranges '((1 . 2)))
+        (make-traceforge-text-row :file file :line 3 :text "第三行" :ranges '((2 . 3)))))
+
+(defun tf-nv-confirm (file)
+  "確認 Find in Files 中 FILE 的第二筆命中。"
+  (let ((traceforge-find-in-path--rows (tf-nv-rows file))
+        (traceforge-find-in-path--index 1))
+    (tf-nv-command #'traceforge-find-in-path--confirm)))
+
+(ert-deftest tf-nv-input-path ()
+  "同一檔案的搜尋結果可返回。原地再次確認時保留前進。"
+  (tf-nv-input
+    (tf-nv-confirm src)
+    (tf-nv-at src 2 2)
+    (should (= 1 (length traceforge-navigation--back)))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)
+    (traceforge-navigation-forward)
+    (tf-nv-jump peer)
+    (traceforge-navigation-back)
+    (tf-nv-confirm src)
+    (should (= 1 (length traceforge-navigation--back)))
+    (traceforge-navigation-forward)
+    (tf-nv-at peer 0 0)))
+
+(ert-deftest tf-nv-input-cross ()
+  "跨檔搜尋結果只加入一筆返回位置。"
+  (tf-nv-input
+    (tf-nv-confirm peer)
+    (tf-nv-at peer 2 2)
+    (should (= 1 (length traceforge-navigation--back)))
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)))
+
+(ert-deftest tf-nv-input-stopped ()
+  "停用導覽後移除定位監聽，原本的搜尋跳轉仍能使用。"
+  (tf-nv-input
+    (should (memq #'traceforge-navigation--located traceforge-workbench-move-hook))
+    (traceforge-navigation-mode -1)
+    (should-not (memq #'traceforge-navigation--located traceforge-workbench-move-hook))
+    (tf-nv-confirm src)
+    (tf-nv-at src 2 2)
+    (should-not traceforge-navigation--back)))
+
+(ert-deftest tf-nv-input-symbol ()
+  "跳至同一分頁的符號後可以返回。"
+  (tf-nv-input
+    (let ((item (make-traceforge-symbol :name "第三行" :line 3 :position 9 :file src
+                                        :buffer (current-buffer) :version (traceforge-symbols--version))))
+      (tf-nv-command (lambda () (traceforge-search--jump item))))
+    (tf-nv-at src 2 0)
+    (traceforge-navigation-back)
+    (tf-nv-at src 0 0)))
+
+(defun tf-nv-results (file)
+  "在 Find 工具窗顯示 FILE 的兩筆搜尋結果。"
+  (let ((request (make-traceforge-text-request :query tf-nv-hit :directory (traceforge-workbench-root)
+                                               :limit 100 :byte-limit 10))
+        receive)
+    (cl-letf (((symbol-function 'traceforge-text-search-start)
+               (lambda (_request callback) (setq receive callback))))
+      (traceforge-find-window-search request 'project)
+      (funcall receive (list :rows (tf-nv-rows file) :count 2)))
+    (redisplay t)))
+
+(ert-deftest tf-nv-input-results ()
+  "只在結果樹移動不記錄，開啟、上一筆與下一筆各記錄一次。"
+  (tf-nv-input
+    (unwind-protect
+        (progn
+          (traceforge-find-window-mode 1)
+          (tf-nv-results src)
+          (should (eq (current-buffer) traceforge-find-window--tree))
+          (execute-kbd-macro [down])
+          (should-not traceforge-navigation--back)
+          (execute-kbd-macro [return])
+          (tf-nv-at src 2 2)
+          (should (= 1 (length traceforge-navigation--back)))
+          (tf-nv-command #'traceforge-find-window--previous)
+          (tf-nv-at src 0 1)
+          (should (= 2 (length traceforge-navigation--back)))
+          (tf-nv-command #'traceforge-find-window--next)
+          (tf-nv-at src 2 2)
+          (should (= 3 (length traceforge-navigation--back)))
+          (traceforge-navigation-back)
+          (tf-nv-at src 0 1))
+      (traceforge-find-window-mode -1))))
 
 (defun tf-nv-run ()
   "在原生視窗執行工作台導覽測試。"

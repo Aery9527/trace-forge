@@ -252,6 +252,7 @@
   (let ((target (traceforge-text-preview--target row)))
     (unless (<= (point-min) target (point-max)) (widen))
     (goto-char target)
-    (deactivate-mark)))
+    (deactivate-mark)
+    (run-hooks 'traceforge-workbench-move-hook)))
 
 (provide 'traceforge-text-preview)

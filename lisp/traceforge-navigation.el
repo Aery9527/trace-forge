@@ -16,11 +16,10 @@
   buffer file cursor anchor top read-only depth kind place)
 
 (defvar traceforge-navigation--pending nil "最外層命令開始時的文件位置。")
-(defvar traceforge-navigation--press nil "尚未放開左鍵時的原始位置。")
 
 (defun traceforge-navigation--clear ()
-  "取消目前命令與滑鼠按下時的暫存位置。"
-  (setq traceforge-navigation--pending nil traceforge-navigation--press nil))
+  "取消目前命令的暫存位置。"
+  (setq traceforge-navigation--pending nil))
 
 (defun traceforge-navigation--stop ()
   "工作台關閉時停用導覽。"
@@ -32,9 +31,11 @@
   (if traceforge-navigation-mode
       (progn
         (add-hook 'traceforge-workbench-stop-hook #'traceforge-navigation--stop)
+        (add-hook 'traceforge-workbench-move-hook #'traceforge-navigation--located)
         (add-hook 'pre-command-hook #'traceforge-navigation--before -80)
         (add-hook 'kill-buffer-hook #'traceforge-navigation--closing)
         (add-hook 'post-command-hook #'traceforge-navigation--after))
+    (remove-hook 'traceforge-workbench-move-hook #'traceforge-navigation--located)
     (remove-hook 'pre-command-hook #'traceforge-navigation--before)
     (remove-hook 'post-command-hook #'traceforge-navigation--after)
     (remove-hook 'kill-buffer-hook #'traceforge-navigation--closing)
@@ -49,10 +50,17 @@
     (cons (1- (line-number-at-pos)) (- (point) (line-beginning-position)))))
 
 (defun traceforge-navigation--kind (editor)
-  "辨認從 EDITOR 觸發的同檔移動。"
-  (when (and (eq editor (selected-window))
-             (memq this-command '(beginning-of-buffer end-of-buffer traceforge-find-next)))
-    'move))
+  "辨認中央 EDITOR 的普通左鍵按下或鍵盤定位命令。"
+  (cond
+   ((and (eq this-command 'mouse-drag-region)
+         (eq (car-safe last-command-event) 'down-mouse-1)
+         (eq editor (posn-window (event-start last-command-event))))
+    'press)
+   ((and (eq editor (selected-window))
+         (or (memq this-command '(traceforge-find-next traceforge-find-previous))
+             (and (not this-command-keys-shift-translated)
+                  (memq this-command '(beginning-of-buffer end-of-buffer)))))
+    'move)))
 
 (defun traceforge-navigation--origin (editor)
   "取得 EDITOR 內文件的原始位置，避免每次輸入都計算行號。"
@@ -104,38 +112,20 @@
     (error (traceforge-navigation--clear)
            (message "無法記錄導覽位置，%s" (error-message-string err)))))
 
-(defun traceforge-navigation--input (editor)
-  "在 EDITOR 放開左鍵時沿用按下前的位置，拖曳選取則放棄。"
-  (let ((origin (traceforge-navigation--origin editor))
-        (press traceforge-navigation--press)
-        (event (car-safe last-command-event)))
-    (unless (eq event 'mouse-movement) (setq traceforge-navigation--press nil))
-    (cond
-     ((and origin (eq this-command 'mouse-drag-region) (eq event 'down-mouse-1)
-           (eq editor (posn-window (event-start last-command-event))))
-      (setq traceforge-navigation--press origin))
-     ((and press (eq this-command 'mouse-set-point) (eq event 'mouse-1)
-           (eq editor (posn-window (event-start last-command-event)))
-           (eq (traceforge-origin-buffer press) (window-buffer editor))
-           (= (traceforge-origin-depth press) (recursion-depth)))
-      (setf (traceforge-origin-kind press) 'click)
-      press)
-     (t origin))))
-
 (defun traceforge-navigation--begin ()
   "只保留最外層命令開始時的文件位置。"
   (let ((pending traceforge-navigation--pending))
     (unless (and pending (> (recursion-depth) (traceforge-origin-depth pending)))
       (setq traceforge-navigation--pending
             (when-let* ((editor (traceforge-workbench-editor-window)))
-              (traceforge-navigation--input editor))))))
+              (traceforge-navigation--origin editor))))))
 
 (defun traceforge-navigation--moved (origin editor)
   "判斷 EDITOR 的文件或指定命令的游標是否已離開 ORIGIN。"
   (or (not (eq (traceforge-origin-buffer origin) (window-buffer editor)))
       (pcase (traceforge-origin-kind origin)
         ('move (/= (traceforge-origin-cursor origin) (window-point editor)))
-        ('click
+        ('press
          (with-current-buffer (window-buffer editor)
            (save-excursion
              (goto-char (window-point editor))
@@ -158,6 +148,11 @@
               ((eq (traceforge-origin-buffer origin) (current-buffer))))
     (traceforge-navigation--observe
      (lambda () (setf (traceforge-origin-place origin) (traceforge-navigation--place origin))))))
+
+(defun traceforge-navigation--located ()
+  "搜尋已在文件定位，命令結束時再判斷位置是否改變。"
+  (when traceforge-navigation--pending
+    (setf (traceforge-origin-kind traceforge-navigation--pending) 'move)))
 
 (defun traceforge-navigation--before ()
   "在編輯與選取狀態改變前擷取位置。"

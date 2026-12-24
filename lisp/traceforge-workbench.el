@@ -9,6 +9,7 @@
 (require 'tab-bar)
 (require 'tab-line)
 
+(defvar traceforge-workbench-move-hook nil "搜尋命令完成文件定位後呼叫，不接收參數。")
 (defvar traceforge-workbench-stop-hook nil "工作台開始停用時，逐一呼叫不接收參數的清理函式。")
 
 (defvar traceforge-workbench-bar-hook nil "輸入列顯示中，切換文件或結束時接收新文件或 nil。")

@@ -1319,6 +1319,33 @@
     (execute-kbd-macro [escape])
     (should-not (file-exists-p store))))
 
+(defmacro tf-tu-preserve (&rest body)
+  "在持續信任的工作台以 BODY 觸發重新查詢，核對其他功能的提示。"
+  (declare (indent 0))
+  `(tf-tu
+     (traceforge-trust-update (list (cons root 'trusted)))
+     (traceforge-trust-ui-mode 1)
+     (traceforge-workbench-set-notice nil "其他操作")
+     (let ((header (tf-tu-header)))
+       (should (string-search "其他操作" header))
+       ,@body
+       (should (eq header (tf-tu-header)))
+       (traceforge-trust-update (list (cons root 'preview)))
+       (should (string-search tf-tu-trust (tf-tu-header)))
+       (should-not (string-search "其他操作" (tf-tu-header))))))
+
+(ert-deftest tf-trust-ui-retain-action ()
+  "重複執行信任動作保留其他提示。"
+  (tf-tu-preserve (tf-tu-open)))
+
+(ert-deftest tf-trust-ui-retain-prompt ()
+  "已信任時重查首次詢問保留其他提示。"
+  (tf-tu-preserve (traceforge-trust-ui-prompt)))
+
+(ert-deftest tf-trust-ui-retain-other ()
+  "其他目錄的記錄更新時保留本專案的提示。"
+  (tf-tu-preserve (traceforge-trust-update (list (cons base 'preview)))))
+
 (defun tf-tu-run ()
   "在 Windows 圖形工作階段驗證專案安全模式與明確回應。"
   (prefer-coding-system 'utf-8)

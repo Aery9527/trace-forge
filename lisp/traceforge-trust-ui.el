@@ -157,11 +157,14 @@
           (and trusted traceforge-trust-ui--root (not traceforge-trust-ui--saving)
                (or previous (make-symbol "trust"))))
     (unless (eq previous traceforge-trust-ui--session)
-      (run-hook-wrapped 'traceforge-trust-ui-session-hook #'traceforge-trust-ui--notify-session)))
-  (when traceforge-trust-ui--timer (cancel-timer traceforge-trust-ui--timer))
-  (setq traceforge-trust-ui--timer nil traceforge-trust-ui--layout nil
-        traceforge-trust-ui--widths (unless trusted (traceforge-trust-ui--options)))
-  (if trusted (traceforge-workbench-set-notice nil nil) (traceforge-trust-ui--display)))
+      (run-hook-wrapped 'traceforge-trust-ui-session-hook #'traceforge-trust-ui--notify-session))
+    (when traceforge-trust-ui--timer (cancel-timer traceforge-trust-ui--timer))
+    (setq traceforge-trust-ui--timer nil traceforge-trust-ui--layout nil
+          traceforge-trust-ui--widths (unless trusted (traceforge-trust-ui--options)))
+    ;; 持續受信任時，文件提示由顯示該提示的功能管理。
+    (cond ((not trusted) (traceforge-trust-ui--display))
+          ((not (and previous (eq previous traceforge-trust-ui--session)))
+           (traceforge-workbench-set-notice nil nil)))))
 
 (defun traceforge-trust-ui--refresh ()
   "啟用或選擇變更後更新目前專案。"

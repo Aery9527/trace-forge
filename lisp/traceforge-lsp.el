@@ -44,10 +44,12 @@
        (not traceforge-lsp--failed) (traceforge-trust-ui-session)))
 
 (defun traceforge-lsp--unchecked-p ()
-  "目前文件是否為本輪尚未要求過的 Go 來源檔。"
+  "目前文件是否為專案內本輪尚未要求過的 Go 來源檔。"
   (and buffer-file-name (eq major-mode 'go-mode) (string-suffix-p ".go" buffer-file-name t)
        (not (and (eq traceforge-lsp--round (car traceforge-lsp--checked))
-                 (equal buffer-file-name (cdr traceforge-lsp--checked))))))
+                 (equal buffer-file-name (cdr traceforge-lsp--checked))))
+       (let ((root (traceforge-workbench-root)))
+         (and root (string-prefix-p root buffer-file-name t)))))
 
 (defun traceforge-lsp--candidates ()
   "列出應處理的分頁，優先考慮編輯區文件。"

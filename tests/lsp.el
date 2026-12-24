@@ -593,6 +593,53 @@
     (tf-la-enable)
     (should-not (or tf-la-sequence tf-la-loads tf-la-starts))))
 
+(defun tf-la-outside ()
+  "取得與目前專案同名前綴的相鄰目錄。"
+  (concat (directory-file-name (traceforge-workbench-root)) "-old/"))
+
+(ert-deftest tf-la-outside-first ()
+  "先開專案外同名前綴目錄的唯讀 Go 分頁，回到專案內仍可正常連線。"
+  (tf-la-libraries tf-la-text
+    (tf-la-open (tf-la-outside) tf-la-peer)
+    (read-only-mode 1)
+    (traceforge-lsp-mode 1)
+    (tf-la-step)
+    (should-not (or tf-la-sequence tf-la-loads tf-la-starts traceforge-lsp--timer
+                    traceforge-lsp--checked traceforge-lsp--failed))
+    (tf-la-open root tf-la-go)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
+(ert-deftest tf-la-outside-edit ()
+  "離開已修改的專案外分頁後不為它安排背景檢查。"
+  (tf-la tf-la-go
+    (tf-la-open (tf-la-outside) tf-la-peer)
+    (traceforge-lsp-mode 1)
+    (insert "// outside")
+    (traceforge-workbench-open (buffer-file-name file))
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))
+    (should-not traceforge-lsp--timer)))
+
+(ert-deftest tf-la-outside-rename ()
+  "移到專案外不再要求服務，移回後重新要求一次。"
+  (tf-la tf-la-go
+    (tf-la-enable)
+    (make-directory (tf-la-outside))
+    (set-visited-file-name (expand-file-name tf-la-peer (tf-la-outside)) t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go)))
+    (set-visited-file-name (expand-file-name tf-la-go root) t)
+    (tf-la-wait)
+    (should (equal tf-la-starts (list tf-la-go tf-la-go)))))
+
+(ert-deftest tf-la-outside-case ()
+  "專案目錄比對忽略大小寫。"
+  (tf-la tf-la-text
+    (tf-la-open (downcase root) tf-la-go)
+    (tf-la-enable)
+    (should (equal tf-la-starts (list tf-la-go)))))
+
 (defun tf-la-run ()
   "在 Windows 原生視窗執行自動啟動測試。"
   (prefer-coding-system 'utf-8)

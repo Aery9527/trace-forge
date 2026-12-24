@@ -120,6 +120,20 @@
   (should-error (traceforge-lsp-query-definition #'tf-lq-resolve t) :type 'wrong-type-argument)
   (should-not tf-lq-received))
 
+(ert-deftest tf-lq-active ()
+  "不在等待、已交付或已取消時皆不可再以 Esc 取消。"
+  (tf-lq
+    (should-not (traceforge-lsp-query-active-p))
+    (tf-lq-ask (lambda (&rest _) (push (traceforge-lsp-query-active-p) tf-lq-received)))
+    (should (eq t (traceforge-lsp-query-active-p)))
+    (tf-lq-complete)
+    (should (equal tf-lq-received '(nil)))
+    (should-not (traceforge-lsp-query-active-p))
+    (tf-lq-ask)
+    (should (traceforge-lsp-query-active-p))
+    (traceforge-lsp-query-cancel)
+    (should-not (traceforge-lsp-query-active-p))))
+
 (ert-deftest tf-lq-normal ()
   "同步目前和其他文件，再送出一次，回到發起分頁交付原值和原始編碼。"
   (tf-lq

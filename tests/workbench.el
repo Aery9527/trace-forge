@@ -36,6 +36,33 @@
     (should (commandp command))
     (call-interactively command)))
 
+(defun tf-wb-navigate ()
+  "擷取主選單中的 Navigate 群組，未註冊時應完全不存在。"
+  (let (group)
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu) (setq group (assoc "Navigate" (cdr menu))) nil)))
+      (traceforge-workbench-menu))
+    group))
+
+(ert-deftest tf-workbench-navigate ()
+  "只列出已註冊的導覽動作，順序固定，呼叫時沿用動作表。"
+  (tf-workspace t
+    (let ((back "Back") (forward "Forward") (goto "GotoDeclaration") called)
+      (should-not (tf-wb-navigate))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register forward (lambda () (interactive) (setq called t)) nil)
+            (should (equal (mapcar #'car (cdr (tf-wb-navigate))) (list forward)))
+            (traceforge-actions-register goto #'ignore nil)
+            (traceforge-actions-register back #'ignore nil)
+            (let ((items (cdr (tf-wb-navigate))))
+              (should (equal (mapcar #'car items) (list back forward "Declaration or Usages")))
+              (call-interactively (cdr (assoc forward items)))
+              (should called)))
+        (dolist (id (list goto forward back))
+          (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))
+      (should-not (tf-wb-navigate)))))
+
 (ert-deftest tf-workbench-layout ()
   "檔案啟動時焦點在中央，左右入口和專案樹可見。"
   (tf-workspace t

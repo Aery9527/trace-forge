@@ -58,6 +58,10 @@
           (jsonrpc-notify server :$/cancelRequest (list :id id)))
       ((error quit) (message "無法通知服務取消查詢。%s" (error-message-string err))))))
 
+(defun traceforge-lsp-query-active-p ()
+  "仍有等待交付的查詢時回傳 t。"
+  (and traceforge-lsp-query--pending t))
+
 (defun traceforge-lsp-query-cancel ()
   "撤銷目前工作台的查詢。有查詢時回傳 t。"
   (when-let* ((job traceforge-lsp-query--pending))

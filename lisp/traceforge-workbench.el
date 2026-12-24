@@ -908,6 +908,18 @@
                                               (traceforge-actions-execute (cadr entry)))))
                         items)))))
 
+(defconst traceforge-workbench--navigate
+  '(("Back" . "Back") ("Forward" . "Forward") ("GotoDeclaration" . "Declaration or Usages"))
+  "依選單順序列出動作與導覽標籤。")
+
+(defun traceforge-workbench--navigate-menu ()
+  "只顯示已註冊的導覽動作。"
+  (let ((catalog (traceforge-actions-catalog)) items)
+    (pcase-dolist (`(,id . ,label) traceforge-workbench--navigate)
+      (when (assoc id catalog)
+        (push (cons label (lambda () (interactive) (traceforge-actions-execute id))) items)))
+    (when items (list (cons "Navigate" (nreverse items))))))
+
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
   (interactive)
@@ -925,6 +937,7 @@
                           (,(traceforge-workbench--recent-label) . traceforge-workbench--recent)
                           ("Keymap..." . traceforge-actions-select)
                           ("Emacs Menu" . menu-bar-mode))
+                         ,@(traceforge-workbench--navigate-menu)
                          ,@(traceforge-workbench--tools-menu)))))
     (when (commandp choice) (call-interactively choice))))
 

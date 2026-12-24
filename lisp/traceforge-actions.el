@@ -55,6 +55,7 @@
     ("ToggleFindInSelection" . "Search in Selection Only")
     ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
     ("GotoClass" . "Go to Class…") ("GotoFile" . "Go to File…")
+    ("GotoDeclaration" . "Go to Declaration or Usages")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
     ("ShowTrustProjectDialog" . "Trust Project…")
 

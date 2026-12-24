@@ -492,6 +492,12 @@
   (should (equal (traceforge-actions-name "GotoSymbol") "Go to Symbol…"))
   (should (equal (traceforge-actions-key-name "C-M-S-n") "Ctrl+Alt+Shift+N")))
 
+(ert-deftest tf-actions-label-navigation ()
+  "動作搜尋沿用 GoLand 的完整宣告名稱。"
+  (should (equal (traceforge-actions-name "GotoDeclaration") "Go to Declaration or Usages"))
+  (dolist (id '("Back" "Forward"))
+    (should (equal (traceforge-actions-name id) id))))
+
 (ert-deftest tf-actions-label-find-in-path ()
   "跨檔尋找動作沿用 Windows 版名稱和快捷鍵標籤。"
   (should (equal (traceforge-actions-name "FindInPath") "Find in Files…"))

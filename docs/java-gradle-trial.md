@@ -49,3 +49,33 @@
 可辨認的 IP 只有 `127.0.0.1`，另有 `[]` 和本機通訊端路徑。FileWrite 事件可辨認的檔案路徑都在各輪暫存目錄內，另有無法判讀的 `N\A`。九輪服務日誌都出現 `UnknownHostException: services.gradle.org`。觀測期間未見對外連線，無法排除未記錄的活動。兩個 JVM 的名稱解析設定無法約束任意腳本、直接 IP、原生程式或其他行程。
 
 Gradle 的 [Tooling API](https://docs.gradle.org/current/userguide/tooling_api.html) 使用 daemon，[閒置時限](https://docs.gradle.org/current/userguide/project_properties.html)控制它在無工作時的存留時間。[離線模式](https://docs.gradle.org/current/userguide/dependency_caching.html)限制相依解析，不能隔離建置腳本。以上為現行版文件，8.5 行為以本機實測為準。
+
+## 補充試驗
+
+以 `d6c5f95` 的安裝檢查，沿用上述獨立測試方式。另用 `javap` 檢視本機 Gradle 8.5 的 `BuildLayoutFactory.getLayoutFor`。啟用向上搜尋且目前目錄沒有設定檔時，程式會檢查上層。未實測 Buildship 在缺少根設定檔時會選用哪一份設定。
+
+### 建置腳本修正後的文件同步
+
+把記錄執行環境的程式移到根設定檔，讓 `build.gradle` 只有 `subprojects { def broken = }`，保持主程式分頁開啟。
+
+- 第 11.072 秒收到 `ProjectStatus` 的 `WARNING`，11.087 秒收到 `ServiceReady`，11.120 秒收到指向**專案根目錄**的診斷。訊息含建置檔、第一行第 13 欄及語法錯誤。查詢文件歸屬回覆 `專案 does not exist`，定義、補全和 Flymake 診斷都沒有結果。
+- 第 15.160 秒換回正確建置檔並發送 `java/projectConfigurationsUpdate`，16.721 秒根目錄診斷清空，16.944 秒收到 `ProjectStatus` 的 `OK`。23.189 秒查得 Gradle 專案性質，已能查到跨模組定義及補全，但 Flymake 仍沒有結果。
+- 第 23.542 秒以 Eglot 在同一分頁依序送出 `didClose`、`didOpen`，24.697 秒收到兩項原有的 Java 診斷。28.579 秒 Flymake 也列出兩項，定義及補全仍正常。此輪未測未儲存的修改，也未測不補送而繼續等待的結果。
+
+### 唯讀相依快取
+
+依 [Gradle 現行版的相依快取說明](https://docs.gradle.org/current/userguide/dependency_caching.html) 製作兩份 `modules-2` 副本。只把 `GRADLE_RO_DEP_CACHE` 指向副本的上層目錄，未更動 Windows 存取權限。
+
+1. 使用本機既有 Wrapper 快取中的 Gradle 8.5 與 9.3.0，均未做官方校驗。另核對 9.3.0 副本的 314 檔，清單 SHA-256 為 `DD5C3DE0E6E854C82EF8FE8BBAB606312A6D0C0AF858264F4B76EF1A9AF4E705`。9.3.0 只用於準備快取。
+2. 每版各建一個臨時專案與使用者目錄，用 JDK 21 製作自訂 Java 8 JAR。以 `java.exe` 啟動該版 CLI，執行 `--no-daemon --no-watch-fs --console=plain help`。準備階段沒有加 `--offline`。建置腳本只在 `127.0.0.1` 的動態連接埠提供 `lab:tools:1.0`。每輪各收到一次 POM 和 JAR 的 GET，均回覆 200。核對取得的 JAR 與原檔相同，結束 HTTP 服務，確認一次性 daemon 已退出。
+3. 排除 `*.lock` 和 `gc.properties` 後，複製到含中文與空白的路徑。以全新工作區及 Gradle 8.5 離線匯入，套件庫網址與建立該快取時相同。未設定快取的對照組沿用 8.5 準備時的網址。核對 daemon 的環境變數與 `app` 編譯用的相依路徑。
+
+| 提供的快取 | 結果 |
+| --- | --- |
+| 8.5，`metadata-2.106` | 路徑指向副本的 `tools-1.0.jar`。可取得 `Tools.greet` 定義及 `greet()`、`green()` 補全。 |
+| 未設定 | 建置檔回報 `Unresolved dependency: lab:tools:1.0`。查不到套件內的定義與補全。 |
+| 9.3.0，`metadata-2.107` | daemon 收到副本路徑。建置檔、定義及補全的結果與未設定時相同。 |
+
+三輪皆可查到 `core` 的定義與補全。兩份來源及各六個檔案的副本，前後檔案清單、大小及 SHA-256 均相同，副本未新增鎖檔。這組試驗只確認這兩個版本與一個套件的結果。
+
+兩次準備各記錄 CLI 與一次性 daemon，腳本修正及三輪快取試驗各記錄 JDT LS 和 Gradle daemon。共十二份 JFR 的 TLSHandshake 皆為零，觀測期間可辨認的 IP 只有 `127.0.0.1`。四輪 JDT LS 日誌仍有 `UnknownHostException: services.gradle.org`，四個匯入用的 daemon 皆因閒置退出。

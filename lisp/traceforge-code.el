@@ -189,7 +189,11 @@
 
 (defun traceforge-code--deliver (kind raw coding)
   "依 KIND 和欄位編碼 CODING 整理 RAW，僅用法限制在目前專案。"
-  (let ((root (when (eq kind 'references) (traceforge-workbench-root))))
+  ;; 多筆回覆會同時建立位置和摘要，離開本次回覆後恢復原門檻。
+  (let ((root (when (eq kind 'references) (traceforge-workbench-root)))
+        (gc-cons-threshold (if (and (vectorp raw) (> (length raw) 1))
+                               (max gc-cons-threshold (* 8 1024 1024))
+                             gc-cons-threshold)))
     (condition-case err
         (traceforge-code--visit kind (traceforge-locations-collect raw coding root))
       (user-error (message "%s" (error-message-string err))))))

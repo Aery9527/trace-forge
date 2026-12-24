@@ -472,6 +472,62 @@
                 (lambda (text &rest _) (setq tip text tip-file buffer-file-name))))
        ,@body)))
 
+(defun tf-code-budget (raw threshold)
+  "以 THRESHOLD 處理 RAW，記下整理、開窗及確認選取時的回收門檻。"
+  (let ((gc-cons-threshold threshold)
+        (collect (symbol-function 'traceforge-locations-collect))
+        (show (symbol-function 'traceforge-locations-show))
+        collect-limit show-limit choose-limit)
+    (cl-letf (((symbol-function 'traceforge-locations-collect)
+               (lambda (&rest args)
+                 (setq collect-limit gc-cons-threshold)
+                 (apply collect args)))
+              ((symbol-function 'traceforge-locations-show)
+               (lambda (result title _choose)
+                 (setq show-limit gc-cons-threshold)
+                 (funcall show result title (lambda (_) (setq choose-limit gc-cons-threshold))))))
+      (tf-code-ask)
+      (tf-code-reply raw)
+      (should (= gc-cons-threshold threshold))
+      (when show-limit (execute-kbd-macro [return]))
+      (list collect-limit show-limit choose-limit))))
+
+(ert-deftest tf-code-budget-multiple ()
+  "整理多筆和開窗至少保留 8 MiB，確認選取時已恢復原設定。"
+  (tf-code
+    (let* ((low (* 1024 1024)) (limit (* 8 low))
+           (seen (tf-code-budget (tf-code-two src peer) low)))
+      (should (= (nth 0 seen) limit))
+      (should (= (nth 1 seen) limit))
+      (should (= (nth 2 seen) low)))))
+
+(ert-deftest tf-code-budget-higher ()
+  "使用者已設定較高的門檻時不降低。"
+  (tf-code
+    (let ((high (* 16 1024 1024)))
+      (should (equal (tf-code-budget (tf-code-two src peer) high)
+                     (list high high high))))))
+
+(ert-deftest tf-code-budget-small ()
+  "空回覆和單筆位置都不提高門檻。"
+  (tf-code
+    (tf-code-tips
+      (let ((low (* 1024 1024)))
+        (dolist (raw (list nil [] (tf-code-target peer) (vector (tf-code-target src))))
+          (should (equal (tf-code-budget raw low) (list low nil nil))))))))
+
+(ert-deftest tf-code-budget-error ()
+  "解析或開窗時出錯，原來的回收門檻仍保留。"
+  (tf-code
+    (let ((gc-cons-threshold (* 1024 1024)) seen)
+      (dolist (name '(traceforge-locations-collect traceforge-locations-show))
+        (cl-letf (((symbol-function name)
+                   (lambda (&rest _) (push name seen) (user-error "測試失敗路徑"))))
+          (tf-code-ask)
+          (tf-code-reply (tf-code-two src peer))
+          (should (eq name (car seen)))
+          (should (= gc-cons-threshold (* 1024 1024))))))))
+
 (ert-deftest tf-code-multiple ()
   "多筆有效位置由使用者選取。按 Esc 不開啟檔案或新增歷史。"
   (tf-code

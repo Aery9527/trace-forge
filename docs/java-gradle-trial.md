@@ -118,3 +118,23 @@ Windows 原生 Emacs 31.1 使用同一組工具版本與雙模組樣本。工作
 - 停用建置操作後觀察三秒，選項、匯入狀態與共用鍵位均已撤除，沒有新增腳本執行記錄。兩次建置使用同一個 daemon，之後因閒置退出。相依副本六份檔案內容未變，沒有新增鎖檔。兩份 JFR 的 TLSHandshake 均為零，記錄到的通訊 IP 只有 `127.0.0.1`。服務日誌仍有 `UnknownHostException: services.gradle.org`。
 
 上述結果取自完整跑完的第三輪。第一輪錄製探針在 Java 模組載入前展開欄位寫入，初始化失敗，沒有啟動 Java。第二輪改在產生命令後附加錄製參數，已驗證首次匯入，但探針誤讀空的定義陣列而提前結束。該輪 JDT LS 的 JFR 為空，不能據此判定連線。第三輪先檢查陣列是否為空，並等候錄製結束。
+
+### 撤銷信任與 Kotlin DSL
+
+在 `7c08229` 以相同的工作台操作方式執行兩輪。確認後由試驗程式將本輪合成專案的信任狀態改為預覽，再要求執行共用同步動作。兩輪均提示先信任專案。再觀察 21 秒，沒有新增啟動命令或同步要求，原有安全提示仍在，沒有恢復匯入選項或已納入狀態。未刻意注入遲到的服務回覆。
+
+- Groovy 設定檔先寫入執行標記，再等待六秒。在首次匯入開始但尚未完成時撤銷信任，收到「Gradle 工作可能仍在進行」。撤銷前後都只有一筆執行標記，未送出重新載入。
+- 使用含空白的 `JDK 21` 目錄副本、`settings.gradle.kts` 和 `build.gradle.kts`。首次匯入後只在根建置檔為子模組加入先前的相依，再儲存並同步。可查到套件定義和補全後撤銷信任。撤銷前後都只有兩筆執行標記，共送出一次重新載入。JDK 副本檔案摘要與原始目錄一致。這輪使用 Kotlin DSL 描述 Java 專案，未測試 Kotlin 原始碼。
+
+各輪只觀察到一個 JDT LS 行程及一個 Gradle daemon，daemon 均因閒置退出。未產生 Wrapper 分發目錄，唯讀快取副本的六份檔案內容不變。Emacs 訊息、標準錯誤、JDT LS 及 daemon 日誌沒有出現 `FIND`，JDT LS 仍記錄 `UnknownHostException: services.gradle.org`。四份 JFR 的 TLSHandshake 皆為零，可辨認的通訊 IP 只有 `127.0.0.1`。Groovy 輪的 JDT LS 只錄製前六秒，Kotlin DSL 輪只錄製前 35 秒。
+
+### IDEA 操作對照
+
+依本機 IntelliJ IDEA 2026.3.2（IU-263.9005.84）的 `ExternalSystemActions.xml`、`ExternalSystemBundle.properties`、`ProjectRefreshAction` 與 Windows 鍵位，以及 JetBrains 文件比對。下表的「一致」只涵蓋已核對的項目，沒有在兩個應用程式中並排操作。
+
+| 操作 | 一致 | 有差異 | 未實測 |
+| --- | --- | --- | --- |
+| 辨認專案 | 本機資源的建置系統名稱、專案名稱、Load Gradle Project、Skip | TraceForge 要求先開啟 Java 來源檔，略過後可用共用同步動作重新開窗 | IDEA 略過後的操作、提示位置及窄視窗 |
+| 同步 | 本機動作 ID、預設 Ctrl+Shift+O、Sync Gradle Changes，見[官方同步說明](https://www.jetbrains.com/help/idea/work-with-gradle-projects.html) | IDEA 依待同步通知啟用此動作。TraceForge 沒有變更通知，也不因沒有通知而停用手動入口。顯示文件已納入時，可能還查不到新設定 | Windows 實體按鍵、輸入法與其他熱鍵衝突 |
+| 分發目錄與許可 | [IDEA 設定](https://www.jetbrains.com/help/idea/gradle-settings.html)也可指定本機 Gradle | IDEA 預設建議使用 Wrapper。TraceForge 限定本機 8.5，另有本視窗的執行許可 | IDEA 的載入確認步驟和焦點順序 |
+| 重新載入 | 儲存建置檔後能手動同步 | TraceForge 尚無[Gradle 工具視窗](https://www.jetbrains.com/help/idea/jetgradle-tool-window.html)、Sync All Gradle Projects 或自動同步設定 | IDEA 同步失敗後的狀態與改動還原後的通知 |

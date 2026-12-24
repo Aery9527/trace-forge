@@ -2,21 +2,26 @@
 # code-mereology-leaf: lisp/sd-leaf-maven.md
 <#
 .SYNOPSIS
-在 Windows 原生工作台量測確認、取消、匯入及重新載入 Maven 的時間。
+在 Windows 原生工作台量測確認、取消、匯入及重新載入 Maven 或 Gradle 的時間。
 .PARAMETER JavaHome
 可信任的 JDK 21 安裝目錄。
 .PARAMETER Repository
 受信任的離線測試庫，與 manifest.txt 同層。只使用全新副本，不可指定個人儲存庫。
+.PARAMETER GradleHome
+可信的 Gradle 8.5 分發目錄，使用專用副本執行產生的離線建置腳本。
 #>
 param(
     [Parameter(Mandatory)][string]$JavaHome,
-    [Parameter(Mandatory)][string]$Repository
+    [Parameter(Mandatory, ParameterSetName='Maven')][string]$Repository,
+    [Parameter(Mandatory, ParameterSetName='Gradle')][string]$GradleHome
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $jdk = [IO.Path]::GetFullPath($JavaHome, $PWD.ProviderPath)
-$seed = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Repository, $PWD.ProviderPath))
+$gradle = $PSCmdlet.ParameterSetName -eq 'Gradle'
+$install = if ($gradle) { $GradleHome } else { $Repository }
+$seed = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($install, $PWD.ProviderPath))
 $emacs = Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1/bin/emacs.exe'
 $rounds = 20
 
@@ -55,8 +60,61 @@ function Copy-MavenFixture {
     return (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
 }
 
-# 只在全新目錄建立固定的父 POM 與兩個子模組。
-function New-MavenSample {
+# 先排除連結，再列出每個檔案的摘要及相對路徑。這項檢查不能證明來源可信。
+function Get-GradleManifest([string]$Directory) {
+    $top = Get-Item -LiteralPath $Directory -Force
+    if (!$top.PSIsContainer -or ($top.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '請指定可信的本機 Gradle 8.5 分發目錄，不接受連結'
+    }
+    $items = Get-ChildItem -LiteralPath $Directory -Recurse -Force
+    if ($items | Where-Object Attributes -Match 'ReparsePoint') { throw 'Gradle 分發目錄內有連結' }
+    foreach ($item in $items | Where-Object { !$_.PSIsContainer } | Sort-Object FullName) {
+        $relative = [IO.Path]::GetRelativePath($Directory, $item.FullName)
+        (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash + ' ' + $relative
+    }
+}
+
+# 量測只使用副本，避免建置時碰觸指定的原始目錄。
+function Copy-GradleFixture {
+    $manifest = @(Get-GradleManifest $seed)
+    if (!(Test-Path -LiteralPath "$seed/lib/gradle-launcher-8.5.jar" -PathType Leaf)) {
+        throw '請指定 Gradle 8.5 分發目錄'
+    }
+    Copy-Item -LiteralPath $seed -Destination $copy -Recurse -Force
+    if (Compare-Object $manifest @(Get-GradleManifest $copy) -CaseSensitive) { throw 'Gradle 副本摘要不符' }
+    [IO.File]::WriteAllLines("$lab/manifest.txt", [string[]]$manifest)
+    return (Get-FileHash -LiteralPath "$lab/manifest.txt" -Algorithm SHA256).Hash
+}
+
+# 每輪切換 app 的第二個來源目錄。由根建置檔記下執行輪次及 daemon 身分。
+function New-GradleSample {
+    foreach ($label in 'A', 'B') {
+        $path = [IO.Directory]::CreateDirectory("$project/app/src/round$label/demo").FullName
+        [IO.File]::WriteAllText("$path/Round$label.java", "package demo; class Round$label {}")
+    }
+    [IO.File]::WriteAllText("$project/settings.gradle", "rootProject.name = 'sample'`ninclude 'core', 'app'`n")
+    [IO.File]::WriteAllText("$project/build.gradle", @'
+def round = 0
+def label = round % 2 == 0 ? 'A' : 'B'
+def pid = ProcessHandle.current().pid()
+def started = java.lang.management.ManagementFactory.runtimeMXBean.startTime
+def offline = gradle.startParameter.offline
+assert offline && gradle.gradleVersion == '8.5'
+assert gradle.gradleHomeDir.canonicalFile == new File(rootDir.parentFile, 'gradle-8.5').canonicalFile
+subprojects {
+    apply plugin: 'java'
+    tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+}
+project(':app') {
+    sourceSets.main.java.srcDir("src/round${label}")
+    dependencies { implementation project(':core') }
+}
+new File(rootDir.parentFile, 'rounds.txt').append("${round} ${label} ${pid} ${started} ${offline}\n", 'UTF-8')
+'@)
+}
+
+# 兩種建置共用 Java 主程式、輔助類別與工作台信任記錄。
+function New-BuildSample {
     $src = [IO.Directory]::CreateDirectory("$project/app/src/main/java/demo").FullName
     $core = [IO.Directory]::CreateDirectory("$project/core/src/main/java/demo").FullName
     [IO.File]::WriteAllText("$src/Main.java", 'package demo; class Main { String value = Helper.hello(); }')
@@ -66,6 +124,14 @@ public class Helper {
     public static String hello() { return "哈囉"; }
 }
 '@)
+    if ($gradle) { New-GradleSample } else { New-MavenSample }
+    $fullroot = $project.Replace('\','/') + '/'
+    $trust = @(1, @(,@($fullroot, 'trusted')))
+    [IO.File]::WriteAllText("$userDir/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
+}
+
+# 產生固定的父 POM 與兩個子模組。
+function New-MavenSample {
     [IO.File]::WriteAllText("$project/pom.xml", @'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -95,9 +161,6 @@ public class Helper {
   </dependencies>
 </project>
 '@)
-    $fullroot = $project.Replace('\','/') + '/'
-    $trust = @(1, @(,@($fullroot, 'trusted')))
-    [IO.File]::WriteAllText("$userDir/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
 }
 
 # 不繼承個人 Maven、Java 與 Emacs 選項，保留已安裝工具的根目錄。
@@ -114,7 +177,11 @@ function Invoke-MavenLab {
     foreach ($key in 'TMP', 'TEMP') { $envs[$key] = "$lab/tmp" }
     $envs['PATH'] = "$jdk/bin;$env:WINDIR/System32"
     $envs['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
-    $envs['TRACEFORGE_MAVEN_REPOSITORY'] = $copy.Replace('\','/')
+    if ($gradle) {
+        $envs['TRACEFORGE_GRADLE_HOME'] = $copy.Replace('\','/')
+    } else {
+        $envs['TRACEFORGE_MAVEN_REPOSITORY'] = $copy.Replace('\','/')
+    }
     $envs['TRACEFORGE_JAVA_HOME'] = $jdk.Replace('\','/')
     $envs['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($project))
     $file = "$project/app/src/main/java/demo/Main.java"
@@ -146,14 +213,15 @@ function Get-MavenStats([double[]]$Values, [double]$Limit) {
 }
 
 $commit = Get-MavenRevision
-$lab = [IO.Directory]::CreateTempSubdirectory('TF-Maven-').FullName
+$prefix = if ($gradle) { 'TF-Gradle-' } else { 'TF-Maven-' }
+$lab = [IO.Directory]::CreateTempSubdirectory($prefix).FullName
 Write-Host "量測目錄 $lab"
 $userDir = [IO.Directory]::CreateDirectory("$lab/資料 data").FullName
-$copy = [IO.Directory]::CreateDirectory("$lab/repo").FullName
+$copy = if ($gradle) { "$lab/gradle-8.5" } else { [IO.Directory]::CreateDirectory("$lab/repo").FullName }
 $project = [IO.Directory]::CreateDirectory("$lab/專案").FullName
 foreach ($folder in "$lab/home", "$lab/tmp") { [void][IO.Directory]::CreateDirectory($folder) }
-$manifestHash = Copy-MavenFixture
-New-MavenSample
+$manifestHash = if ($gradle) { Copy-GradleFixture } else { Copy-MavenFixture }
+New-BuildSample
 $data = Invoke-MavenLab
 if ($commit -ne (Get-MavenRevision)) { throw '量測期間受測版本改變' }
 $gaps = @($data.first.gap, $data.initial.gap) + $data.dialogs.gap + $data.reloads.gap
@@ -164,6 +232,11 @@ $stats = [ordered]@{
     ReloadKey = Get-MavenStats $data.reloads.key 50
     Response = Get-MavenStats $data.reloads.paint 150
     Wait = Get-MavenStats $data.reloads.wait 0
+}
+if ($gradle) {
+    $gaps += @($data.idleGap, $data.cold.gap, $data.finalGap)
+    $stats.Workspace = Get-MavenStats $data.reloads.workspace 0
+    $stats.Effective = Get-MavenStats $data.reloads.effective 0
 }
 $maxGap = ($gaps | Measure-Object -Maximum).Maximum
 $passed = $maxGap -le 150 -and $stats.Values.Passed -notcontains $false
@@ -176,7 +249,15 @@ $report = [ordered]@{
     MaxGap = $maxGap
     Passed = $passed
 }
+if ($gradle) {
+    $report.IdleGap = $data.idleGap
+    $report.AfterIdle = $data.cold
+    $report.FinalGap = $data.finalGap
+}
 $json = ConvertTo-Json -InputObject $report -Depth 5
 [IO.File]::WriteAllText("$lab/report.json", $json)
 $json
-if (!$passed) { throw '未達 Maven 操作效能目標' }
+if (!$passed) {
+    if ($gradle) { throw '未達 Gradle 操作效能目標' }
+    throw '未達 Maven 操作效能目標'
+}

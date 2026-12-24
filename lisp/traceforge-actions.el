@@ -68,6 +68,9 @@
     ("ShowErrorDescription" . "Error Description")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
     ("ShowTrustProjectDialog" . "Trust Project…")
+    ("ExternalSystem.ProjectRefreshAction" . "Sync Maven Changes")
+    ("Maven.SyncIncrementally" . "Sync All Maven Projects")
+    ("Maven.Reimport" . "Reload All Maven Projects")
 
     ("HideActiveWindow" . "Hide Active Tool Window")
     ("MainMenuButton.ShowMenu" . "Show Main Menu") ("ActivateProjectToolWindow" . "Project"))

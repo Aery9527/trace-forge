@@ -590,6 +590,14 @@
   (should (equal "Find Usages" (traceforge-actions-name "FindUsages")))
   (should (equal "Alt+F7" (traceforge-actions-key-name "M-<f7>"))))
 
+(ert-deftest tf-actions-maven-labels ()
+  "未註冊時也顯示 Maven 同步與重新載入的名稱及 Windows 快捷鍵。"
+  (should (equal (traceforge-actions-key-name "C-S-o") "Ctrl+Shift+O"))
+  (dolist (pair '(("ExternalSystem.ProjectRefreshAction" . "Sync Maven Changes")
+                  ("Maven.SyncIncrementally" . "Sync All Maven Projects")
+                  ("Maven.Reimport" . "Reload All Maven Projects")))
+    (should (equal (traceforge-actions-name (car pair)) (cdr pair)))))
+
 (ert-deftest tf-actions-info-labels ()
   "顯示快速文件和參數提示的選單名稱及 Windows 快捷鍵。"
   (should (equal (traceforge-actions-name "QuickJavaDoc") "Quick Documentation"))

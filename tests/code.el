@@ -741,6 +741,19 @@
     (should (= 1 (length tf-code-requests)))
     (tf-code-at src tf-code-start)))
 
+(ert-deftest tf-code-python-self ()
+  "Python 在定義處改查用法，回覆含自身和一處呼叫時直接跳到呼叫。"
+  (tf-code
+    (let ((major-mode 'python-mode))
+      (goto-char tf-code-start)
+      (tf-code-ask)
+      (tf-code-reply (tf-code-target src))
+      (should (eq (cadar tf-code-requests) tf-code-reference))
+      (tf-code-tips
+        (tf-code-reply (vector (tf-code-target peer) (tf-code-target src)))
+        (tf-code-at peer tf-code-start)
+        (should (equal tip tf-code-usage-one))))))
+
 (ert-deftest tf-code-self ()
   "同路徑忽略大小寫，以完整文件的 UTF-16 範圍及兩端辨認自身。"
   (tf-code

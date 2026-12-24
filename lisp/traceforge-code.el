@@ -336,7 +336,7 @@
   "處理 KIND 查詢唯一的 TARGET，在宣告位置改查用法。"
   (cond
    ((and (eq kind 'definition) (traceforge-code--self-p target))
-    (traceforge-code--request 'references))
+    (traceforge-code--request 'references (eq major-mode 'python-mode)))
    ((and (traceforge-code--jump target) (eq kind 'references))
     (redisplay t)
     (traceforge-code--hint "It's the only usage in Project Files"))))
@@ -355,12 +355,18 @@
 (defun traceforge-code--deliver (kind raw coding)
   "依 KIND 和欄位編碼 CODING 整理 RAW，僅用法限制在目前專案。"
   ;; 多筆回覆會同時建立位置和摘要，離開本次回覆後恢復原門檻。
-  (let ((root (when (eq kind 'references) (traceforge-workbench-root)))
-        (gc-cons-threshold (if (and (vectorp raw) (> (length raw) 1))
-                               (max gc-cons-threshold (* 8 1024 1024))
-                             gc-cons-threshold)))
+  (let* ((exclude-self (eq kind 'usages-from-declaration))
+         (method (if exclude-self 'references kind))
+         (root (when (eq method 'references) (traceforge-workbench-root)))
+         (gc-cons-threshold (if (and (vectorp raw) (> (length raw) 1))
+                                (max gc-cons-threshold (* 8 1024 1024))
+                              gc-cons-threshold)))
     (condition-case err
-        (traceforge-code--visit kind (traceforge-locations-collect raw coding root))
+        (let ((result (traceforge-locations-collect raw coding root)))
+          (when exclude-self
+            (setf (traceforge-locations-items result)
+                  (cl-remove-if #'traceforge-code--self-p (traceforge-locations-items result))))
+          (traceforge-code--visit method result))
       (user-error (message "%s" (error-message-string err))))))
 
 (defun traceforge-code--failure (kind reason)
@@ -433,13 +439,14 @@
     (setq traceforge-code--waiting-for-find t)
     (traceforge-code--watch)))
 
-(defun traceforge-code--request (kind)
-  "送出 KIND 查詢並讓編輯區的 Esc 優先取消本次等待。"
+(defun traceforge-code--request (kind &optional exclude-self)
+  "送出 KIND 查詢，EXCLUDE-SELF 表示從宣告改查用法時排除宣告本身。"
   (setq traceforge-code--waiting-for-find nil)
   (let ((receive (if (eq kind 'definition) #'traceforge-code--result
                    (lambda (raw coding reason)
                      (if reason (traceforge-code--failure kind reason)
-                       (traceforge-code--deliver kind raw coding))))))
+                       (traceforge-code--deliver
+                        (if exclude-self 'usages-from-declaration kind) raw coding))))))
     (when (traceforge-lsp-query-request kind #'traceforge-lsp-server receive)
       (traceforge-code--watch))))
 

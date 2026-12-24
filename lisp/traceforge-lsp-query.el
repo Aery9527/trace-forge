@@ -126,10 +126,11 @@
      :coding eglot-move-to-linepos-function :callback callback :spec spec)))
 
 (defun traceforge-lsp-query--params (spec)
-  "產生 SPEC 的位置參數，用法查詢要求排除宣告。"
+  "產生 SPEC 的位置參數。Python 查用法時要求保留宣告，以免漏掉查詢處。"
   (let ((position (eglot--TextDocumentPositionParams)))
     (if (eq (car spec) 'references)
-        (append position '(:context (:includeDeclaration :json-false)))
+        (let ((include (if (eq major-mode 'python-mode) t :json-false)))
+          (append position (list :context (list :includeDeclaration include))))
       position)))
 
 (defun traceforge-lsp-query--send (job)

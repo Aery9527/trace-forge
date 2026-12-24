@@ -88,7 +88,7 @@ flowchart LR
 - 僅用法查詢依工作台根目錄過濾。位置清單模組限制處理筆數、略過無效位置、依範圍去重。全部無效時顯示解析錯誤。
 - 經截斷或含無效位置的回覆視為不完整。保留零筆時顯示 `Results are incomplete`，其餘顯示清單並說明限制。不會自動跳轉或改查用法。
 - 完整回覆沒有目標時，宣告及型別宣告顯示 `Cannot find declaration to go to`，實作顯示 `No implementations found`，用法顯示 `No usages found in Project Files`。
-- 完整且唯一的定義與目前檔案路徑相同（忽略大小寫），且起點、終點與游標在同一行時，依查詢時的欄位編碼換算。游標落在起點到終點之間（含兩端）視為宣告本身，原地改查用法。其餘完整且唯一的位置依起點直接跳轉，若為用法，跳轉後提示 `It's the only usage in Project Files`。
+- 完整且唯一的定義與目前檔案路徑相同（忽略大小寫），且起點、終點與游標在同一行時，依查詢時的欄位編碼換算。游標落在起點到終點之間（含兩端）視為宣告本身，原地改查用法。Python 只在這次改查時排除游標所在的宣告，再依剩餘位置數決定跳轉或顯示清單。直接查用法和在 Find 查詢時保留服務回傳的宣告。其餘完整且唯一的位置依起點直接跳轉，若為用法，跳轉後提示 `It's the only usage in Project Files`。
 - 多筆候選顯示清單。清單關閉後如信任期間與專案仍相同，依選定位置跳轉。選到自身不再發起查詢。取消不新增歷史。
 - 宣告清單標題為 `Choose Declaration`，型別宣告為 `Choose Type Declaration`。實作為 `Choose Implementation of Reader (2 found)`，用法為 `Square    2 usages    Project Files`。符號依查詢處的文字取得，沒有符號時實作略去 `of Reader`，用法以 `Usages` 代替名稱。結果不完整時兩者改列保留筆數，例如 `2 shown`。
 - 位置查詢的浮動提示最多顯示五秒，下一個命令前隱藏。座標取自正文邊界與游標相對位置。無法定位或顯示時改用訊息區。

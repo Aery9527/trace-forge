@@ -172,6 +172,18 @@
                    (list (list (current-buffer) tf-lq-result #'eglot-move-to-utf-8-linepos nil))))
     (tf-lq-clear)))
 
+(ert-deftest tf-lq-python-references ()
+  "Python 查用法時保留宣告，避免漏掉查詢處的呼叫。"
+  (tf-lq
+    (let ((major-mode 'python-mode))
+      (cl-letf (((symbol-function 'eglot-server-capable)
+                 (lambda (name) (eq name :referencesProvider))))
+        (should (tf-lq-request 'references))
+        (should (equal (nth 2 (car tf-lq-sent))
+                       (append tf-lq-position '(:context (:includeDeclaration t)))))
+        (tf-lq-complete)
+        (tf-lq-clear)))))
+
 (ert-deftest tf-lq-request-wire ()
   "四種能力各自支援布林真與空物件，只有用法查詢附加排除宣告的參數。"
   (tf-lq

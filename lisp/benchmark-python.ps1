@@ -7,6 +7,7 @@
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 .PARAMETER ProductCommit
 選用的完整提交識別碼。從目前儲存庫匯出該版產品程式，仍用目前的量測工具。
+只指定本機已信任的版本。限 229ba75 起且與目前啟動結構相容的提交。
 .PARAMETER CompletionOnly
 只測補全和清單操作。
 #>

@@ -25,6 +25,8 @@ pwsh -NoProfile -File lisp/benchmark-code.ps1
 
 加入用法清單與調整百分比解碼後的兩次量測，見 `git show d142807:lisp/sd-leaf-code-perf.md` 第 26 至 56 行。
 
+調整記憶體回收時機與 500 個檔案的補充量測，見 `git show 7f60997:lisp/sd-leaf-code-perf.md` 第 30 至 62 行。
+
 ### 2026-12-24 接入 Find 工具窗的專案用法後
 
 - 受測版本 `b1cbfe011e3697df2275af788494110216d0ccc2`。Windows 11 專業版 26300、AMD Ryzen 9 9950X3D、系統可見記憶體約 31 GiB、平衡電源設定、工作台縮放 200%、PowerShell 7.6.11、GNU Emacs 31.1、go-mode 1.6.0、Go 1.27.3、gopls v0.22.0。

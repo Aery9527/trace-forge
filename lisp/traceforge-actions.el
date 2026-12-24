@@ -56,6 +56,9 @@
     ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
     ("GotoClass" . "Go to Class…") ("GotoFile" . "Go to File…")
     ("GotoDeclaration" . "Go to Declaration or Usages")
+    ("ShowUsages" . "Show Usages")
+    ("GotoImplementation" . "Go to Implementation(s)")
+    ("GotoTypeDeclaration" . "Go to Type Declaration")
     ("GotoSymbol" . "Go to Symbol…") ("GotoAction" . "Find Action…")
     ("ShowTrustProjectDialog" . "Trust Project…")
 

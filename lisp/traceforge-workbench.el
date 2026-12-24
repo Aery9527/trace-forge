@@ -909,16 +909,17 @@
                         items)))))
 
 (defconst traceforge-workbench--navigate
-  '(("Back" . "Back") ("Forward" . "Forward") ("GotoDeclaration" . "Declaration or Usages"))
+  '(("Back" . "Back") ("Forward" . "Forward") ("GotoDeclaration" . "Declaration or Usages")
+    ("GotoImplementation" . "Implementation(s)") ("GotoTypeDeclaration" . "Type Declaration"))
   "依選單順序列出動作與導覽標籤。")
 
-(defun traceforge-workbench--navigate-menu ()
-  "只顯示已註冊的導覽動作。"
+(defun traceforge-workbench--action-menu (title entries)
+  "用 TITLE 和 ENTRIES 建立選單群組，只顯示已註冊的動作。"
   (let ((catalog (traceforge-actions-catalog)) items)
-    (pcase-dolist (`(,id . ,label) traceforge-workbench--navigate)
+    (pcase-dolist (`(,id . ,label) entries)
       (when (assoc id catalog)
         (push (cons label (lambda () (interactive) (traceforge-actions-execute id))) items)))
-    (when items (list (cons "Navigate" (nreverse items))))))
+    (when items (list (cons title (nreverse items))))))
 
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
@@ -931,13 +932,14 @@
                           ,@(when (traceforge-workbench--settings-available-p)
                               '(("Settings..." . traceforge-workbench--settings)))
                           ("Close Tab" . traceforge-workbench-close))
+                         ,@(traceforge-workbench--action-menu "Edit" '(("ShowUsages" . "Show Usages")))
                          ("View" ("Project" . traceforge-workbench-project)
                           ,@(when (traceforge-workbench--search-available-p)
                               `((,traceforge-workbench--search-label . traceforge-workbench--search)))
                           (,(traceforge-workbench--recent-label) . traceforge-workbench--recent)
                           ("Keymap..." . traceforge-actions-select)
                           ("Emacs Menu" . menu-bar-mode))
-                         ,@(traceforge-workbench--navigate-menu)
+                         ,@(traceforge-workbench--action-menu "Navigate" traceforge-workbench--navigate)
                          ,@(traceforge-workbench--tools-menu)))))
     (when (commandp choice) (call-interactively choice))))
 

@@ -4,10 +4,17 @@
 (require 'traceforge-lsp)
 (require 'traceforge-lsp-query)
 (require 'traceforge-navigation)
+(require 'traceforge-locations)
+(require 'thingatpt)
 
 (defconst traceforge-code--commands
   '(("GotoDeclaration" traceforge-code-declaration :context editor
      :keys ("C-b" "C-<mouse-1>" "<mouse-2>"))
+    ("ShowUsages" traceforge-code-usages :context editor :keys ("C-M-<f7>"))
+    ("GotoImplementation" traceforge-code-implementation :context editor
+     :keys ("C-M-b" "C-M-<mouse-1>"))
+    ("GotoTypeDeclaration" traceforge-code-type-declaration :context editor
+     :keys ("C-S-b" "C-S-<mouse-1>"))
     ("Back" traceforge-navigation-back :keys ("C-M-<left>" "<mouse-4>"))
     ("Forward" traceforge-navigation-forward :keys ("C-M-<right>" "<mouse-5>")))
   "程式導覽動作、情境與預設快捷鍵。")
@@ -16,7 +23,7 @@
 (defvar traceforge-code--navigation nil "是否由本模式啟用導覽紀錄。")
 
 (defun traceforge-code--cancel ()
-  "停止等待宣告查詢。"
+  "停止等待位置查詢。"
   (interactive)
   (traceforge-lsp-query-cancel))
 
@@ -38,7 +45,7 @@
 
 (defconst traceforge-code--missing "Cannot find declaration to go to"
   "目前符號沒有宣告時的提示。")
-(defconst traceforge-code--duration 5 "宣告提示停留的最長秒數。")
+(defconst traceforge-code--duration 5 "導覽提示停留的最長秒數。")
 (defconst traceforge-code--padding 6 "提示的內邊距，單位為像素。")
 (defconst traceforge-code--gap 4 "提示與游標之間的像素數。")
 
@@ -48,30 +55,30 @@
     (remove-hook 'pre-command-hook #'traceforge-code--hide)
     (x-hide-tip)))
 
-(defun traceforge-code--style (xy)
-  "以正文起點與游標相對座標 XY 計算提示位置與配色。"
+(defun traceforge-code--style (xy text)
+  "以正文起點與游標相對座標 XY 計算 TEXT 的提示位置與配色。"
   ;; pos-visible-in-window-p 已含分頁高度，不能再加到正文起點。
   (let* ((edges (window-absolute-body-pixel-edges))
          (x (+ (car edges) (car xy)))
          (y (+ (cadr edges) (cdr xy)))
-         (width (+ (string-pixel-width traceforge-code--missing) (* 4 traceforge-code--padding)))
+         (width (+ (string-pixel-width text) (* 4 traceforge-code--padding)))
          (side (if (> (+ x width) (nth 2 edges)) 'right 'left)))
     (list (cons side x) (cons 'bottom (- y traceforge-code--gap))
           (cons 'internal-border-width traceforge-code--padding)
           (cons 'background-color (face-background 'mode-line nil t))
           (cons 'foreground-color (face-foreground 'default nil t)))))
 
-(defun traceforge-code--hint ()
-  "在游標上方提示查無宣告，取不到座標或無法顯示時改用訊息區。"
+(defun traceforge-code--hint (text)
+  "在游標上方顯示 TEXT，取不到座標或無法顯示時改用訊息區。"
   (or (condition-case nil
           (when-let* ((pos (posn-at-point))
                       (xy (posn-x-y pos)))
-            (x-show-tip traceforge-code--missing nil (traceforge-code--style xy)
+            (x-show-tip text nil (traceforge-code--style xy text)
                         traceforge-code--duration)
             (add-hook 'pre-command-hook #'traceforge-code--hide)
             t)
         (error nil))
-      (message "%s" traceforge-code--missing)))
+      (message "%s" text)))
 
 (defun traceforge-code--stop ()
   "工作台停用時卸下程式導覽入口。"
@@ -89,7 +96,9 @@
 
 (defun traceforge-code--disable ()
   "只撤回本次啟用的項目。"
-  (when traceforge-code--installed (traceforge-lsp-query-cancel))
+  (when traceforge-code--installed
+    (traceforge-lsp-query-cancel)
+    (traceforge-locations-close))
   (traceforge-code--hide)
   (traceforge-code--unmap)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-code--stop)
@@ -100,7 +109,7 @@
     (traceforge-navigation-mode -1)))
 
 (define-minor-mode traceforge-code-mode
-  "提供工作台的宣告跳轉、返回與前進命令。"
+  "提供工作台的宣告、用法、實作、型別宣告、返回與前進命令。"
   :global t :group 'editing
   (cond
    ((not traceforge-code-mode) (traceforge-code--disable))
@@ -127,27 +136,87 @@
                  cursor
                  (progn (funcall coding (cdr end)) (point))))))))
 
-(defun traceforge-code--visit (targets skipped)
-  "依有效 TARGETS 與略過筆數 SKIPPED 決定是否跳轉。"
-  (let ((target (car targets)))
+(defun traceforge-code--empty (kind)
+  "取得 KIND 查無位置時的提示。"
+  (pcase kind
+    ('references "No usages found in Project Files")
+    ('implementation "No implementations found")
+    (_ traceforge-code--missing)))
+
+(defun traceforge-code--title (kind count incomplete)
+  "依 KIND、保留筆數 COUNT 和不完整狀態 INCOMPLETE 產生清單標題。"
+  (let ((name (thing-at-point 'symbol t))
+        (shown (and incomplete (format "%d shown" count))))
+    (pcase kind
+      ('definition "Choose Declaration")
+      ('typeDefinition "Choose Type Declaration")
+      ('implementation
+       (format "Choose Implementation%s (%s)" (if name (concat " of " name) "")
+               (or shown (format "%d found" count))))
+      ('references
+       (format "%s    %s    Project Files" (or name "Usages")
+               (or shown (format "%d usage%s" count (if (= count 1) "" "s"))))))))
+
+(defun traceforge-code--jump (target)
+  "跳至 TARGET，成功時回傳 t，若檔案或行號失效則在訊息區說明原因。"
+  (condition-case err
+      (progn
+        (traceforge-navigation-jump (traceforge-location-file target)
+                                    (traceforge-location-start target)
+                                    (traceforge-location-coding target))
+        t)
+    (user-error (message "%s" (error-message-string err)) nil)))
+
+(defun traceforge-code--single (kind target)
+  "處理 KIND 查詢唯一的 TARGET，在宣告位置改查用法。"
+  (cond
+   ((and (eq kind 'definition) (traceforge-code--self-p target))
+    (traceforge-code--request 'references))
+   ((and (traceforge-code--jump target) (eq kind 'references))
+    (redisplay t)
+    (traceforge-code--hint "It's the only usage in Project Files"))))
+
+(defun traceforge-code--visit (kind result)
+  "依 KIND 和 RESULT 的完整性選擇提示、清單或直接跳轉。"
+  (let* ((items (traceforge-locations-items result)) (count (length items))
+         (partial (or (traceforge-locations-truncated result) (> (traceforge-locations-skipped result) 0))))
     (cond
-     ((null target) (traceforge-code--hint))
-     ((> skipped 0) (message "尚未支援多個目標，略過 %d 筆無效位置" skipped))
-     ((cdr targets) (message "尚未支援多個目標"))
-     ((traceforge-code--self-p target) (message "尚未提供用法清單"))
-     (t (traceforge-navigation-jump (traceforge-location-file target)
-                                   (traceforge-location-start target)
-                                   (traceforge-location-coding target))))))
+     ((zerop count)
+      (traceforge-code--hint (if partial "Results are incomplete" (traceforge-code--empty kind))))
+     ((or partial (> count 1))
+      (traceforge-locations-show result (traceforge-code--title kind count partial) #'traceforge-code--jump))
+     (t (traceforge-code--single kind (aref items 0))))))
+
+(defun traceforge-code--deliver (kind raw coding)
+  "依 KIND 和欄位編碼 CODING 整理 RAW，僅用法限制在目前專案。"
+  (let ((root (when (eq kind 'references) (traceforge-workbench-root))))
+    (condition-case err
+        (traceforge-code--visit kind (traceforge-locations-collect raw coding root))
+      (user-error (message "%s" (error-message-string err))))))
+
+(defun traceforge-code--failure (kind reason)
+  "原樣顯示 KIND 查詢的錯誤 REASON，未提供文字時顯示查詢種類。"
+  (let ((text (if (plistp reason) (plist-get reason :message) reason)))
+    (if (and (stringp text) (not (string-blank-p text)))
+        (message "%s" text)
+      (message "%s查詢失敗" (pcase kind
+                             ('definition "定義") ('references "用法")
+                             ('implementation "實作") ('typeDefinition "型別宣告"))))))
 
 (defun traceforge-code--result (raw coding reason)
-  "以 CODING 解讀 RAW，或在訊息區顯示原因 REASON。"
-  (if reason
-      (let ((text (if (plistp reason) (plist-get reason :message) reason)))
-        (message "%s" (if (and (stringp text) (not (string-blank-p text))) text "定義查詢失敗")))
-    (condition-case err
-        (pcase-let ((`(,targets . ,skipped) (traceforge-lsp-query-locations raw coding)))
-          (traceforge-code--visit targets skipped))
-      (user-error (message "%s" (error-message-string err))))))
+  "定義查詢的回覆入口，以 CODING 解讀 RAW 或顯示 REASON。"
+  (if reason (traceforge-code--failure 'definition reason)
+    (traceforge-code--deliver 'definition raw coding)))
+
+(defun traceforge-code--request (kind)
+  "送出 KIND 查詢並讓編輯區的 Esc 優先取消本次等待。"
+  (let ((receive (if (eq kind 'definition) #'traceforge-code--result
+                   (lambda (raw coding reason)
+                     (if reason (traceforge-code--failure kind reason)
+                       (traceforge-code--deliver kind raw coding))))))
+    (when (traceforge-lsp-query-request kind #'traceforge-lsp-server receive)
+      (traceforge-code--unmap)
+      (push 'traceforge-code--maps emulation-mode-map-alists))))
 
 (defun traceforge-code--click (event)
   "只有首次點擊正文時才移到 EVENT 的位置並回傳 t。"
@@ -169,17 +238,33 @@
       (deactivate-mark)
       t)))
 
-(defun traceforge-code-declaration ()
-  "查詢目前編輯分頁中的宣告位置。"
-  (interactive)
+(defun traceforge-code--invoke (kind command)
+  "執行 KIND 查詢。僅直接觸發 COMMAND 的滑鼠事件會移動游標。"
   (unless traceforge-code-mode (user-error "尚未啟用程式導覽"))
-  (when (or (not (eq this-command 'traceforge-code-declaration))
+  (when (or (not (eq this-command command))
             (not (consp last-command-event))
             (traceforge-code--click last-command-event))
-    (when (traceforge-lsp-query-definition #'traceforge-lsp-server #'traceforge-code--result)
-      ;; 尋找列也會綁定 Esc。每次等待時把取消查詢放在前面。
-      (traceforge-code--unmap)
-      (push 'traceforge-code--maps emulation-mode-map-alists))))
+    (traceforge-code--request kind)))
+
+(defun traceforge-code-declaration ()
+  "跳至宣告，在宣告位置則查詢專案內用法。"
+  (interactive)
+  (traceforge-code--invoke 'definition #'traceforge-code-declaration))
+
+(defun traceforge-code-usages ()
+  "查詢目前符號在專案內的用法。"
+  (interactive)
+  (traceforge-code--invoke 'references #'traceforge-code-usages))
+
+(defun traceforge-code-implementation ()
+  "查詢目前符號的實作關係。"
+  (interactive)
+  (traceforge-code--invoke 'implementation #'traceforge-code-implementation))
+
+(defun traceforge-code-type-declaration ()
+  "查詢目前符號的型別宣告。"
+  (interactive)
+  (traceforge-code--invoke 'typeDefinition #'traceforge-code-type-declaration))
 
 (provide 'traceforge-code)
 ;;; traceforge-code.el ends here

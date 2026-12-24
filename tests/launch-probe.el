@@ -42,6 +42,11 @@
       (list :declaration
             (traceforge-test-default-keys
              `((,goto "C-b") (,goto "C-<mouse-1>") (,goto "<mouse-2>")))
+            :locations
+            (traceforge-test-default-keys
+             '(("ShowUsages" "C-M-<f7>") ("GotoImplementation" "C-M-b")
+               ("GotoImplementation" "C-M-<mouse-1>") ("GotoTypeDeclaration" "C-S-b")
+               ("GotoTypeDeclaration" "C-S-<mouse-1>")))
             :history
             (traceforge-test-default-keys
              '(("Back" "C-M-<left>") ("Back" "<mouse-4>")
@@ -97,7 +102,7 @@
     traceforge-popup--make-frame traceforge-search--space traceforge-text-preview--range-p
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
     traceforge-find-in-path--buffer traceforge-lsp--tick traceforge-lsp-query-active-p
-    traceforge-navigation-jump traceforge-code-declaration)
+    traceforge-navigation-jump traceforge-locations-show traceforge-code-declaration)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -361,6 +366,16 @@
                         (progn (font-lock-ensure)
                                (eq (get-text-property (point-min) 'face) 'font-lock-keyword-face))))))
 
+(defun traceforge-test-position-reasons ()
+  "在停用連線案例確認三個位置動作會提示而不送出要求。"
+  (when (and (equal traceforge-test-lsp-case "code-off") (bound-and-true-p traceforge-code-mode))
+    (cl-every (lambda (key)
+                (message nil)
+                (call-interactively (key-binding (kbd key)))
+                (and (equal (current-message) "語言服務自動啟動已停用")
+                     (not (traceforge-lsp-query-active-p))))
+              '("C-M-<f7>" "C-M-b" "C-S-b"))))
+
 (defun traceforge-test-code-off ()
   "只在專用的停用案例實際查詢並輸入一字，隨後還原測試檔。"
   (when (and (equal traceforge-test-lsp-case "code-off")
@@ -398,6 +413,7 @@
                        :path (traceforge-test-find-in-path)
                        :message (current-message)
                        :code (traceforge-test-code) :codeOff (traceforge-test-code-off)
+                       :positionOff (traceforge-test-position-reasons)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)
                        :skip (eq (bound-and-true-p traceforge-plugins--started) 'skipped)

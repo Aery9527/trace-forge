@@ -546,6 +546,14 @@
     (should (equal (traceforge-actions-name id) "Duplicate Line or Selection"))
     (should (equal (traceforge-actions-name custom) "Example.Plugin"))))
 
+(ert-deftest tf-actions-code-names ()
+  "用法、實作和型別宣告的完整名稱與鍵位標籤。"
+  (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")
+                   ("GotoImplementation" "Go to Implementation(s)" "C-M-b" "Ctrl+Alt+B")
+                   ("GotoTypeDeclaration" "Go to Type Declaration" "C-S-b" "Ctrl+Shift+B")))
+    (should (equal (traceforge-actions-name (car entry)) (nth 1 entry)))
+    (should (equal (traceforge-actions-key-name (nth 2 entry)) (nth 3 entry)))))
+
 (ert-deftest tf-actions-label-invalid-id ()
   "空白與非字串不是動作識別碼。"
   (dolist (id '(nil 9 "" " \t"))

@@ -48,7 +48,7 @@ function Initialize-LaunchFixture {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-settings.el') -Destination "$temp/lisp"
     foreach ($module in 'traceforge-lsp.el','traceforge-go-workspace.el','traceforge-go-lsp.el',
-                          'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-code.el') {
+                          'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-code.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
@@ -365,6 +365,7 @@ Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供
     $flags = @('-NoPlugins','-NoLsp')
     $editor = Read-LaunchWindow ($flags + $fromFile)
     $tree = Read-LaunchWindow $flags
+    if (!$editor.code.locations -or $tree.code.locations) { throw '用法、實作與型別宣告鍵位或適用範圍錯誤' }
     if (!$editor.code.declaration -or !$editor.code.history -or
         $tree.code.declaration -or !$tree.code.history) {
         throw '程式導覽預設鍵位或適用範圍錯誤'
@@ -904,7 +905,7 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
                'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp',
-               'lsp-query','navigation','code')
+               'lsp-query','navigation','locations','code')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
 $lastCore = Join-Path $sourceDir 'traceforge-code.el'
@@ -1018,6 +1019,7 @@ Test-LaunchCache '停用自動連線時 Ctrl+B 提示原因且可繼續輸入' {
     $view = Read-LaunchLsp 'code-off' @('-NoLsp','-File',$goFile)
     Assert-LaunchLsp $view 'trusted' -Off
     Assert-LaunchPassive $view
+    if (!$view.positionOff) { throw '用法、實作或型別宣告未提示自動連線已停用' }
     if (!$view.code.declaration -or $view.codeOff -cne '語言服務自動啟動已停用') {
         throw "Ctrl+B 提示或編輯狀態錯誤 $($view.codeOff)"
     }
@@ -1146,7 +1148,7 @@ Test-LaunchCache '延後載入的 Go 模組損壞時仍可編輯且只提示一�
 }
 
 # 只暫時改名本次測試建立的副本，確認兩類缺檔顯示不同結果。
-foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-code.el') {
+foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-locations.el','traceforge-code.el') {
     Test-LaunchCache "缺少 $moduleName 時依模組角色回報" {
         $null = Copy-LaunchGoMode
         Set-LaunchChoice $workspace 'trusted'

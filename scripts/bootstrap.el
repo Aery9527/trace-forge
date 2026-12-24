@@ -57,7 +57,7 @@
     "traceforge-search.el" "traceforge-text-preview.el"
     "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el"
     "traceforge-lsp.el" "traceforge-lsp-query.el" "traceforge-navigation.el"
-    "traceforge-code.el")
+    "traceforge-locations.el" "traceforge-code.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")

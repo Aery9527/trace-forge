@@ -115,7 +115,7 @@ function New-LaunchProcessInfo([string]$Group, [string]$Report) {
 
 # 初始檔案、介面、快捷鍵或設定不符時整輪失敗。
 function Assert-LaunchView($View, [string]$Group) {
-    if (!$View.preview -or $View.core.Count -ne 21) { throw "未載入全部核心或安全預覽 $Group" }
+    if (!$View.preview -or $View.core.Count -ne 22) { throw "未載入全部核心或安全預覽 $Group" }
     if (!$View.go) { throw "Go 模式登記或語言服務載入狀態不符 $Group" }
     if ($View.problems -or [bool]$View.plugin -ne ($Group -eq 'plugin')) {
         throw "外掛狀態不符 $Group $View"

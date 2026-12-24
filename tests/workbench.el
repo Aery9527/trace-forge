@@ -63,6 +63,35 @@
           (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))
       (should-not (tf-wb-navigate)))))
 
+(defun tf-wb-groups ()
+  "取得主選單各群組，不執行其中的命令。"
+  (let (groups)
+    (cl-letf (((symbol-function 'x-popup-menu)
+               (lambda (_ menu) (setq groups (cdr menu)) nil)))
+      (traceforge-workbench-menu))
+    groups))
+
+(ert-deftest tf-workbench-code-menu ()
+  "依註冊狀態建立 Edit、Navigate 群組，選單順序不受註冊順序影響。"
+  (tf-workspace t
+    (let ((ids '("GotoTypeDeclaration" "ShowUsages" "GotoImplementation")) called)
+      (should-not (assoc "Edit" (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (dolist (id ids)
+              (let ((name id))
+                (traceforge-actions-register name (lambda () (interactive) (push name called)) nil)))
+            (let* ((groups (tf-wb-groups)) (edit (cdr (assoc "Edit" groups)))
+                   (navigate (cdr (assoc "Navigate" groups))))
+              (should (equal (seq-take (mapcar #'car groups) 4) '("File" "Edit" "View" "Navigate")))
+              (should (equal (mapcar #'car edit) '("Show Usages")))
+              (should (equal (mapcar #'car navigate) '("Implementation(s)" "Type Declaration")))
+              (mapc #'call-interactively (mapcar #'cdr (append edit navigate)))
+              (should (equal called (list (car ids) (nth 2 ids) (cadr ids))))))
+        (mapc #'traceforge-actions-unregister ids))
+      (should-not (assoc "Edit" (tf-wb-groups)))
+      (should-not (tf-wb-navigate)))))
+
 (ert-deftest tf-workbench-layout ()
   "檔案啟動時焦點在中央，左右入口和專案樹可見。"
   (tf-workspace t

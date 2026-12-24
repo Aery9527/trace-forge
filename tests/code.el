@@ -423,16 +423,85 @@
     (should (equal (tf-code-message (tf-code-target src 50)) "目標行不存在，檔案可能已變更"))
     (tf-code-at src 1)))
 
+(defconst tf-code-extras
+  '(("ShowUsages" traceforge-code-usages :textDocument/references
+     ("C-M-<f7>") "Show Usages" "Edit" "Show Usages")
+    ("GotoImplementation" traceforge-code-implementation :textDocument/implementation
+     ("C-M-b" "C-M-<mouse-1>") "Go to Implementation(s)" "Navigate" "Implementation(s)")
+    ("GotoTypeDeclaration" traceforge-code-type-declaration :textDocument/typeDefinition
+     ("C-S-b" "C-S-<mouse-1>") "Go to Type Declaration" "Navigate" "Type Declaration"))
+  "新動作的識別碼、命令、方法、鍵位、全名與選單位置。")
+(defconst tf-code-usage-empty "No usages found in Project Files" "沒有專案內用法的提示。")
+(defconst tf-code-usage-one "It's the only usage in Project Files" "唯一用法的提示。")
+(defconst tf-code-reference :textDocument/references "查詢用法的服務方法。")
+(defconst tf-code-choose "Choose Declaration" "多個宣告的標題。")
+(defconst tf-code-shown "1 shown" "不完整時顯示保留筆數。")
+(defconst tf-code-incomplete "Results are incomplete" "處理後沒有候選但結果不完整的提示。")
+
+(defun tf-code-extra (index)
+  "取得 INDEX 所指動作，先驗證已註冊且綁定正確。"
+  (let* ((row (nth index tf-code-extras)) (id (car row)) (keys (nth 3 row)))
+    (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor))
+    (should (equal (traceforge-actions-keys id) keys))
+    (dolist (key keys) (should (eq (key-binding (kbd key)) (nth 1 row))))
+    row))
+
+(defun tf-code-send-extra (index)
+  "派送 INDEX 指定的預設按鍵，確認送出一次正確要求。"
+  (let ((row (tf-code-extra index)) (before (length tf-code-requests)))
+    (execute-kbd-macro (kbd (car (nth 3 row))))
+    (should (= (length tf-code-requests) (1+ before)))
+    (should (eq (cadar tf-code-requests) (nth 2 row)))))
+
+(defun tf-code-list (title)
+  "確認焦點位於 TITLE 的位置清單，回傳子視窗。"
+  (let ((child (selected-frame)))
+    (should (frame-parent child))
+    (should (equal (frame-parameter child 'title) title))
+    child))
+
+(defun tf-code-two (src peer)
+  "產生 SRC 和 PEER 的兩個位置。"
+  (vector (tf-code-target src) (tf-code-target peer)))
+
+(defmacro tf-code-tips (&rest body)
+  "在 BODY 中截取提示及其所在檔案，不建立系統提示框。"
+  (declare (indent 0))
+  `(let (tip tip-file)
+     (cl-letf (((symbol-function 'x-show-tip)
+                (lambda (text &rest _) (setq tip text tip-file buffer-file-name))))
+       ,@body)))
+
 (ert-deftest tf-code-multiple ()
-  "多筆結果不能逕自選第一筆，部分資料無效也須說明。"
+  "多筆有效位置由使用者選取。按 Esc 不開啟檔案或新增歷史。"
   (tf-code
-    (let ((target (tf-code-target peer)))
-      (should (string-search "多個目標" (tf-code-message (vector target target))))
-      (let ((text (tf-code-message (vector target nil))))
-        (should (string-search "多個目標" text))
-        (should (string-search "略過 1 筆" text)))
-      (tf-code-at src 1)
-      (should-not (get-file-buffer peer)))))
+    (tf-code-ask)
+    (tf-code-reply (tf-code-two src peer))
+    (tf-code-list tf-code-choose)
+    (execute-kbd-macro [escape])
+    (tf-code-at src 1)
+    (should-not traceforge-navigation--back)
+    (should-not (get-file-buffer peer))))
+
+(ert-deftest tf-code-duplicates ()
+  "同一位置重複回傳視為唯一目標。"
+  (tf-code
+    (tf-code-ask)
+    (tf-code-reply (tf-code-two peer (upcase peer)))
+    (tf-code-at peer tf-code-start)))
+
+(ert-deftest tf-code-partial ()
+  "略過一筆時即使只剩自身，也須由使用者確認。"
+  (tf-code
+    (goto-char tf-code-start)
+    (tf-code-ask)
+    (tf-code-reply (vector (tf-code-target src) nil))
+    (tf-code-list tf-code-choose)
+    (with-current-buffer (window-buffer)
+      (should (string-search "1 invalid result skipped" (buffer-string))))
+    (execute-kbd-macro [return])
+    (should (= 1 (length tf-code-requests)))
+    (tf-code-at src tf-code-start)))
 
 (ert-deftest tf-code-self ()
   "同路徑忽略大小寫，以完整文件的 UTF-16 範圍及兩端辨認自身。"
@@ -441,12 +510,270 @@
       (narrow-to-region (1- tf-code-start) (point-max))
       (cl-loop for n from tf-code-start to tf-code-end do
                (goto-char n)
-               (should (string-search "用法" (tf-code-message (tf-code-target (upcase src)))))
-               (tf-code-at src n)))
+               (tf-code-ask)
+               (tf-code-reply (tf-code-target (upcase src)))
+               (should (eq (cadar tf-code-requests) tf-code-reference))
+               (should (= n (caar tf-code-requests)))
+               (tf-code-tips
+                 (redisplay t)
+                 (tf-code-reply [])
+                 (should (equal tip tf-code-usage-empty)))
+               (tf-code-at src n)
+               (should-not traceforge-navigation--back)))
     (goto-char (1+ tf-code-end))
     (tf-code-ask)
     (tf-code-reply (tf-code-target src))
     (tf-code-at src tf-code-start)))
+
+(ert-deftest tf-code-self-choose ()
+  "宣告改查用法，從清單選定再返回與前進，不多記一筆。"
+  (tf-code
+    (goto-char tf-code-start)
+    (tf-code-ask)
+    (tf-code-reply (tf-code-target src))
+    (should (eq (cadar tf-code-requests) tf-code-reference))
+    (tf-code-reply (vector (tf-code-target src 0) (tf-code-target sdk) (tf-code-target peer)))
+    (tf-code-list "a😀中文z    2 usages    Project Files")
+    (execute-kbd-macro [down return])
+    (tf-code-at peer tf-code-start)
+    (should (= 1 (length traceforge-navigation--back)))
+    (execute-kbd-macro (kbd tf-code-back))
+    (tf-code-at src tf-code-start)
+    (execute-kbd-macro (kbd tf-code-forward))
+    (tf-code-at peer tf-code-start)))
+
+(ert-deftest tf-code-self-cancel ()
+  "改查用法後 Esc 先取消用法，移動游標也會使回覆失效。"
+  (tf-code
+    (traceforge-find-mode 1)
+    (traceforge-find-open)
+    (traceforge-workbench-focus)
+    (dolist (key '([escape] [right]))
+      (goto-char tf-code-start)
+      (tf-code-ask)
+      (tf-code-reply (tf-code-target src))
+      (should (eq (cadar tf-code-requests) tf-code-reference))
+      (execute-kbd-macro key)
+      (should-not (traceforge-lsp-query-active-p))
+      (should traceforge-find--file)
+      (tf-code-reply (tf-code-target peer))
+      (should (eq (window-buffer) (get-file-buffer src))))
+    (should (equal tf-code-cancelled '(4 2)))))
+
+(ert-deftest tf-code-extra-keys ()
+  "新動作都能以鍵盤送出要求，後者取代前者。"
+  (tf-code
+    (dotimes (i 3) (tf-code-send-extra i))
+    (should (equal tf-code-cancelled '(2 1)))
+    (tf-code-reply (tf-code-target peer) nil 1)
+    (tf-code-at src 1)
+    (tf-code-reply (tf-code-target sdk))
+    (tf-code-at sdk tf-code-start)))
+
+(ert-deftest tf-code-extra-menu ()
+  "從 Edit 或 Navigate 啟動查詢，不把選單點擊當作正文點擊。"
+  (tf-code
+    (forward-char)
+    (dotimes (i 3)
+      (let ((row (tf-code-extra i)) (this-command #'traceforge-workbench-menu)
+            (last-command-event (list 'mouse-1 (list (selected-frame) 'tab-bar '(1 . 1) 0))))
+        (cl-letf (((symbol-function 'x-popup-menu)
+                   (lambda (_ menu)
+                     (cdr (assoc (nth 6 row) (cdr (assoc (nth 5 row) (cdr menu))))))))
+          (traceforge-workbench-menu))
+        (should (eq (cadar tf-code-requests) (nth 2 row)))
+        (should (= 2 (caar tf-code-requests)))))))
+
+(ert-deftest tf-code-extra-action ()
+  "由動作搜尋用全名找到新動作並執行。"
+  (tf-code
+    (traceforge-search-mode 1)
+    (dotimes (i 3)
+      (let* ((row (tf-code-extra i)) (label (nth 4 row)) (home (selected-frame)))
+        (execute-kbd-macro (kbd "C-S-a"))
+        (should-not (eq home (selected-frame)))
+        (erase-buffer)
+        (insert label)
+        (let ((until (+ (float-time) 5)))
+          (while (and traceforge-search--timer (< (float-time) until))
+            (read-event nil nil 0.02))
+          (should-not traceforge-search--timer))
+        (with-current-buffer traceforge-search--results
+          (should (string-search label (buffer-string))))
+        (execute-kbd-macro [return])
+        (should (eq home (selected-frame)))
+        (should (eq (cadar tf-code-requests) (nth 2 row)))
+        (execute-kbd-macro [escape])))))
+
+(ert-deftest tf-code-extra-mouse ()
+  "預設實作與型別手勢、自訂用法手勢都只在首次放開時查詢。"
+  (tf-code
+    (traceforge-actions-copy tf-code-profile)
+    (dolist (pair '((1 C-M-down-mouse-1 C-M-mouse-1 C-M-double-mouse-1 C-M-drag-mouse-1)
+                    (2 C-S-down-mouse-1 C-S-mouse-1 C-S-double-mouse-1 C-S-drag-mouse-1)
+                    (0 S-down-mouse-1 S-mouse-1 S-double-mouse-1 S-drag-mouse-1)))
+      (let ((row (tf-code-extra (car pair))) (pos (posn-at-point tf-code-start)))
+        (when (zerop (car pair)) (traceforge-actions-bind (car row) '("S-<mouse-1>")))
+        (goto-char (point-min))
+        (tf-code-click (nth 1 pair) pos)
+        (should-not tf-code-requests)
+        (tf-code-click (nth 2 pair) pos)
+        (should (= tf-code-start (caar tf-code-requests)))
+        (should (eq (cadar tf-code-requests) (nth 2 row)))
+        (execute-kbd-macro (vector (list (nth 3 pair) pos 2)))
+        (execute-kbd-macro (vector (list (nth 4 pair) pos (posn-at-point 1))))
+        (should (= 1 (length tf-code-requests)))
+        (execute-kbd-macro [escape])
+        (setq tf-code-requests nil)))))
+
+(ert-deftest tf-code-extra-targets ()
+  "非用法查詢保留專案外位置，多筆清單可選擇，唯一實作直接跳轉。"
+  (tf-code
+    (dolist (pair '((1 "Choose Implementation of main (2 found)") (2 "Choose Type Declaration")))
+      (tf-code-send-extra (car pair))
+      (tf-code-reply (tf-code-two peer sdk))
+      (tf-code-list (cadr pair))
+      (execute-kbd-macro [down return])
+      (tf-code-at sdk tf-code-start)
+      (execute-kbd-macro (kbd tf-code-back))
+      (tf-code-at src 1))
+    (tf-code-send-extra 1)
+    (tf-code-reply (tf-code-target peer))
+    (tf-code-at peer tf-code-start)))
+
+(ert-deftest tf-code-extra-empty ()
+  "各動作的無結果提示出現在原處。"
+  (tf-code
+    (tf-code-tips
+      (let ((labels (list tf-code-usage-empty "No implementations found" tf-code-hint)))
+        (dotimes (i 3)
+          (tf-code-send-extra i)
+          (tf-code-reply [])
+          (should (equal tip (nth i labels)))
+          (should (equal tip-file src))
+          (tf-code-at src 1))))))
+
+(ert-deftest tf-code-only-usage ()
+  "唯一用法依專案篩選和去重後判斷，在目標顯示提示。"
+  (tf-code
+    (tf-code-tips
+      (tf-code-send-extra 0)
+      (tf-code-reply (vector (tf-code-target sdk) (tf-code-target peer) (tf-code-target (upcase peer))))
+      (tf-code-at peer tf-code-start)
+      (should (equal tip tf-code-usage-one))
+      (should (equal tip-file peer)))))
+
+(ert-deftest tf-code-incomplete ()
+  "五百筆之外無法推斷唯一或沒有用法，無效項也不可忽略。"
+  (tf-code
+    (tf-code-tips
+      (let ((data (make-vector 501 (tf-code-target sdk))))
+        (aset data 500 (tf-code-target peer))
+        (tf-code-send-extra 0)
+        (tf-code-reply data)
+        (should (equal tip tf-code-incomplete))
+        (aset data 0 (tf-code-target peer))
+        (tf-code-send-extra 0)
+        (tf-code-reply data)
+        (tf-code-list (concat "main    " tf-code-shown "    Project Files"))
+        (execute-kbd-macro [escape])
+        (tf-code-send-extra 1)
+        (tf-code-reply (vector (tf-code-target peer) nil))
+        (tf-code-list (concat "Choose Implementation of main (" tf-code-shown ")"))
+        (execute-kbd-macro [escape])
+        (tf-code-at src 1)))))
+
+(ert-deftest tf-code-extra-no-symbol ()
+  "找不到符號時仍能顯示清單，標題略去名稱。"
+  (tf-code
+    (cl-letf (((symbol-function 'thing-at-point) (lambda (&rest _) nil)))
+      (dotimes (i 2)
+        (tf-code-send-extra i)
+        (tf-code-reply (tf-code-two src peer))
+        (tf-code-list (nth i '("Usages    2 usages    Project Files" "Choose Implementation (2 found)")))
+        (execute-kbd-macro [escape])))))
+
+(ert-deftest tf-code-extra-reason ()
+  "安全預覽、停用、準備中和服務錯誤都保留原因，沒有送出不合法的要求。"
+  (tf-code
+    (tf-code-extra 0)
+    (dolist (reason (list nil "語言服務自動啟動已停用" tf-code-missing))
+      (cl-letf (((symbol-function 'traceforge-trust-ui-session) (lambda () reason))
+                ((symbol-function 'traceforge-lsp-server) (lambda () reason)))
+        (dolist (id (cons tf-code-id (mapcar #'car tf-code-extras)))
+          (message nil)
+          (traceforge-actions-execute id)
+          (should (equal (current-message) (or reason "工作台尚未信任此專案")))
+          (should-not tf-code-requests))))
+    (dotimes (i 3)
+      (let ((text "cannot find type %s 50%"))
+        (tf-code-send-extra i)
+        (tf-code-reply (list :code 0 :message text) t)
+        (should (equal (current-message) text))))))
+
+(ert-deftest tf-code-extra-shortcuts ()
+  "三項新動作都能改鍵，儲存再載入後仍可派送。"
+  (tf-code
+    (traceforge-actions-copy tf-code-profile)
+    (let ((keys '("C-k u" "C-k i" "C-k t")))
+      (dotimes (i 3)
+        (traceforge-actions-bind (car (tf-code-extra i)) (list (nth i keys))))
+      (traceforge-settings--save (traceforge-settings--file)
+                                 (traceforge-settings--preference-bytes (traceforge-actions-snapshot) []))
+      (traceforge-actions-restore saved)
+      (traceforge-settings-load)
+      (dotimes (i 3)
+        (execute-kbd-macro (kbd (nth i keys)))
+        (should (eq (cadar tf-code-requests) (nth 2 (nth i tf-code-extras))))))))
+
+(ert-deftest tf-code-extra-conflicts ()
+  "舊方案占用任何一個新鍵位時保留原檔，指出動作衝突。"
+  (tf-code-workspace
+    (dolist (row tf-code-extras)
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind "EditorDuplicate" (nth 3 row))
+      (let ((path (traceforge-settings--file))
+            (raw (traceforge-settings--preference-bytes (traceforge-actions-snapshot) [])))
+        (traceforge-settings--save path raw)
+        (traceforge-actions-restore saved)
+        (traceforge-code-mode 1)
+        (let ((err (should-error (traceforge-settings-load) :type 'user-error)))
+          (should (string-search (car row) (error-message-string err))))
+        (should (equal raw (traceforge-settings--raw path)))
+        (traceforge-code-mode -1)
+        (should (equal saved (traceforge-actions-snapshot)))))))
+
+(ert-deftest tf-code-list-stop ()
+  "停用、信任撤銷、關閉工作台都收起清單，不額外跳轉。"
+  (dolist (action '(disable revoke stop))
+    (tf-code
+      (let ((traceforge-trust-ui-session-hook nil))
+        (tf-code-send-extra 0)
+        (tf-code-reply (tf-code-two src peer))
+        (let ((child (selected-frame)))
+          (should (frame-parent child))
+          (pcase action
+            ('disable (traceforge-code-mode -1))
+            ('revoke (cl-letf (((symbol-function 'traceforge-trust-ui-session) #'ignore))
+                       (run-hooks 'traceforge-trust-ui-session-hook)))
+            ('stop (traceforge-workbench-stop)))
+          (should-not (frame-live-p child))
+          (should-not (get-file-buffer peer)))))))
+
+(ert-deftest tf-code-list-stale ()
+  "確認時檔案已刪除或行號失效，清單關閉並沿用導覽錯誤。"
+  (tf-code
+    (dolist (missing '(t nil))
+      (tf-code-send-extra 0)
+      (tf-code-reply (tf-code-two peer src))
+      (let ((child (selected-frame)))
+        (should (frame-parent child))
+        (if missing (delete-file peer) (with-temp-file peer (insert "short")))
+        (message nil)
+        (with-current-buffer (window-buffer)
+          (call-interactively (key-binding [return])))
+        (should-not (frame-live-p child))
+        (should (string-search (if missing "無法開啟檔案" "目標行不存在") (current-message)))))))
 
 (ert-deftest tf-code-empty ()
   "沒有結果時提示出現在游標上方，不搶走下一次輸入。"

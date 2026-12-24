@@ -2,9 +2,10 @@
 
 - `parts`:
 - `depends`:
-    - [動作與快捷鍵](sd-leaf-actions.md): 註冊位置查詢、錯誤導覽、返回與前進動作，套用目前的鍵位方案。
+    - [動作與快捷鍵](sd-leaf-actions.md): 註冊基本補全、位置查詢、錯誤導覽、返回與前進動作，套用目前的鍵位方案。
     - [工作台](sd-leaf-workbench.md): 取得中央編輯區，通知定位並接收停用通知。
     - [語言服務自動啟動](sd-leaf-lsp.md): 查詢目前分頁的服務或未就緒原因。
+    - [程式碼補全](sd-leaf-completion.md): 在可用分頁啟動基本補全，停用時收回功能。
     - [語言服務查詢](sd-leaf-lsp-query.md): 非同步查詢位置、判斷等待狀態與取消要求。
     - [位置清單](sd-leaf-locations.md): 整理候選位置、顯示摘要與交付選取結果。
     - [專案用法](sd-leaf-usages.md): 分批整理原始用法回覆與交付結果。
@@ -15,13 +16,14 @@
 
 ## 職責與邊界
 
-[程式開發模組](traceforge-code.el) 提供宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。現階段只有 Go 能提供服務。啟動時在還原個人鍵位之前啟用本模組。
+[程式開發模組](traceforge-code.el) 提供基本補全、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。現階段只有 Go 能提供服務。啟動時在還原個人鍵位之前啟用本模組。
 
 ## 資料流
 
 ```mermaid
 flowchart LR
     Input[選單、動作搜尋與快捷鍵] --> Action[動作表]
+    Action -->|基本補全| Complete[核對服務後交給補全模組]
     Action -->|返回與前進| History[導覽紀錄]
     Action -->|錯誤導覽| Local[目前文件的 Flymake 診斷]
     Local -->|尚未啟用或沒有回報| Message
@@ -47,6 +49,7 @@ flowchart LR
 ## 操作
 
 - `traceforge-code-mode` 為全域模式。重複啟用不重複註冊。註冊失敗時只撤回本次已註冊的動作。啟用時若尚未啟用導覽模式，則一併啟用。停用或工作台關閉時取消查詢、關閉位置清單、隱藏提示、移除自己的快捷鍵與動作。由本模式啟用的導覽模式也會停用。
+- `CodeCompletion` 只適用於編輯區，預設 Ctrl+Space，IDEA 與 GoLand 個人方案為 Alt+,。沿用目前分頁的服務。不可用時提示原因，可用時才從指定目錄載入補全模組。
 - `GotoDeclaration` 執行 `traceforge-code-declaration`，編輯區預設 Ctrl+B、Ctrl+Click 或 Middle-Click。
 - `FindUsages` 預設 Alt+F7。由 `traceforge-code-find-usages` 查詢專案用法，送出與 Show Usages 相同的要求，收到回覆後交給專案用法模組。
 - `ShowUsages` 預設 Ctrl+Alt+F7。`GotoImplementation` 預設 Ctrl+Alt+B 或 Ctrl+Alt+Click。`GotoTypeDeclaration` 預設 Ctrl+Shift+B 或 Ctrl+Shift+Click。

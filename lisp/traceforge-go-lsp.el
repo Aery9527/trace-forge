@@ -105,7 +105,7 @@
 (defconst traceforge-go-lsp--ignore
   '(:codeActionProvider :codeLensProvider :executeCommandProvider :documentFormattingProvider
     :documentRangeFormattingProvider :documentOnTypeFormattingProvider :inlayHintProvider
-    :semanticTokensProvider :completionProvider :hoverProvider :signatureHelpProvider
+    :semanticTokensProvider :hoverProvider :signatureHelpProvider
     :documentHighlightProvider :documentSymbolProvider :renameProvider
     :callHierarchyProvider :declarationProvider :typeHierarchyProvider :workspaceSymbolProvider)
   "Go 分頁暫不採用的伺服器能力。")

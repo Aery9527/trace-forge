@@ -970,6 +970,8 @@
            (traceforge-workbench--submenu "Edit" (list usages))
            (traceforge-workbench--view-menu)
            (traceforge-workbench--action-menu "Navigate" traceforge-workbench--navigate)
+           (traceforge-workbench--submenu
+            "Code" (list (traceforge-workbench--action-menu "Code Completion" '(("CodeCompletion" . "Basic")))))
            (traceforge-workbench--action-menu "Tools" tools)))))
 
 (defun traceforge-workbench-menu ()

@@ -136,6 +136,10 @@
       (traceforge-actions-suspend t))
     (should (eq (key-binding (kbd "M-,")) #'completion-at-point))))
 
+(ert-deftest tf-actions-completion-label ()
+  "搜尋與設定在註冊前也能顯示基本補全名稱。"
+  (should (equal (traceforge-actions-name tf-action-complete) "Basic")))
+
 (ert-deftest tf-actions-rename ()
   "改名保留鍵位，空白或現有名稱不得取代原方案。"
   (tf-with-actions

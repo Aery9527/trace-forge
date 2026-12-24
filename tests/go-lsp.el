@@ -36,7 +36,7 @@
 (defconst tf-gl-ignored
   '(:codeActionProvider :codeLensProvider :executeCommandProvider :documentFormattingProvider
     :documentRangeFormattingProvider :inlayHintProvider :semanticTokensProvider
-    :completionProvider :hoverProvider :signatureHelpProvider :documentHighlightProvider
+    :hoverProvider :signatureHelpProvider :documentHighlightProvider
     :documentSymbolProvider :renameProvider :documentOnTypeFormattingProvider
     :callHierarchyProvider :declarationProvider :typeHierarchyProvider :workspaceSymbolProvider)
   "此階段不應啟用的能力。")
@@ -445,7 +445,7 @@
     (should (= 1 (length tf-gl-calls)))))
 
 (ert-deftest tf-gl-capabilities ()
-  "保持現有對應、位置查詢與診斷，不登記 Eglot 檔案監看。"
+  "允許補全，保持現有對應、位置查詢與診斷，不登記 Eglot 檔案監看。"
   (tf-gl
     (let* ((mapping (copy-tree eglot-server-programs))
            (server (tf-gl-ready))
@@ -459,6 +459,7 @@
       (should-not (eq (plist-get (plist-get workspace :didChangeWatchedFiles) :dynamicRegistration) t))
       (should-not (eq (plist-get (plist-get window :showDocument) :support) t))
       (should-not (or eglot-autoreconnect eglot-sync-connect eglot-autoshutdown eglot-extend-to-xref))
+      (should-not (memq :completionProvider eglot-ignored-server-capabilities))
       (should-not (memq :definitionProvider eglot-ignored-server-capabilities))
       (should-not (memq :diagnosticProvider eglot-ignored-server-capabilities))
       (dolist (cap tf-gl-navigation) (should-not (memq cap eglot-ignored-server-capabilities)))

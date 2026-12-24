@@ -176,6 +176,25 @@
         (mapc #'traceforge-actions-unregister ids))
       (should-not (tf-wb-navigate)))))
 
+(ert-deftest tf-workbench-completion-menu ()
+  "只有已註冊時提供巢狀補全入口，顯示個人方案並派發至目前編輯區。"
+  (tf-workspace t
+    (let ((id "CodeCompletion") (back "Back") (labels '("Code" "Code Completion" "Basic")) called)
+      (should-not (assoc (car labels) (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register id (lambda () (interactive) (setq called (selected-window)))
+                                         '(:context editor :keys ("C-SPC")))
+            (traceforge-actions-register back #'ignore nil)
+            (should (equal (cadr (member "Navigate" (mapcar #'car (tf-wb-groups)))) (car labels)))
+            (should (equal (tf-wb-hint labels) "Alt+,"))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu labels))))
+              (traceforge-workbench-menu))
+            (should (eq called (traceforge-workbench-editor-window))))
+        (traceforge-actions-unregister back)
+        (traceforge-actions-unregister id))
+      (should-not (assoc (car labels) (tf-wb-groups))))))
+
 (ert-deftest tf-workbench-code-menu ()
   "依註冊狀態建立 Edit、Navigate 群組，選單順序不受註冊順序影響。"
   (tf-workspace t

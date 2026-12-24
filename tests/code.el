@@ -133,6 +133,67 @@
       (should (equal old (mapcar (lambda (key) (key-binding (kbd key))) tf-code-keys)))
       (should (equal maps emulation-mode-map-alists)))))
 
+(defconst tf-code-completion "CodeCompletion" "基本補全動作。")
+(defconst tf-code-personal "M-," "IDEA 和 GoLand 個人方案的基本補全按鍵。")
+
+(ert-deftest tf-code-completion-keys ()
+  "只有編輯區提供補全，遵循個人與預設方案，可以解綁。"
+  (tf-code
+    (should (eq (cdr (assoc tf-code-completion (traceforge-actions-catalog))) 'editor))
+    (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+      (traceforge-actions-select profile)
+      (let ((key (if (string-prefix-p "IntelliJ" profile) "C-SPC" tf-code-personal)))
+        (should (equal (traceforge-actions-keys tf-code-completion) (list key)))
+        (should (eq (key-binding (kbd key)) #'traceforge-code-complete))))
+    (traceforge-actions-copy tf-code-profile)
+    (traceforge-actions-bind tf-code-completion nil)
+    (should-not (traceforge-actions-keys tf-code-completion))
+    (traceforge-code-mode -1)
+    (should-not (assoc tf-code-completion (traceforge-actions-catalog)))))
+
+(ert-deftest tf-code-completion-blocked ()
+  "沒有可用服務時回報原因，不載入補全或啟動語言服務。"
+  (tf-code
+    (let ((reason "尚未接管測試分頁"))
+      (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () reason))
+                ((symbol-function 'traceforge-go-lsp-start) (lambda () (ert-fail "啟動服務"))))
+        (should (equal (cadr (should-error (traceforge-code-complete) :type 'user-error)) reason))
+        (should-not (featurep 'traceforge-completion))
+        (should-not (featurep 'company))))))
+
+(ert-deftest tf-code-completion-dispatch ()
+  "個人快捷鍵和動作搜尋聚焦編輯區，第一次操作才從指定目錄取得補全模組。"
+  (tf-code
+    (let* ((traceforge-lsp-directory base)
+           (module (expand-file-name "traceforge-completion.el" base))
+           (present (featurep 'traceforge-completion)) loaded calls stopped)
+      (traceforge-search-mode 1)
+      (unwind-protect
+          (cl-letf* ((real-load (symbol-function 'load))
+                     ((symbol-function 'load)
+                      (lambda (path &rest args)
+                        (if (not (equal module path)) (apply real-load path args)
+                          (cl-incf loaded) (provide 'traceforge-completion))))
+                     ((symbol-function 'traceforge-completion-basic)
+                      (lambda () (push (selected-window) calls)))
+                     ((symbol-function 'traceforge-completion-stop)
+                      (lambda () (setq stopped t))))
+            (setq loaded 0)
+            (execute-kbd-macro (kbd tf-code-personal))
+            (execute-kbd-macro (kbd "C-S-a"))
+            (erase-buffer)
+            (insert tf-code-completion)
+            (let ((until (+ (float-time) 5)))
+              (while (and traceforge-search--timer (< (float-time) until))
+                (read-event nil nil 0.02)))
+            (execute-kbd-macro [return])
+            (should (= loaded 1))
+            (should (equal calls (make-list 2 (traceforge-workbench-editor-window))))
+            (traceforge-code-mode -1)
+            (should stopped))
+        ;; 模擬載入仍會寫入全域 features，只移除本例加入的項目。
+        (unless present (setq features (delq 'traceforge-completion features)))))))
+
 (ert-deftest tf-code-independent ()
   "保留原本就啟用的導覽模式與其歷史。"
   (tf-code-workspace

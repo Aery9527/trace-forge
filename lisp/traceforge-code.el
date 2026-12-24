@@ -10,6 +10,7 @@
 (require 'traceforge-usages)
 (require 'thingatpt)
 
+(defvar native-comp-jit-compilation)
 (defvar flymake-wrap-around)
 (declare-function flymake-diagnostics "flymake" (&optional beg end))
 (declare-function flymake-running-backends "flymake" ())
@@ -24,7 +25,8 @@
 (defconst traceforge-code--problem-lines 10 "診斷說明行數上限。")
 
 (defconst traceforge-code--commands
-  '(("GotoDeclaration" traceforge-code-declaration :context editor
+  '(("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
+    ("GotoDeclaration" traceforge-code-declaration :context editor
      :keys ("C-b" "C-<mouse-1>" "<mouse-2>"))
     ("FindUsages" traceforge-code-find-usages :context editor :keys ("M-<f7>"))
     ("ShowUsages" traceforge-code-usages :context editor :keys ("C-M-<f7>"))
@@ -144,6 +146,25 @@
         (error nil))
       (message "%s" text)))
 
+(declare-function traceforge-completion-basic "traceforge-completion" ())
+(declare-function traceforge-completion-stop "traceforge-completion" ())
+
+(defun traceforge-code--completion ()
+  "只從啟動端指定的位置載入補全模組。"
+  (unless (featurep 'traceforge-completion)
+    (unless (and (stringp traceforge-lsp-directory) (file-name-absolute-p traceforge-lsp-directory))
+      (user-error "未指定補全模組目錄"))
+    (let ((native-comp-jit-compilation nil))
+      (load (expand-file-name "traceforge-completion.el" traceforge-lsp-directory) nil t t))))
+
+(defun traceforge-code-complete ()
+  "在編輯區啟動基本補全。"
+  (interactive)
+  (let ((service (traceforge-lsp-server)))
+    (when (stringp service) (user-error "%s" service)))
+  (traceforge-code--completion)
+  (traceforge-completion-basic))
+
 (defun traceforge-code--stop ()
   "工作台停用時卸下程式導覽入口。"
   (traceforge-code-mode -1))
@@ -163,6 +184,7 @@
 (defun traceforge-code--disable ()
   "只撤回本次啟用的項目。"
   (when traceforge-code--installed
+    (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)
     (traceforge-lsp-query-cancel)
     (traceforge-locations-close))
@@ -178,7 +200,7 @@
     (traceforge-navigation-mode -1)))
 
 (define-minor-mode traceforge-code-mode
-  "提供工作台的宣告、用法、實作、型別宣告、錯誤導覽、返回與前進命令。"
+  "提供工作台的基本補全、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進命令。"
   :global t :group 'editing
   (cond
    ((not traceforge-code-mode) (traceforge-code--disable))

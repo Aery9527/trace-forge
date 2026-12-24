@@ -4,13 +4,52 @@ $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules"
 . (Join-Path $PSScriptRoot 'workspace-paths.ps1')
 
-# 若有建置標記，僅回報名稱，不開啟項目或跟隨連結。
-function Assert-JavaFolder([string]$Folder) {
-    $markers = 'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts',
-               '.project', '.classpath', '.factorypath'
-    foreach ($marker in $markers) {
+# 沒有啟用辨認時維持原來的標記順序，遇到 POM 就停止。
+function Test-JavaFolder([string]$Folder) {
+    $entry = [WorkspacePath]::Read("$Folder\pom.xml")
+    if ($null -ne $entry) {
+        if ($env:TRACEFORGE_JAVA_MAVEN -cne '1') { Stop-PathCheck marker-pom.xml }
+        $problem = Get-EntryProblem $entry 'pom.xml'
+        if ($problem) { Stop-PathCheck "pom-$problem" }
+        if ($entry.flags -band [IO.FileAttributes]::Directory) { Stop-PathCheck pom-type }
+    }
+    foreach ($marker in 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts',
+                       '.project', '.classpath', '.factorypath') {
         if ($null -ne [WorkspacePath]::Read("$Folder\$marker")) { Stop-PathCheck "marker-$marker" }
     }
+    return $null -ne $entry
+}
+
+# 只檢查目前文件到工作台根這條路徑。子模組歸屬交由服務確認。
+function Test-JavaMavenRoot([string[]]$Parts, [int]$Depth) {
+    $nested = $false
+    for ($i = $Parts.Length - 1; $i -gt $Depth; $i--) {
+        if (Test-JavaFolder ([string]::Join('\', $Parts, 0, $i))) { $nested = $true }
+    }
+    if (Test-JavaFolder ([string]::Join('\', $Parts, 0, $Depth))) { return $true }
+    if ($nested) { Stop-PathCheck pom-root }
+    return $false
+}
+
+# 個人設定只供提示。父目錄不存在、不可查或含連結時不讀取下層。
+function Test-MavenSettings([string]$HomePath) {
+    try {
+        return $null -eq (Get-ToolPathProblem "$HomePath/.m2/settings.xml" file)
+    } catch { return $false }
+}
+
+# 直接採用外部既有儲存庫，不建立目錄或執行 Maven。
+function Get-MavenOptions {
+    $user = $env:USERPROFILE.Replace('\', '/').TrimEnd('/')
+    $repository = ($env:TRACEFORGE_MAVEN_REPOSITORY ?? "$user/.m2/repository").Replace('\', '/').TrimEnd('/')
+    if ("$repository/".Equals($root, [StringComparison]::OrdinalIgnoreCase)) { Stop-PathCheck repo-project }
+    $problem = Get-ToolPathProblem $repository directory
+    if ($problem) { Stop-PathCheck "repo-$problem" }
+    $mirror = $env:TRACEFORGE_MAVEN_MIRROR_ID
+    if ($null -ne $mirror -and $mirror -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z') {
+        Stop-PathCheck mirror-id
+    }
+    return ,@('maven', $repository, $mirror, (Test-MavenSettings $user))
 }
 
 # 限定安裝器發布的位置。啟動器與共用設定必須齊全。
@@ -112,11 +151,10 @@ $parts = $file.Split('/')
 if (!(Test-LocalVolume $parts[0])) { Stop-PathCheck drive }
 $rootLength = $root.Split('/').Length - 1
 $aliases = @(Get-ProjectAliases $parts $rootLength)
-for ($i = $parts.Length - 1; $i -ge $rootLength; $i--) {
-    Assert-JavaFolder ([string]::Join('\', $parts, 0, $i))
-}
+$options = @()
+if (Test-JavaMavenRoot $parts $rootLength) { $options = Get-MavenOptions }
 $jar = Get-JdtlsFile 'plugins/org.eclipse.equinox.launcher_1.8.0.v20260804-1928.jar'
 $config = Get-JdtlsFile 'config_win/config.ini'
 $java = Get-JavaPath
-$result = @('ok', 0, $aliases, $java, $jar, $config)
+$result = @('ok', 0, $aliases, $java, $jar, $config) + $options
 [Console]::Write((ConvertTo-Json -InputObject $result -Compress -EscapeHandling EscapeNonAscii))

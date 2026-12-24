@@ -48,6 +48,13 @@ flowchart LR
 - 核對通過但尚未許可時，提供待確認的工作台根、儲存庫路徑、鏡像識別及是否有個人設定檔，對服務只交付需載入的原因。同一信任期間重查，若根目錄、儲存庫、鏡像識別與個人設定檔狀態不變，沿用同一選項物件。使用者明確確認目前選項才給予本次許可，不寫入信任記錄。重新檢查通過且許可相符，才在原成功結果後附加 Maven 設定。
 - 許可綁定本視窗的信任識別子、工作台根、已檢查的儲存庫完整路徑及鏡像識別。撤銷信任、切換專案、重新檢查發現儲存庫或鏡像不同時，舊選項不能授權，舊許可不能復用。確認後啟動與手動同步前皆要重查，不監看環境變數或檔案變化。
 
+#### 介面
+
+- [工作區模組](traceforge-java-workspace.el) 的 `traceforge-java-workspace-maven-enable` 控制辨認開關。不沿用父行程的同名選擇。停用清除許可，仍在途的 Maven 回報只通知一次已停用。取消文件檢查或撤銷信任的舊回報仍不交付。
+- `traceforge-java-workspace-maven-option` 只提供目前有效的 `traceforge-maven-option`，包含根目錄、儲存庫路徑、鏡像識別、個人設定檔存在狀態與信任期間。選項在回呼前就緒。較早送出而較晚完成的檢查不可改變新選項或許可。較舊結果與目前狀態一致時照常交付，衝突時拒絕並回報原因。
+- `traceforge-java-workspace-maven-allow` 只接受目前選項物件，可重複確認。`traceforge-java-workspace-maven-allowed-p` 依信任期間、根、儲存庫和鏡像判斷許可。路徑不分大小寫。個人設定檔存在狀態變更會更換選項，不會單獨撤銷許可。獲准後的成功回報以第五項交付選項。
+- 依收到的結果判定。根 POM 消失、目前文件到根之間任一 POM 類型不符、為連結或短名別名，或儲存庫、鏡像不合格時，撤銷整個工作台的 Maven 許可。其他 Gradle 或 Eclipse 標記只拒絕該分頁。查詢逾時、暫時失敗或缺少 Java 工具不交付工具，不因此撤銷許可。若根 POM 消失且沒有子 POM，或改用其他合格儲存庫、鏡像，同時缺少 Java 工具時只回報工具問題。等下次取得完整結果再判定是否撤銷。
+
 ### 工具來源
 
 - 使用 `%LOCALAPPDATA%/TraceForge/tools/jdtls-1.61.0/` 下的 `plugins/org.eclipse.equinox.launcher_1.8.0.v20260804-1928.jar` 與 `config_win/config.ini`。不符時提示執行 `scripts/install-jdtls.ps1`。

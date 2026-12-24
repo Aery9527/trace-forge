@@ -452,6 +452,580 @@
     (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server
                   (expand-file-name tf-jw-config user-emacs-directory))))
 
+(defconst tf-jw-repo-key "TRACEFORGE_MAVEN_REPOSITORY" "外部儲存庫。")
+(defconst tf-jw-mirror-key "TRACEFORGE_MAVEN_MIRROR_ID" "鏡像識別。")
+(defconst tf-jw-switch "TRACEFORGE_JAVA_MAVEN" "工作台控制的辨認開關。")
+
+(defmacro tf-jw-maven (&rest body)
+  "在隔離的個人目錄與工作台啟用 Maven 辨認，執行 BODY。"
+  (declare (indent 0))
+  `(tf-jw
+     (let ((repo (expand-file-name ".m2/repository" base))
+           (custom (expand-file-name "套件庫 [A] & B" base)))
+       (setenv tf-jw-repo-key nil)
+       (setenv tf-jw-mirror-key nil)
+       (setenv tf-jw-switch "0")
+       (make-directory repo t)
+       (unwind-protect
+           (progn
+             (traceforge-java-workspace-maven-enable t)
+             ,@body)
+         (traceforge-java-workspace-maven-enable nil)))))
+
+(defun tf-jw-offer ()
+  "核對尚未同意時只提示 Load。"
+  (setq tf-jw-events nil)
+  (tf-jw-denied "Maven" "Load")
+  (let ((option (traceforge-java-workspace-maven-option)))
+    (should (traceforge-maven-option-p option))
+    (should-not (traceforge-java-workspace-maven-allowed-p option))
+    option))
+
+(defun tf-jw-approve ()
+  "同意一次待確認選項並回傳選項。"
+  (let ((option (tf-jw-offer)))
+    (should (eq t (traceforge-java-workspace-maven-allow option)))
+    (should (traceforge-java-workspace-maven-allowed-p option))
+    option))
+
+(defmacro tf-jw-import (option)
+  "確認成功結果中的工具與 OPTION。"
+  `(progn
+     (setq tf-jw-events nil)
+     (should (equal (tf-jw-result)
+                    (list (list root (expand-file-name tf-jw-exe jdk) server config ,option) nil)))))
+
+(defun tf-jw-no-access (option)
+  "舊 OPTION 不可再授權或取得服務。"
+  (should-not (traceforge-java-workspace-maven-allowed-p option))
+  (should-error (traceforge-java-workspace-maven-allow option) :type 'user-error))
+
+(ert-deftest tf-jw-maven-pending ()
+  "在回呼前保留選項，不交付 Java 工具。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let (received)
+      (traceforge-java-workspace-check
+       (lambda (tools reason)
+         (setq received (list (traceforge-java-workspace-maven-option) tools reason))))
+      (let ((end (+ (float-time) tf-jw-limit)))
+        (while (and (null received) (< (float-time) end))
+          (accept-process-output nil 0.05)))
+      (pcase-let ((`(,item ,tools ,reason) received))
+        (should-not tools)
+        (should (string-search "Load" reason))
+        (should (equal root (traceforge-maven-option-root item)))
+        (should (eq (traceforge-trust-ui-session) (traceforge-maven-option-session item)))
+        (should (equal repo (traceforge-maven-option-repository item)))
+        (should-not (traceforge-maven-option-mirror item))
+        (should-not (traceforge-maven-option-settings item))))))
+
+(ert-deftest tf-jw-maven-nested ()
+  "根與子 POM 共用工作台，許可後重查才交付工具。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-touch src tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (should (traceforge-java-workspace-maven-allow item))
+      (tf-jw-import item)
+      (should (eq item (traceforge-java-workspace-maven-option))))))
+
+(ert-deftest tf-jw-maven-again ()
+  "同一信任期間另一分頁完成檢查不更換待確認選項。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-offer)))
+      (with-temp-buffer
+        (java-mode)
+        (setq buffer-file-name (tf-jw-touch src "Other.java"))
+        (should (eq item (tf-jw-offer))))
+      (should (traceforge-java-workspace-maven-allow item)))))
+
+(ert-deftest tf-jw-maven-identity ()
+  "內容相同的副本不能代替待確認物件授權。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-offer)))
+      (tf-jw-no-access (copy-traceforge-maven-option item))
+      (should-not (traceforge-java-workspace-maven-allowed-p item))
+      (should (traceforge-java-workspace-maven-allow item))
+      (should (traceforge-java-workspace-maven-allowed-p (copy-traceforge-maven-option item))))))
+
+(ert-deftest tf-jw-maven-no-option ()
+  "沒有有效選項不可授權。"
+  (tf-jw-maven
+    (should-not (traceforge-java-workspace-maven-option))
+    (tf-jw-no-access nil)
+    (tf-jw-no-access 'invalid)))
+
+(ert-deftest tf-jw-maven-settings ()
+  "個人設定檔存在性改變只更新選項，保留已同意的路徑。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (tf-jw-touch base ".m2/settings.xml")
+      (tf-jw-import (traceforge-java-workspace-maven-option))
+      (let ((next (traceforge-java-workspace-maven-option)))
+        (should-not (eq item next))
+        (should (eq t (traceforge-maven-option-settings next)))
+        (should-error (traceforge-java-workspace-maven-allow item) :type 'user-error)
+        (should (traceforge-java-workspace-maven-allowed-p next))
+        (should (traceforge-java-workspace-maven-allowed-p item))))))
+
+(ert-deftest tf-jw-maven-retrust ()
+  "撤銷及重新信任後不能復用舊許可。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (should-not (eq item (tf-jw-offer)))
+      (tf-jw-no-access item))))
+
+(ert-deftest tf-jw-maven-disable ()
+  "停用後舊許可失效且恢復拒絕。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (traceforge-java-workspace-maven-enable nil)
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-unsupported tf-jw-pom)
+      (traceforge-java-workspace-maven-enable t)
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-pending-stop ()
+  "查詢期間停用後再開，舊回報仍只回呼一次並說明已停用。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-start)
+    (should (process-live-p (car tf-jw-children)))
+    (traceforge-java-workspace-maven-enable nil)
+    (traceforge-java-workspace-maven-enable t)
+    (tf-jw-wait)
+    (should (equal tf-jw-events '((nil "Maven 辨認已停用"))))
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-sub ()
+  "只有子 POM 提示另開專案根。"
+  (tf-jw-maven
+    (tf-jw-touch src tf-jw-pom)
+    (tf-jw-denied tf-jw-pom "另開")
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-mixed ()
+  "根 POM 與 Gradle 共存仍拒絕。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-touch root tf-jw-gradle)
+    (tf-jw-denied tf-jw-unsupported tf-jw-gradle)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-eclipse ()
+  "子 POM 與 Eclipse 共存仍拒絕。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-touch src tf-jw-pom)
+    (tf-jw-touch src tf-jw-eclipse)
+    (tf-jw-denied tf-jw-unsupported tf-jw-eclipse)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-directory ()
+  "根 POM 不可為目錄。"
+  (tf-jw-maven
+    (make-directory (expand-file-name tf-jw-pom root))
+    (tf-jw-denied tf-jw-pom "類型")
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-link ()
+  "子 POM 接合點應拒絕。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((link (tf-jw-junction src tf-jw-pom)))
+      (unwind-protect (tf-jw-denied tf-jw-pom tf-jw-link-hint)
+        (delete-directory link)))
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-same-root ()
+  "儲存庫不得等於根路徑。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key (directory-file-name root))
+    (tf-jw-denied tf-jw-repo-key tf-jw-project-hint)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-inside ()
+  "儲存庫不得位於專案內。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key src)
+    (tf-jw-denied tf-jw-repo-key tf-jw-project-hint)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-missing ()
+  "沒有明確指定的儲存庫時不可建立或回退。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key custom)
+    (tf-jw-denied tf-jw-repo-key tf-jw-missing)
+    (should-not (file-exists-p custom))
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-no-default ()
+  "預設儲存庫不存在時不建立。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (delete-directory repo)
+    (tf-jw-denied tf-jw-repo-key tf-jw-missing)
+    (should-not (file-exists-p repo))
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-repo-link ()
+  "拒絕用接合點指定儲存庫。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((link (tf-jw-junction base "linked")))
+      (unwind-protect
+          (progn (setenv tf-jw-repo-key link) (tf-jw-denied tf-jw-repo-key tf-jw-link-hint))
+        (delete-directory link)))
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-repo-file ()
+  "儲存庫不可是檔案。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key (tf-jw-touch base "file"))
+    (tf-jw-denied tf-jw-repo-key "類型")
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-empty-repo ()
+  "拒絕無效的指定儲存庫 \"\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key "")
+    (tf-jw-denied tf-jw-repo-key tf-jw-path)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-relative ()
+  "拒絕無效的指定儲存庫 \"relative\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key "relative")
+    (tf-jw-denied tf-jw-repo-key tf-jw-path)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-semicolon ()
+  "拒絕無效的指定儲存庫 (concat repo \";lib\")。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-repo-key (concat repo ";lib"))
+    (tf-jw-denied tf-jw-repo-key tf-jw-path)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-empty-mirror ()
+  "拒絕不符合格式的鏡像識別 \"\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "")
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-long-mirror ()
+  "拒絕不符合格式的鏡像識別 (make-string 129 ?a)。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key (make-string 129 ?a))
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-first-char ()
+  "拒絕不符合格式的鏡像識別 \"_local\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "_local")
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-blank ()
+  "拒絕不符合格式的鏡像識別 \"a \"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "a ")
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-non-ascii ()
+  "拒絕不符合格式的鏡像識別 \"a中\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "a中")
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-xml ()
+  "拒絕不符合格式的鏡像識別 \"a<&\"。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "a<&")
+    (tf-jw-denied tf-jw-mirror-key)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(ert-deftest tf-jw-maven-custom ()
+  "明確的儲存庫接受反斜線、尾端分隔符且不要求有個人設定目錄。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (delete-directory repo)
+    (delete-directory (expand-file-name ".m2" base))
+    (make-directory custom)
+    (setenv tf-jw-repo-key (subst-char-in-string ?/ ?\\ (file-name-as-directory custom)))
+    (let ((item (tf-jw-offer)))
+      (should (equal custom (traceforge-maven-option-repository item)))
+      (should-not (traceforge-maven-option-settings item)))))
+
+(ert-deftest tf-jw-maven-mirror ()
+  "保留 128 字元合法鏡像識別的大小寫。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((id (concat "9a.B_-" (make-string 122 ?Z))))
+      (setenv tf-jw-mirror-key id)
+      (should (equal id (traceforge-maven-option-mirror (tf-jw-offer)))))))
+
+(ert-deftest tf-jw-maven-path-case ()
+  "同一儲存庫不同大小寫不撤銷許可。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-repo-key (upcase repo))
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-maven-moved ()
+  "改用另一個儲存庫後即使改回也要重新確認。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (make-directory custom)
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-repo-key custom)
+      (should-not (eq item (tf-jw-offer)))
+      (tf-jw-no-access item)
+      (setenv tf-jw-repo-key nil)
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-mirror-case ()
+  "鏡像識別只改大小寫也要重新確認。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (setenv tf-jw-mirror-key "Lab")
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-mirror-key "lab")
+      (should-not (eq item (tf-jw-offer)))
+      (tf-jw-no-access item)
+      (setenv tf-jw-mirror-key "Lab")
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-invalid-repo ()
+  "指定無效儲存庫後原許可失效。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-repo-key custom)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-repo-key)
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item)
+      (setenv tf-jw-repo-key nil)
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-invalid-id ()
+  "指定無效鏡像後原許可失效。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-mirror-key " ")
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-mirror-key)
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item)
+      (setenv tf-jw-mirror-key nil)
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-changed-pom ()
+  "根 POM 變成目錄後原許可失效。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (delete-file (expand-file-name tf-jw-pom root))
+      (make-directory (expand-file-name tf-jw-pom root))
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-pom)
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item)
+      (delete-directory (expand-file-name tf-jw-pom root))
+      (tf-jw-touch root tf-jw-pom)
+      (should-not (eq item (tf-jw-offer))))))
+
+(ert-deftest tf-jw-maven-deleted ()
+  "移除根 POM 後回到純 Java 並使原許可失效。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (delete-file (expand-file-name tf-jw-pom root))
+      (setq tf-jw-events nil)
+      (tf-jw-success jdk)
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item))))
+
+(ert-deftest tf-jw-maven-lost-jdk ()
+  "JDK 暫時不合格不交付工具，恢復後沿用許可。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (setenv tf-jw-key custom)
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-key)
+      (setenv tf-jw-key nil)
+      (tf-jw-import item))))
+
+(ert-deftest tf-jw-maven-timeout ()
+  "查詢逾時不交付工具，保留原許可。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (cl-letf (((symbol-function 'traceforge-workspace-check)
+                 (lambda (_ callback) (funcall callback nil "Windows 路徑查詢逾時"))))
+        (setq tf-jw-events nil)
+        (tf-jw-denied "逾時"))
+      (should (traceforge-java-workspace-maven-allowed-p item)))))
+
+(ert-deftest tf-jw-maven-late ()
+  "舊分頁的純 Java 回報晚到，不可清除新選項或取得工具。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let (late old)
+      (cl-letf (((symbol-function 'traceforge-workspace-check)
+                 (lambda (_ callback) (setq late callback))))
+        (traceforge-java-workspace-check
+         (lambda (tools reason) (setq old (list tools reason)))))
+      (let ((next (tf-jw-approve)))
+        (funcall late (list root (expand-file-name tf-jw-exe jdk) server config) nil)
+        (should-not (car old))
+        (should (stringp (cadr old)))
+        (should (eq next (traceforge-java-workspace-maven-option)))
+        (should (traceforge-java-workspace-maven-allowed-p next))))))
+
+(ert-deftest tf-jw-maven-late-maven ()
+  "較舊的 Maven 回報不可代替新選項。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((old (tf-jw-offer)) late result)
+      (cl-letf (((symbol-function 'traceforge-workspace-check)
+                 (lambda (_ callback) (setq late callback))))
+        (traceforge-java-workspace-check
+         (lambda (tools reason) (setq result (list tools reason)))))
+      (setenv tf-jw-mirror-key "local")
+      (let ((next (tf-jw-approve)))
+        (funcall late (list root (expand-file-name tf-jw-exe jdk) server config old) nil)
+        (should-not (car result))
+        (should (stringp (cadr result)))
+        (should (eq next (traceforge-java-workspace-maven-option)))
+        (should (traceforge-java-workspace-maven-allowed-p next))))))
+
+(ert-deftest tf-jw-maven-report-bad-id ()
+  "拒絕回報中的不合格識別。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config "maven" repo "<" t)))
+
+(ert-deftest tf-jw-maven-report-inside ()
+  "拒絕回報中位於專案內的儲存庫。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config "maven" src "local" t)))
+
+(ert-deftest tf-jw-maven-report-settings ()
+  "拒絕回報中非布林的設定檔存在狀態。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config "maven" repo "local" 1)))
+
+(ert-deftest tf-jw-maven-closed ()
+  "關閉時忽略外部開關並拒絕額外的 Maven 欄位。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (traceforge-java-workspace-maven-enable nil)
+    (setenv tf-jw-switch "1")
+    (tf-jw-denied tf-jw-unsupported tf-jw-pom)
+    (setq tf-jw-events nil)
+    (tf-jw-report 0 (expand-file-name tf-jw-exe jdk) server config "maven" repo "local" t)))
+
+(ert-deftest tf-jw-maven-plain ()
+  "沒有建置標記時不驗證 Maven 變數。"
+  (tf-jw-maven
+    (setenv tf-jw-repo-key custom)
+    (setenv tf-jw-mirror-key " ")
+    (tf-jw-success jdk)
+    (should-not (traceforge-java-workspace-maven-option))))
+
+(defun tf-jw-deliver-late (tools)
+  "在另一個分頁收到 TOOLS 後，交付舊分頁的同一份核准結果。"
+  (let ((folder (file-name-directory buffer-file-name)) late answer)
+    (cl-letf (((symbol-function 'traceforge-workspace-check)
+               (lambda (_ callback) (setq late callback))))
+      (traceforge-java-workspace-check
+       (lambda (data reason) (setq answer (list data reason)))))
+    (with-temp-buffer
+      (java-mode)
+      (setq buffer-file-name (tf-jw-touch folder "Also.java")
+            tf-jw-events nil)
+      (should (equal (tf-jw-result) (list tools nil))))
+    (funcall late tools nil)
+    (should (equal answer (list tools nil)))))
+
+(ert-deftest tf-jw-maven-late-plain ()
+  "純 Java 分頁先送後到仍交付工具。"
+  (tf-jw-maven
+    (tf-jw-deliver-late (list root (expand-file-name tf-jw-exe jdk) server config))))
+
+(ert-deftest tf-jw-maven-late-same ()
+  "相同 Maven 許可先送後到仍交付目前選項。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (tf-jw-deliver-late (list root (expand-file-name tf-jw-exe jdk) server config item))
+      (should (eq item (traceforge-java-workspace-maven-option))))))
+
+(ert-deftest tf-jw-maven-report-valid ()
+  "合格的 Maven 回報會建立待確認選項。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (let* ((script (expand-file-name "valid.ps1" base))
+           (traceforge-java-workspace-script script)
+           (n (1- (length (split-string root "/" t))))
+           (fields (vector "ok" 0 (make-vector n "") (expand-file-name tf-jw-exe jdk)
+                           server config "maven" repo "local" t))
+           (data (base64-encode-string (encode-coding-string (json-serialize fields) 'utf-8-unix) t)))
+      (with-temp-file script
+        (insert "[Console]::Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+                data "')))"))
+      (let ((item (tf-jw-offer)))
+        (should (equal repo (traceforge-maven-option-repository item)))
+        (should (equal "local" (traceforge-maven-option-mirror item)))
+        (should (traceforge-maven-option-settings item))))))
+
+(ert-deftest tf-jw-maven-deleted-sub ()
+  "根 POM 移除而留下子 POM 仍使原許可失效。"
+  (tf-jw-maven
+    (tf-jw-touch root tf-jw-pom)
+    (tf-jw-touch src tf-jw-pom)
+    (let ((item (tf-jw-approve)))
+      (delete-file (expand-file-name tf-jw-pom root))
+      (setq tf-jw-events nil)
+      (tf-jw-denied tf-jw-pom "另開")
+      (should-not (traceforge-java-workspace-maven-option))
+      (tf-jw-no-access item))))
+
 (defun tf-jw-run ()
   "在 Windows 原生視窗執行 Java 工作區測試。"
   (prefer-coding-system 'utf-8)

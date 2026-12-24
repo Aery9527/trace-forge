@@ -6,13 +6,13 @@
 .PARAMETER Jdk
 含 lib/src.zip 的 JDK 21 安裝目錄。
 .PARAMETER Suite
-預設 All 依序量測導覽及補全。選 Navigation 或 Completion 時只量測該組。
+預設 All 依序量測導覽及補全。可選 Navigation 或 Completion 單獨執行。Mixed 另測混合實作清單。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 #>
 param(
     [Parameter(Mandatory)][string]$Jdk,
-    [ValidateSet('All','Navigation','Completion')][string]$Suite = 'All',
+    [ValidateSet('All','Navigation','Completion','Mixed')][string]$Suite = 'All',
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1')
 )
 
@@ -64,7 +64,7 @@ function Get-JavaRevision {
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
         scripts/check-java-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el `
-        'lisp/benchmark-java.*' lisp/benchmark-completion-input.el
+        'lisp/benchmark-java.*' lisp/benchmark-java-mixed.el lisp/benchmark-completion-input.el
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -86,6 +86,9 @@ function New-JavaLab {
     $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
     $inputProbe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion-input.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-java.el")
+    if ($Suite -eq 'Mixed') {
+        $probe += "`n" + [IO.File]::ReadAllText("$PSScriptRoot/benchmark-java-mixed.el")
+    }
     [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$inputProbe`n$probe")
 }
 
@@ -93,6 +96,17 @@ function New-JavaLab {
 function New-JavaSample([string]$Folder) {
     $src = [IO.Directory]::CreateDirectory("$Folder/src/demo").FullName
     $fields = ($classes | ForEach-Object { "    $_ field$_;" }) -join "`n"
+    $files = @("$src/Main.java", "$src/Helper.java")
+    if ($Suite -eq 'Mixed') {
+        $fields += "`n    Comparable<Job> job = new Job();"
+        $files += "$src/Job.java"
+        [IO.File]::WriteAllText("$src/Job.java", @'
+package demo;
+class Job implements Comparable<Job> {
+    public int compareTo(Job rhs) { return 0; }
+}
+'@.ReplaceLineEndings("`n"))
+    }
     [IO.File]::WriteAllText("$src/Main.java", @"
 package demo;
 class Main {
@@ -115,7 +129,7 @@ class Helper {
 }
 '@.ReplaceLineEndings("`n"))
     # 腳本的簽出格式不得影響游標所在行或分行方式。
-    foreach ($file in "$src/Main.java", "$src/Helper.java") {
+    foreach ($file in $files) {
         $bytes = [IO.File]::ReadAllBytes($file)
         if ($bytes -contains 0x0D -or $bytes -notcontains 0x0A) { throw "量測檔須以 LF 分行 $file" }
     }
@@ -183,6 +197,7 @@ function Assert-JavaData($View, $Kind) {
     Assert-JavaNumber $View.diagMs 'diagMs'
     $names = switch ($Kind) {
         'navigation' { 'definition,fresh,reuse' }
+        'mixed' { 'mixed' }
         'manual' { 'firstManual,manual,down,up,pageDown,pageUp,type,cancel' }
         'auto' { 'firstAuto,auto' }
     }
@@ -192,13 +207,23 @@ function Assert-JavaData($View, $Kind) {
         Assert-JavaNumber $item.waitMs 'waitMs'
         Assert-JavaNumber $item.collections 'collections'
         Assert-JavaNumber $item.gcMs 'gcMs'
-        if ($Kind -ceq 'navigation') {
+        if ($Kind -ceq 'mixed') { Assert-JavaMixed $item }
+        if ($Kind -cin 'navigation','mixed') {
             Assert-JavaNumber $item.keyMs 'keyMs'
             Assert-JavaNumber $item.responseMs 'responseMs'
             Assert-JavaNumber $item.gapMs 'gapMs'
         } else {
             Set-JavaLocalTime $item
         }
+    }
+}
+
+# 清單只保留 Job，一筆以上的類別庫位置須全部列入略過提示。
+function Assert-JavaMixed($Item) {
+    Assert-JavaNumber $Item.libraries 'libraries'
+    Assert-JavaNumber $Item.total 'total'
+    if ($Item.libraries -lt 1 -or $Item.libraries % 1 -ne 0 -or $Item.total -ne (1 + $Item.libraries)) {
+        throw '實作清單筆數不符'
     }
 }
 
@@ -292,7 +317,7 @@ function Get-JavaP95($Values) {
 function Get-JavaTiming($Rows, $Group) {
     $items = @($Rows.samples | Where-Object group -CEQ $Group)
     $stats = [ordered]@{ WaitP95Ms = Get-JavaP95 $items.waitMs }
-    if ($Group -cin 'definition','fresh','reuse') {
+    if ($Group -cin 'definition','fresh','reuse','mixed') {
         $stats.KeyP95Ms = Get-JavaP95 $items.keyMs
         $stats.ResponseP95Ms = Get-JavaP95 $items.responseMs
         $stats.MaxGapMs = ($items.gapMs | Measure-Object -Maximum).Maximum
@@ -355,7 +380,7 @@ $summary = [ordered]@{
     IdleGapMs = $idle.startGapMs
 }
 $rows = @()
-if ($Suite -ne 'Completion') {
+if ($Suite -in 'All','Navigation') {
     $warmup = Measure-JavaSession 0 navigation 'Runtime'
     $seen = @($warmup.cache)
     $navigation = foreach ($pair in 1..10) {
@@ -379,7 +404,7 @@ if ($Suite -ne 'Completion') {
         $summary[$group] = Get-JavaTiming $navigation $group
     }
 }
-if ($Suite -ne 'Navigation') {
+if ($Suite -in 'All','Completion') {
     $project = Join-Path $temp '補全 專案'
     New-JavaSample $project
     $completion = foreach ($index in 0..$rounds) {
@@ -394,6 +419,14 @@ if ($Suite -ne 'Navigation') {
     foreach ($group in $limits.Keys) {
         $summary[$group] = Get-JavaTiming $items $group
     }
+}
+if ($Suite -eq 'Mixed') {
+    $summary.MixedWarmup = Measure-JavaSession 0 mixed 'Comparable'
+    $rows = @(foreach ($index in 1..$rounds) {
+        Measure-JavaSession $index mixed 'Comparable'
+    })
+    $summary.mixedResources = Get-JavaResources $rows mixed
+    $summary.mixed = Get-JavaTiming $rows mixed
 }
 if ($commit -ne (Get-JavaRevision)) { throw '受測版本有變動' }
 $summary.Samples = $rows

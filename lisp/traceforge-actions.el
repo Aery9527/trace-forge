@@ -87,7 +87,8 @@
     (concat modifiers (traceforge-actions--base-label stroke))))
 
 (defconst traceforge-actions--special-keys
-  '(("<mouse-1>" . "Left Click") ("<mouse-2>" . "Middle Click") ("<mouse-3>" . "Right Click")
+  '(("<mouse-1>" . "Click") ("<mouse-2>" . "Middle-Click") ("<mouse-3>" . "Right Click")
+    ("<mouse-4>" . "Button 4 Click") ("<mouse-5>" . "Button 5 Click")
     ("<return>" . "Enter") ("SPC" . "Space") ("<tab>" . "Tab") ("<escape>" . "Escape")
     ("<insert>" . "Insert") ("<delete>" . "Delete") ("<backspace>" . "Backspace")
     ("<left>" . "Left") ("<right>" . "Right") ("<up>" . "Up") ("<down>" . "Down")

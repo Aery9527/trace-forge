@@ -550,7 +550,7 @@
   (should (equal (traceforge-actions-key-name "C-d") "Ctrl+D"))
   (should (equal (traceforge-actions-key-name "C-M-S-j") "Ctrl+Alt+Shift+J"))
   (should (equal (traceforge-actions-key-name "C-k C-j") "Ctrl+K, Ctrl+J"))
-  (should (equal (traceforge-actions-key-name tf-action-mouse) "Ctrl+Left Click")))
+  (should (equal (traceforge-actions-key-name tf-action-mouse) "Ctrl+Click")))
 
 (ert-deftest tf-actions-label-shift ()
   "英文大寫依實際事件補上 Shift 一次。Ctrl+A 兩種寫法為相同事件。"
@@ -568,7 +568,9 @@
   "常用鍵使用 Windows IDEA 標籤，顯示不受實體鍵保留限制。"
   (dolist (pair '(("C-<kp-divide>" . "Ctrl+NumPad /") ("<insert>" . "Insert")
                   ("<f3>" . "F3") ("SPC" . "Space")
-                  ("<mouse-2>" . "Middle Click") ("<mouse-3>" . "Right Click")
+                  ("<mouse-1>" . "Click") ("<mouse-2>" . "Middle-Click")
+                  ("<mouse-3>" . "Right Click") ("<mouse-4>" . "Button 4 Click")
+                  ("<mouse-5>" . "Button 5 Click")
                   ("<delete>" . "Delete") ("<backspace>" . "Backspace")
                   ("<escape>" . "Escape") ("S-<return>" . "Shift+Enter")
                   ("<left>" . "Left") ("<right>" . "Right")

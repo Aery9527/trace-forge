@@ -216,6 +216,116 @@
     (should (<= (abs (- (+ x right) (+ a c))) 8))
     (should (<= (abs (- (+ y bottom) (+ b d))) 8))))
 
+(defconst tf-popup-card '(275 . 150) "游標旁的彈窗邏輯尺寸。")
+(defconst tf-popup-anchor '(75 81 101) "內容區內的一段游標行。")
+(defconst tf-popup-away 100000 "明顯超出測試主視窗的座標。")
+
+(defun tf-popup-expect (frame x y)
+  "量測 FRAME 外框，核對相對主視窗的 X、Y 及完整可見性。"
+  (pcase-let ((`(,left ,top ,right ,bottom) (frame-edges (frame-parent frame) 'native-edges))
+              (`(,a ,b ,c ,d) (frame-edges frame 'outer-edges)))
+    (should (equal (list (- a left) (- b top)) (list x y)))
+    (should (<= left a c right))
+    (should (<= top b d bottom))))
+
+(ert-deftest tf-popup-place-hidden ()
+  "顯示前可先放在游標下方，直到顯示才轉送焦點。"
+  (tf-popup
+    (let ((frame (tf-popup-create #'ignore #'ignore)))
+      (traceforge-popup-size frame tf-popup-card)
+      (traceforge-popup-place frame tf-popup-anchor)
+      (should-not (frame-visible-p frame))
+      (should (eq (selected-frame) home))
+      (should-not (frame-focus home))
+      (tf-popup-expect frame 75 101)
+      (traceforge-popup-show frame)
+      (redisplay t)
+      (tf-popup-expect frame 75 101)
+      (traceforge-popup-place frame '(123 187 207))
+      (should (eq (selected-frame) frame))
+      (should (eq (frame-focus home) frame))
+      (should (frame-visible-p frame))
+      (tf-popup-expect frame 123 207)
+      (traceforge-popup-size frame tf-popup-card)
+      (tf-popup-check-center home frame))))
+
+(ert-deftest tf-popup-place-edges ()
+  "下方與右側剛好足夠不移位，少一個像素就翻到上方或向左移。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)))
+      (traceforge-popup-size frame tf-popup-card)
+      (let* ((w (frame-outer-width frame)) (h (frame-outer-height frame))
+             (x (- (frame-pixel-width home) w)) (y (- (frame-pixel-height home) h))
+             (top (- y 20)))
+        (traceforge-popup-place frame (list x top y))
+        (tf-popup-expect frame x y)
+        (traceforge-popup-place frame (list (1+ x) top (1+ y)))
+        (tf-popup-expect frame x (- top h))
+        (traceforge-popup-place frame '(-100 -20 -10))
+        (tf-popup-expect frame 0 0)
+        (traceforge-popup-place frame (make-list 3 tf-popup-away))
+        (tf-popup-expect frame x y)
+        (should (= w (frame-outer-width frame)))
+        (should (= h (frame-outer-height frame)))))))
+
+(ert-deftest tf-popup-place-tight ()
+  "上下空間都不足時選較寬的一側，同寬時選下方。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready)) (height (frame-pixel-height home))
+           (y (- height (frame-outer-height frame))))
+      (traceforge-popup-place frame (list 10 90 (- height 90)))
+      (tf-popup-expect frame 10 y)
+      (traceforge-popup-place frame (list 10 91 (- height 90)))
+      (tf-popup-expect frame 10 0)
+      (traceforge-popup-place frame (list 10 89 (- height 90)))
+      (tf-popup-expect frame 10 y))))
+
+(ert-deftest tf-popup-place-compact ()
+  "縮短的彈窗以目前高度判定上下方空間。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready)) (expanded (frame-outer-height frame)))
+      (traceforge-popup-size frame tf-popup-size tf-popup-trim)
+      (let* ((h (frame-outer-height frame)) (y (- (frame-pixel-height home) h)))
+        (traceforge-popup-place frame (list 0 (- y 40) y))
+        (should (< h expanded))
+        (tf-popup-expect frame 0 y)
+        (should (= h (frame-outer-height frame)))))))
+
+(ert-deftest tf-popup-place-errors ()
+  "尚未設定尺寸、參數錯誤或已過期時拒絕定位，不影響目前彈窗。"
+  (tf-popup
+    (let ((old (tf-popup-create #'ignore #'ignore)))
+      (traceforge-popup-size old tf-popup-card)
+      (traceforge-popup-place old tf-popup-anchor)
+      (let ((frame (tf-popup-create #'ignore #'ignore)))
+        (should-error (traceforge-popup-place frame tf-popup-anchor) :type 'user-error)
+        (traceforge-popup-size frame tf-popup-card)
+        (let ((before (frame-position frame)))
+          (dolist (invalid '(nil "a" 5 (1 . 2) (1 2) (1 2 3 4) (a 2 3) (1 nil 3)
+                             (1 2 3.0) (1 4 3)))
+            (should-error (traceforge-popup-place frame invalid) :type 'user-error))
+          (should-error (traceforge-popup-place old tf-popup-anchor) :type 'user-error)
+          (should (equal before (frame-position frame))))))))
+
+(ert-deftest tf-popup-place-resize ()
+  "主視窗縮小後重新設定尺寸及錨點，彈窗維持完整可見。"
+  (tf-popup
+    (let ((frame (tf-popup-ready)) (width (frame-width home)) (height (frame-height home)))
+      (traceforge-popup-place frame tf-popup-anchor)
+      (unwind-protect
+          (progn
+            (setq changes 0)
+            (set-frame-size home 70 22)
+            (redisplay t)
+            (tf-popup-wait (lambda () (> changes 0)))
+            (traceforge-popup-size frame tf-popup-card)
+            (traceforge-popup-place frame (make-list 3 tf-popup-away))
+            (redisplay t)
+            (tf-popup-expect frame (- (frame-pixel-width home) (frame-outer-width frame))
+                             (- (frame-pixel-height home) (frame-outer-height frame))))
+        (set-frame-size home width height)
+        (redisplay t)))))
+
 (ert-deftest tf-popup-size ()
   "縮短後保留上緣及寬度，回傳展開尺寸，比例按建立時的螢幕計算。"
   (tf-popup

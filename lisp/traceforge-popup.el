@@ -77,6 +77,25 @@
       (set-frame-position frame (/ (- width w) 2) (/ (- height h) 2))
       (cons (max 1 (- w border)) (max 1 (- h border))))))
 
+(defun traceforge-popup-place (frame anchor)
+  "將 FRAME 放在主視窗內的 ANCHOR 旁，優先下方。
+ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"
+  (let ((parent (window-frame (traceforge-popup-origin frame))))
+    (unless traceforge-popup--parent-size (user-error "請先設定彈窗大小"))
+    (unless (and (eq (proper-list-p anchor) 3) (seq-every-p #'integerp anchor)
+                 (<= (nth 1 anchor) (nth 2 anchor)))
+      (user-error "請指定整數橫座標、上緣和下緣，上緣不得大於下緣"))
+    (let* ((height (frame-pixel-height parent))
+           (width (frame-pixel-width parent))
+           (h (frame-outer-height frame))
+           (w (frame-outer-width frame))
+           (top (max 0 (min height (nth 1 anchor))))
+           (bottom (max 0 (min height (nth 2 anchor))))
+           (below (- height bottom))
+           (y (if (or (>= below h) (>= below top)) bottom (- top h))))
+      (set-frame-position frame (max 0 (min (- width w) (car anchor)))
+                          (max 0 (min (- height h) y))))))
+
 (defun traceforge-popup--check (frame)
   "當 FRAME 或來源窗格消失時關閉。僅一般模式在主視窗最小化時關閉。"
   (when (and (eq frame traceforge-popup--frame)

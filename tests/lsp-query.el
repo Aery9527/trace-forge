@@ -134,6 +134,128 @@
     (traceforge-lsp-query-cancel)
     (should-not (traceforge-lsp-query-active-p))))
 
+(defconst tf-lq-kinds
+  '((definition :definitionProvider :textDocument/definition "定義")
+    (references :referencesProvider :textDocument/references "用法")
+    (implementation :implementationProvider :textDocument/implementation "實作")
+    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告"))
+  "核對每一種要求使用的能力、方法及提示名稱。")
+
+(defconst tf-lq-context '(:context (:includeDeclaration :json-false)) "用法查詢排除宣告。")
+(defconst tf-lq-percent "失敗 50% %s" "接收者的原文不可被當成格式字串。")
+
+(defun tf-lq-request (kind &optional receiver)
+  "以 KIND 送出查詢並交給 RECEIVER 或標準接收者。"
+  (traceforge-lsp-query-request kind #'tf-lq-resolve (or receiver #'tf-lq-receiver)))
+
+(defun tf-lq-wire (spec value)
+  "核對 SPEC 宣告能力值 VALUE 時的傳輸內容與結果。"
+  (let* ((kind (car spec))
+         (expected (append tf-lq-position (and (eq kind 'references) tf-lq-context)))
+         (position (copy-tree tf-lq-position))
+         (tf-lq-received nil) (tf-lq-sent nil) (tf-lq-sync nil))
+    (cl-letf (((symbol-function 'eglot-server-capable)
+               (lambda (name) (and (eq name (nth 1 spec)) value)))
+              ((symbol-function 'eglot--TextDocumentPositionParams) (lambda () position)))
+      (let ((eglot-move-to-linepos-function #'eglot-move-to-utf-8-linepos))
+        (should (eq t (tf-lq-request kind)))))
+    (should (equal position tf-lq-position))
+    (should (= 1 (length tf-lq-sent)))
+    (pcase-let ((`(,server ,method ,params ,options ,sync) (car tf-lq-sent)))
+      (should (eq server tf-lq-server))
+      (should (eq method (nth 2 spec)))
+      (should (equal params expected))
+      (should (equal (plist-get options :timeout) tf-lq-time))
+      (should (equal sync (reverse tf-lq-docs))))
+    (tf-lq-complete)
+    (should (equal tf-lq-received
+                   (list (list (current-buffer) tf-lq-result #'eglot-move-to-utf-8-linepos nil))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-request-wire ()
+  "四種能力各自支援布林真與空物件，只有用法查詢附加排除宣告的參數。"
+  (tf-lq
+    (dolist (spec tf-lq-kinds)
+      (tf-lq-wire spec t)
+      (tf-lq-wire spec (make-hash-table)))))
+
+(defun tf-lq-unsupported-kind (spec value)
+  "以 VALUE 表示 SPEC 的能力狀態，確認沒有送出且指明原因。"
+  (let ((tf-lq-received nil)
+        (reason (format "語言服務不支援%s查詢" (nth 3 spec))))
+    (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) value)))
+      (should-not (tf-lq-request (car spec))))
+    (should (equal tf-lq-received (list (list (current-buffer) nil nil reason))))
+    (should-not tf-lq-sent)
+    (should-not tf-lq-sync)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-request-unsupported ()
+  "缺少或明確關閉能力時不得同步或送出任何要求。"
+  (tf-lq
+    (dolist (spec tf-lq-kinds)
+      (tf-lq-unsupported-kind spec nil)
+      (tf-lq-unsupported-kind spec :json-false))))
+
+(ert-deftest tf-lq-request-invalid ()
+  "種類、解析函式或接收者無效不影響原本的要求。"
+  (tf-lq
+    (should (tf-lq-request 'definition))
+    (should-error (tf-lq-request 'unknown) :type 'wrong-type-argument)
+    (should-error (traceforge-lsp-query-request 'references nil #'tf-lq-receiver)
+                  :type 'wrong-type-argument)
+    (should-error (tf-lq-request 'implementation t) :type 'wrong-type-argument)
+    (should-not tf-lq-received)
+    (should-not tf-lq-notes)
+    (should (= (length tf-lq-sent) 1))
+    (tf-lq-complete)
+    (should (equal tf-lq-result (nth 1 (car tf-lq-received))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-request-replace ()
+  "不同種類共用一個待處理要求，舊回覆不交付，新要求不含舊參數。"
+  (tf-lq
+    (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) t)))
+      (tf-lq-request 'references)
+      (tf-lq-ask)
+      (tf-lq-cancelled)
+      (should (equal tf-lq-position (nth 2 (car tf-lq-sent))))
+      (tf-lq-call (cadr tf-lq-sent) :success-fn tf-lq-result)
+      (should-not tf-lq-received)
+      (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+      (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-request-stale ()
+  "等待實作位置時編輯原文即捨棄結果。"
+  (tf-lq
+    (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) t)))
+      (should (tf-lq-request 'implementation))
+      (save-excursion (insert "x"))
+      (tf-lq-complete)
+      (should-not tf-lq-received)
+      (tf-lq-clear))))
+
+(defun tf-lq-check-messages (spec)
+  "核對 SPEC 對應的逾時與交付失敗提示。"
+  (let ((name (nth 3 spec)) (tf-lq-received nil) actual)
+    (tf-lq-request (car spec))
+    (tf-lq-call (car tf-lq-sent) :timeout-fn)
+    (should (equal (nth 3 (car tf-lq-received)) (concat name "查詢逾時")))
+    (tf-lq-request (car spec) (lambda (&rest _) (error "%s" tf-lq-percent)))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args) (setq actual (apply #'format fmt args)))))
+      (tf-lq-complete))
+    (should (equal actual (concat "處理" name "查詢結果失敗。" tf-lq-percent)))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-request-messages ()
+  "切換查詢時提示使用各自的名稱，保留百分號。"
+  (tf-lq
+    (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) t)))
+      (dolist (spec tf-lq-kinds)
+        (tf-lq-check-messages spec)))))
+
 (ert-deftest tf-lq-normal ()
   "同步目前和其他文件，再送出一次，回到發起分頁交付原值和原始編碼。"
   (tf-lq

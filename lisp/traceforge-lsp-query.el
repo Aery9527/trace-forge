@@ -16,10 +16,16 @@
 
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
-  buffer window file mode tick point session resolve server coding callback id)
+  buffer window file mode tick point session resolve server coding callback id spec)
 
 (defvar traceforge-lsp-query--pending nil "目前唯一可交付的查詢。")
-(defconst traceforge-lsp-query--timeout 30 "定義查詢的逾時秒數。")
+(defconst traceforge-lsp-query--timeout 30 "位置查詢的逾時秒數。")
+(defconst traceforge-lsp-query--kinds
+  '((definition :definitionProvider :textDocument/definition "定義")
+    (references :referencesProvider :textDocument/references "用法")
+    (implementation :implementationProvider :textDocument/implementation "實作")
+    (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告"))
+  "各種查詢的能力、要求名稱與提示用語。")
 
 (defun traceforge-lsp-query--source-p ()
   "目前緩衝區是否為選取中的工作台編輯分頁。"
@@ -76,11 +82,12 @@
               ((eq traceforge-lsp-query--pending job)))
     (traceforge-lsp-query-cancel)))
 
-(defun traceforge-lsp-query--deliver (callback result reason)
-  "以 CALLBACK 交付 RESULT 的原值和欄位換算函式，或失敗 REASON。"
-  (condition-case err
-      (funcall callback (car result) (cdr result) reason)
-    ((error quit) (message "處理定義查詢結果失敗。%s" (error-message-string err)))))
+(defun traceforge-lsp-query--receiver (callback name)
+  "包裝 CALLBACK，攔截接收者的錯誤並指出查詢名稱 NAME。"
+  (lambda (raw coding reason)
+    (condition-case err
+        (funcall callback raw coding reason)
+      ((error quit) (message "處理%s查詢結果失敗。%s" name (error-message-string err))))))
 
 (defun traceforge-lsp-query--take (job)
   "只有 JOB 仍是目前查詢時，才結束此項工作並回傳 t。"
@@ -94,34 +101,41 @@
                     (traceforge-lsp-query--valid-p job))))
     (when (and (traceforge-lsp-query--take job) valid)
       (with-current-buffer (traceforge-query-buffer job)
-        (traceforge-lsp-query--deliver
-         (traceforge-query-callback job)
-         (unless reason (cons raw (traceforge-query-coding job))) reason)))))
+        (funcall (traceforge-query-callback job) raw
+                 (unless reason (traceforge-query-coding job)) reason)))))
 
 (defun traceforge-lsp-query--expired (job)
   "在 JOB 逾時後結束要求，並通知服務。"
   (when (eq job traceforge-lsp-query--pending)
-    (traceforge-lsp-query--finish job nil "定義查詢逾時")
+    (traceforge-lsp-query--finish job nil (concat (nth 3 (traceforge-query-spec job)) "查詢逾時"))
     (traceforge-lsp-query--notify job)))
 
-(defun traceforge-lsp-query--prepare (resolve callback)
-  "為目前文件以 RESOLVE 取得連線，記下 CALLBACK 和查詢情境。"
+(defun traceforge-lsp-query--prepare (spec resolve callback)
+  "以 RESOLVE 取得連線，核對查詢規格 SPEC 並記下 CALLBACK 和查詢情境。"
   (unless (traceforge-lsp-query--source-p) (user-error "請先選取編輯分頁"))
   (let ((session (or (traceforge-trust-ui-session) (user-error "工作台尚未信任此專案")))
         (server (funcall resolve)))
     (when (stringp server) (user-error "%s" server))
     (unless (and server (jsonrpc-running-p server)) (user-error "語言服務未啟動"))
-    (unless (eglot-server-capable :definitionProvider)
-      (user-error "語言服務不支援定義查詢"))
+    (when (memq (eglot-server-capable (nth 1 spec)) '(nil :json-false))
+      (user-error "語言服務不支援%s查詢" (nth 3 spec)))
     (make-traceforge-query
      :buffer (current-buffer) :window (selected-window) :file buffer-file-name
      :mode major-mode :tick (buffer-chars-modified-tick) :point (point)
      :session session :resolve resolve :server server
-     :coding eglot-move-to-linepos-function :callback callback)))
+     :coding eglot-move-to-linepos-function :callback callback :spec spec)))
+
+(defun traceforge-lsp-query--params (spec)
+  "產生 SPEC 的位置參數，用法查詢要求排除宣告。"
+  (let ((position (eglot--TextDocumentPositionParams)))
+    (if (eq (car spec) 'references)
+        (append position '(:context (:includeDeclaration :json-false)))
+      position)))
 
 (defun traceforge-lsp-query--send (job)
-  "同步 JOB 所屬服務待送的修改後，非同步要求定義位置。"
-  (let ((server (traceforge-query-server job)))
+  "同步 JOB 所屬服務待送的修改後，非同步要求位置。"
+  (let ((server (traceforge-query-server job))
+        (spec (traceforge-query-spec job)))
     (dolist (document (eglot--managed-buffers server))
       (when (buffer-live-p document)
         (with-current-buffer document (eglot--signal-textDocument/didChange))))
@@ -130,24 +144,29 @@
                (eq job traceforge-lsp-query--pending))
       (setf (traceforge-query-id job)
             (car (jsonrpc-async-request
-                  server :textDocument/definition (eglot--TextDocumentPositionParams)
+                  server (nth 2 spec) (traceforge-lsp-query--params spec)
                   :success-fn (lambda (raw) (traceforge-lsp-query--finish job raw nil))
                   :error-fn (lambda (reason) (traceforge-lsp-query--finish job nil reason))
                   :timeout traceforge-lsp-query--timeout
                   :timeout-fn (lambda () (traceforge-lsp-query--expired job)))))
       t)))
 
-(defun traceforge-lsp-query-definition (resolve callback)
-  "以 RESOLVE 取得目前文件的服務，交給 CALLBACK 結果、欄位換算函式和原因。
+(defun traceforge-lsp-query-request (kind resolve callback)
+  "查詢 KIND 的位置，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
+KIND 限於 definition、references、implementation 或 typeDefinition。
 送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
 同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
   (cl-check-type resolve function)
   (cl-check-type callback function)
-  (traceforge-lsp-query-cancel)
-  (let ((source (current-buffer)) job)
+  (let* ((spec (or (assq kind traceforge-lsp-query--kinds)
+                   (signal 'wrong-type-argument
+                           (list (cons 'member (mapcar #'car traceforge-lsp-query--kinds)) kind))))
+         (receive (traceforge-lsp-query--receiver callback (nth 3 spec)))
+         (source (current-buffer)) job)
+    (traceforge-lsp-query-cancel)
     (condition-case err
         (progn
-          (setq job (traceforge-lsp-query--prepare resolve callback)
+          (setq job (traceforge-lsp-query--prepare spec resolve receive)
                 traceforge-lsp-query--pending job)
           (add-hook 'post-command-hook #'traceforge-lsp-query--check)
           (or (traceforge-lsp-query--send job)
@@ -155,8 +174,12 @@
       ((error quit)
        (when (and (traceforge-lsp-query--take job) (buffer-live-p source))
          (with-current-buffer source
-           (traceforge-lsp-query--deliver callback nil (error-message-string err))))
+           (funcall receive nil nil (error-message-string err))))
        nil))))
+
+(defun traceforge-lsp-query-definition (resolve callback)
+  "以 RESOLVE 取得目前文件的服務，將定義查詢結果交給 CALLBACK。"
+  (traceforge-lsp-query-request 'definition resolve callback))
 
 (cl-defstruct traceforge-location
   "服務回報的檔名、起訖位置與來源文件的欄位移動函式。"

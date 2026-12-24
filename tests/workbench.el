@@ -2734,6 +2734,328 @@
     (should (equal "Py" icon))
     (should (equal-including-properties icon (traceforge-workbench--icon "module.py")))))
 
+(defun tf-wb-bg-rejected (file)
+  "確認拒絕 FILE 時指出完整檔名。"
+  (let ((err (should-error (traceforge-workbench-open-background file) :type 'user-error)))
+    (should (string-search file (error-message-string err)))))
+
+(ert-deftest tf-workbench-bg-append ()
+  "暫開分頁置於最右邊，不改變輸入列、編輯區、焦點與歷史。"
+  (tf-wb-three-files
+    (traceforge-workbench-open other)
+    (traceforge-workbench-open first)
+    (insert (make-string 100 ?\n))
+    (goto-char 65)
+    (set-window-start nil 58)
+    (tf-wb-fields
+      (let* ((original (current-buffer))
+             (tabs (traceforge-workbench-tabs))
+             (history (traceforge-workbench-history))
+             (bar (traceforge-workbench-show-bar query))
+             (start (window-start editor))
+             (pos (window-point editor))
+             (handle (traceforge-workbench-open-background third)))
+        (should (cdr handle))
+        (should (eq (car handle) (get-file-buffer third)))
+        (should (equal (traceforge-workbench-tabs) (append tabs (list (car handle)))))
+        (with-current-buffer (car handle) (tf-wb-decorated))
+        (should (equal history (traceforge-workbench-history)))
+        (should (eq bar (selected-window)))
+        (should (eq query (current-buffer)))
+        (should (eq original (window-buffer editor)))
+        (should (= start (window-start editor)))
+        (should (= pos (window-point editor)))
+        (should-not events)))))
+
+(ert-deftest tf-workbench-bg-release ()
+  "清理只移除自己的暫開分頁，重複清理無效。"
+  (tf-workspace t
+    (tf-wb-fields
+      (let* ((bar (traceforge-workbench-show-bar query))
+             (handle (traceforge-workbench-open-background other)))
+        (should (cdr handle))
+        (should (eq t (traceforge-workbench-release-background handle)))
+        (should-not (traceforge-workbench-release-background handle))
+        (should-not (traceforge-workbench-release-background nil))
+        (should-not (get-file-buffer other))
+        (should (equal (traceforge-workbench-tabs) (list (get-file-buffer first))))
+        (should (equal (traceforge-workbench-history) (list first)))
+        (should (eq bar (selected-window)))
+        (should-not events)))))
+
+(ert-deftest tf-workbench-bg-known ()
+  "已存在的分頁原樣回傳，不因工作台清理而關閉。"
+  (tf-workspace t
+    (insert "未儲存")
+    (let ((handle (traceforge-workbench-open-background (upcase first))))
+      (should (equal handle (list (current-buffer))))
+      (should-not (traceforge-workbench-release-background handle))
+      (should (buffer-modified-p))
+      (should (string-search "未儲存" (buffer-string))))))
+
+(ert-deftest tf-workbench-bg-second ()
+  "另一次取得同一暫開分頁不會獲得關閉權。"
+  (tf-workspace t
+    (let ((owner (traceforge-workbench-open-background other))
+          (later (traceforge-workbench-open-background other)))
+      (should (cdr owner))
+      (should (equal later (list (car owner))))
+      (should-not (traceforge-workbench-release-background later))
+      (should (traceforge-workbench-release-background owner)))))
+
+(ert-deftest tf-workbench-bg-foreign ()
+  "已在工作台外開啟的檔案，保留原狀並拒絕。"
+  (tf-workspace t
+    (let ((existing (find-file-noselect other)))
+      (with-current-buffer existing (erase-buffer) (insert "編輯中"))
+      (tf-wb-bg-rejected other)
+      (should (equal (traceforge-workbench-tabs) (list (get-file-buffer first))))
+      (with-current-buffer existing
+        (should (equal (buffer-string) "編輯中"))
+        (should (buffer-modified-p))))))
+
+(ert-deftest tf-workbench-bg-unbound ()
+  "工作台停用時不可開檔。"
+  (tf-workspace t
+    (traceforge-workbench-stop)
+    (tf-wb-bg-rejected other)
+    (should-not (get-file-buffer other))))
+
+(ert-deftest tf-workbench-bg-outside ()
+  "拒絕已有實體檔案的專案外路徑。"
+  (tf-workspace t
+    (let ((outside (make-temp-file "tf-outside")))
+      (unwind-protect
+          (progn (tf-wb-bg-rejected outside) (should-not (get-file-buffer outside)))
+        (delete-file outside)))))
+
+(ert-deftest tf-workbench-bg-traversal ()
+  "不接受指向現有檔案的相對區段。"
+  (tf-workspace t
+    (tf-wb-bg-rejected (concat folder "/../" (file-relative-name other root)))
+    (should-not (get-file-buffer other))))
+
+(ert-deftest tf-workbench-bg-missing ()
+  "目標不存在時不建立空白緩衝區。"
+  (tf-workspace t
+    (delete-file other)
+    (tf-wb-bg-rejected other)
+    (should-not (get-file-buffer other))))
+
+(ert-deftest tf-workbench-bg-readonly ()
+  "唯讀檔案不得在背景開啟。"
+  (tf-workspace t
+    (let ((mode (file-modes other)))
+      (unwind-protect
+          (progn
+            (set-file-modes other #o444)
+            (should-not (file-writable-p other))
+            (tf-wb-bg-rejected other)
+            (should-not (get-file-buffer other)))
+        (set-file-modes other mode)))))
+
+(ert-deftest tf-workbench-bg-locals ()
+  "即使外部允許區域設定，背景開檔仍停用三項設定，保留正常主模式。"
+  (tf-workspace t
+    (let* ((enable-local-variables t) (enable-dir-local-variables t) (enable-local-eval t)
+           seen
+           (find-file-hook (list (lambda () (setq seen (list enable-local-variables
+                                                              enable-dir-local-variables
+                                                              enable-local-eval major-mode))))))
+      (should (cdr (traceforge-workbench-open-background other)))
+      (should (equal seen '(nil nil nil text-mode))))))
+
+(ert-deftest tf-workbench-bg-dialog ()
+  "模擬滑鼠選單啟動時開檔需要詢問，拒絕且不顯示對話框。"
+  (tf-workspace t
+    (let* ((last-nonmenu-event '(mouse-1 nil))
+           (use-dialog-box t) seen
+           (find-file-hook (list (lambda ()
+                                   (setq seen (list inhibit-interaction use-dialog-box))
+                                   (when (equal seen '(t nil)) (read-string "測試"))))))
+      (tf-wb-bg-rejected other)
+      (should (equal seen '(t nil)))
+      (should-not (get-file-buffer other)))))
+
+(ert-deftest tf-workbench-bg-hook-error ()
+  "開檔掛鉤改過文字並設關閉限制後報錯，不留檔案緩衝區且可重試。"
+  (tf-workspace t
+    (let* (created
+           (find-file-hook (list (lambda ()
+                                   (setq created (current-buffer))
+                                   (insert "掛鉤")
+                                   (setq-local kill-buffer-query-functions (list #'ignore))
+                                   (error "開檔失敗")))))
+      (tf-wb-bg-rejected other)
+      (should created)
+      (should-not (buffer-live-p created))
+      (should-not (get-file-buffer other)))
+    (should (cdr (traceforge-workbench-open-background other)))))
+
+(ert-deftest tf-workbench-bg-quit ()
+  "開檔收到中斷時清除本次新建的檔案緩衝區，繼續傳遞中斷。"
+  (tf-workspace t
+    (let ((find-file-hook (list (lambda () (signal 'quit nil)))))
+      (should (condition-case nil (progn (traceforge-workbench-open-background other) nil)
+                (quit t)))
+      (should-not (get-file-buffer other)))))
+
+(ert-deftest tf-workbench-bg-query ()
+  "清理若需要詢問，不顯示對話框，不關閉分頁。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)) seen)
+      (should (cdr handle))
+      (with-current-buffer (car handle)
+        (let ((kill-buffer-query-functions
+               (list (lambda ()
+                       (setq seen (list inhibit-interaction use-dialog-box))
+                       (when (equal seen '(t nil)) (read-string "測試"))))))
+          (should-not (traceforge-workbench-release-background handle))))
+      (should (equal seen '(t nil)))
+      (should (memq (car handle) (traceforge-workbench-tabs))))))
+
+(ert-deftest tf-workbench-bg-selected ()
+  "切換至暫開分頁再切回，保留該分頁與最近紀錄。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (traceforge-workbench-next)
+      (should (eq (current-buffer) (car handle)))
+      (traceforge-workbench-previous)
+      (should-not (traceforge-workbench-release-background handle))
+      (should (equal (traceforge-workbench-history) (list first other)))
+      (should-not (traceforge-workbench-history t)))))
+
+(ert-deftest tf-workbench-bg-native ()
+  "經原生分頁列切換過的檔案不會自動關閉。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other))
+          (start (current-buffer)))
+      (should (cdr handle))
+      (redisplay t)
+      (tab-line-select-tab-buffer (car handle) (selected-window))
+      (redisplay t)
+      (should (equal (traceforge-workbench-history) (list other first)))
+      (tab-line-select-tab-buffer start (selected-window))
+      (redisplay t)
+      (should-not (traceforge-workbench-release-background handle))
+      (should (buffer-live-p (car handle))))))
+
+(ert-deftest tf-workbench-bg-displayed ()
+  "即使尚未收到畫面更新通知，也不關閉正在顯示的分頁。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (set-window-buffer (selected-window) (car handle))
+      (should-not (traceforge-workbench-release-background handle))
+      (should (buffer-live-p (car handle))))))
+
+(ert-deftest tf-workbench-bg-edited ()
+  "在背景改過的檔案不被清理，首次選取時帶入編輯紀錄。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle) (insert "編輯"))
+      (should-not (traceforge-workbench-release-background handle))
+      (should (equal (traceforge-workbench-history) (list first)))
+      (traceforge-workbench-open other)
+      (should (buffer-modified-p))
+      (should (equal (traceforge-workbench-history t) (list other))))))
+
+(ert-deftest tf-workbench-bg-undo ()
+  "背景分頁改過再復原，清理仍須保留。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle)
+        (insert "編輯") (undo-boundary) (undo-only 1)
+        (should-not (buffer-modified-p)))
+      (should-not (traceforge-workbench-release-background handle))
+      (traceforge-workbench-next)
+      (should (equal (traceforge-workbench-history t) (list other))))))
+
+(ert-deftest tf-workbench-bg-rename ()
+  "檔名已改變，舊識別物件失效。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle)
+        (let ((buffer-file-name (concat other ".new")))
+          (should-not (traceforge-workbench-release-background handle))))
+      (should (buffer-live-p (car handle))))))
+
+(ert-deftest tf-workbench-bg-mode ()
+  "切換主模式後保留分頁。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle) (fundamental-mode))
+      (should-not (traceforge-workbench-release-background handle)))))
+
+(ert-deftest tf-workbench-bg-revert ()
+  "重新載入使暫開識別物件失效。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle) (revert-buffer t t))
+      (should-not (traceforge-workbench-release-background handle)))))
+
+(ert-deftest tf-workbench-bg-stop ()
+  "工作台停止後保留原緩衝區，舊識別物件失效。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (traceforge-workbench-stop)
+      (should-not (traceforge-workbench-release-background handle))
+      (should (buffer-live-p (car handle))))))
+
+(ert-deftest tf-workbench-bg-reload-history ()
+  "背景分頁從磁碟重讀新文字後第一次選取，不算編輯。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-temp-file other (insert "新的磁碟內容"))
+      (with-current-buffer (car handle) (revert-buffer t t))
+      (traceforge-workbench-next)
+      (should (equal (buffer-string) "新的磁碟內容"))
+      (should (equal (traceforge-workbench-history) (list other first)))
+      (should-not (traceforge-workbench-history t)))))
+
+(ert-deftest tf-workbench-bg-mode-history ()
+  "切換主模式不抹去背景分頁在第一次選取前的編輯紀錄。"
+  (tf-workspace t
+    (let ((handle (traceforge-workbench-open-background other)))
+      (should (cdr handle))
+      (with-current-buffer (car handle) (insert "編輯") (fundamental-mode))
+      (should (equal (traceforge-workbench-history) (list first)))
+      (traceforge-workbench-next)
+      (should (equal (traceforge-workbench-history t) (list other))))))
+
+(ert-deftest tf-workbench-bg-case ()
+  "家目錄大小寫不同時，開檔失敗也不留下緩衝區，並可重試。"
+  (tf-workspace t
+    (let* ((process-environment (copy-sequence process-environment))
+           (abbreviated-home-dir nil)
+           (name (concat (upcase root) (substring other (length root))))
+           (home (get 'abbreviated-home-dir 'home)) created)
+      (unwind-protect
+          (progn
+            (setenv "HOME" (directory-file-name root))
+            (should (string-prefix-p "~/" (abbreviate-file-name name)))
+            (let ((find-file-hook
+                   (list (lambda ()
+                           (setq created (current-buffer))
+                           (insert "hook")
+                           (error "測試開檔錯誤")))))
+              (tf-wb-bg-rejected name))
+            (should created)
+            (should-not (buffer-live-p created))
+            (should (cdr (traceforge-workbench-open-background name))))
+        (put 'abbreviated-home-dir 'home home)
+        (when (buffer-live-p created)
+          (with-current-buffer created (set-buffer-modified-p nil))
+          (kill-buffer created))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

@@ -31,6 +31,7 @@
 (defvar traceforge-workbench--buffers nil "只屬於這個工作台的工具緩衝區。")
 (defvar traceforge-workbench--installed nil "由工作台成功註冊的動作識別碼。")
 (defvar traceforge-workbench--previous nil "啟用前的布局和工具列設定。")
+(defvar traceforge-workbench--stopping nil "停用期間防止重入。")
 (defvar traceforge-workbench--scale 1.0 "每個 96 DPI 邏輯像素對應的實體像素。")
 (defvar-local traceforge-workbench--saved nil "工作台接管前的緩衝區顯示設定。")
 
@@ -370,6 +371,9 @@
 
 (defvar traceforge-workbench--history nil "依最近使用排序的路徑，每筆記下是否編輯過。")
 
+(defvar-local traceforge-workbench--temporary nil "暫開檔案的原路徑及文字版本，同時用作清理識別物件。")
+(defvar-local traceforge-workbench--deferred nil "尚未顯示的分頁所保留的最近紀錄項目。")
+(put 'traceforge-workbench--deferred 'permanent-local t)
 (defvar-local traceforge-workbench--baseline nil "尚未編輯的檔案在最近一次選取時的文字版本。")
 
 (defun traceforge-workbench-root ()
@@ -403,11 +407,15 @@
 
 (defun traceforge-workbench--remember ()
   "將目前文件移到最近紀錄首位，保留曾經編輯的狀態。"
-  (let ((entry (assoc-string buffer-file-name traceforge-workbench--history t)))
-    (traceforge-workbench--reset-baseline entry)
+  (let* ((entry (assoc-string buffer-file-name traceforge-workbench--history t))
+         (pending traceforge-workbench--deferred)
+         (edited (or (cdr entry) (and (equal buffer-file-name (car pending)) (cdr pending))))
+         (next (cons (copy-sequence buffer-file-name) edited)))
+    (setq traceforge-workbench--temporary nil traceforge-workbench--deferred nil)
+    (traceforge-workbench--reset-baseline next)
     (when entry
       (setq traceforge-workbench--history (delq entry traceforge-workbench--history)))
-    (push (cons (copy-sequence buffer-file-name) (cdr entry)) traceforge-workbench--history)))
+    (push next traceforge-workbench--history)))
 
 (defun traceforge-workbench-tabs ()
   "依分頁列由左至右的順序列出仍開啟的檔案。"
@@ -447,7 +455,10 @@
   (when (and (eq window traceforge-workbench--editor)
              (memq (window-buffer window) traceforge-workbench--tabs))
     (with-current-buffer (window-buffer window)
-      (when (and buffer-file-name (not (equal buffer-file-name (caar traceforge-workbench--history))))
+      (setq traceforge-workbench--temporary nil)
+      (when (and buffer-file-name
+                 (or traceforge-workbench--deferred
+                     (not (equal buffer-file-name (caar traceforge-workbench--history)))))
         (traceforge-workbench--remember)))))
 
 (defun traceforge-workbench--edited (&rest _)
@@ -456,7 +467,8 @@
               (_ (not (traceforge-workbench--reverting-p)))
               (_ (/= baseline (buffer-chars-modified-tick)))
               (path buffer-file-name)
-              (entry (assoc-string path traceforge-workbench--history t)))
+              (entry (or traceforge-workbench--deferred
+                         (assoc-string path traceforge-workbench--history t))))
     (setcdr entry t)
     (setq traceforge-workbench--baseline nil)))
 
@@ -481,6 +493,7 @@
 (defun traceforge-workbench--rebind ()
   "重建目前分頁的顯示與編輯監聽，保持最近順序。"
   (when (and buffer-file-name (memq (current-buffer) traceforge-workbench--tabs))
+    (setq traceforge-workbench--temporary nil)
     (traceforge-workbench--decorate)
     (traceforge-workbench--reset-baseline
      (assoc-string buffer-file-name traceforge-workbench--history t))
@@ -504,6 +517,8 @@
   "還原 BUFFER 的原生顯示設定，不更動內容。"
   (with-current-buffer buffer
     (when traceforge-workbench--saved
+      (kill-local-variable 'traceforge-workbench--temporary)
+      (kill-local-variable 'traceforge-workbench--deferred)
       (kill-local-variable 'traceforge-workbench--baseline)
       (remove-hook 'after-change-functions #'traceforge-workbench--edited t)
       (remove-hook 'window-buffer-change-functions #'traceforge-workbench--tab-changed t)
@@ -531,6 +546,91 @@
       (setq traceforge-workbench--bar-file buffer)
       (traceforge-workbench--notify-bar buffer)))
   (force-mode-line-update t))
+
+(defun traceforge-workbench--background-file-p (file)
+  "核對已經過路徑檢查的 FILE 仍在目前工作台且能讀寫。"
+  (and traceforge-workbench--previous (not traceforge-workbench--stopping)
+       (window-live-p traceforge-workbench--editor)
+       (stringp file) (string-prefix-p traceforge-workbench--root file t)
+       (not (string-match-p (rx (or "//" (any "\\:") (seq (any ". ") "/"))) file 3))
+       (not (file-remote-p file)) (file-regular-p file)
+       (file-readable-p file) (file-writable-p file)))
+
+(defun traceforge-workbench--discard-open (file before)
+  "撤銷失敗的同步開檔，只處理 BEFORE 沒有且正在開啟 FILE 的緩衝區。"
+  (when-let* ((buffer (seq-find
+                       (lambda (item)
+                         (when-let* (((not (memq item before)))
+                                     (name (buffer-file-name item)))
+                           (string-equal-ignore-case name file)))
+                       (buffer-list))))
+    (setq traceforge-workbench--tabs (delq buffer traceforge-workbench--tabs))
+    (with-current-buffer buffer
+      (let ((kill-buffer-query-functions nil))
+        (set-buffer-modified-p nil)
+        (kill-buffer buffer)))))
+
+(defun traceforge-workbench--append-background (file)
+  "暫開 FILE 於最右側，失敗或中斷時撤銷本次新建的分頁。"
+  (let ((enable-local-variables nil) (enable-dir-local-variables nil) (enable-local-eval nil)
+        (before (buffer-list)) handle)
+    (unwind-protect
+        (with-current-buffer (find-file-noselect file)
+          (when (or (memq (current-buffer) before) buffer-read-only
+                    (not (and buffer-file-name (string-equal-ignore-case buffer-file-name file)))
+                    (not (traceforge-workbench--background-file-p file)))
+            (user-error "檔案無法用於背景編輯"))
+          (traceforge-workbench--decorate)
+          (setq traceforge-workbench--deferred (list (copy-sequence buffer-file-name)))
+          (traceforge-workbench--reset-baseline traceforge-workbench--deferred)
+          (setq traceforge-workbench--temporary
+                (cons (copy-sequence buffer-file-name) traceforge-workbench--baseline)
+                traceforge-workbench--tabs (append (traceforge-workbench-tabs) (list (current-buffer))))
+          (force-mode-line-update t)
+          (setq handle (cons (current-buffer) traceforge-workbench--temporary)))
+      (unless handle (traceforge-workbench--discard-open file before)))))
+
+(defun traceforge-workbench--background-tab (file)
+  "沿用已開啟的 FILE 分頁，只讓新分頁取得清理資格。"
+  (let ((existing (find-buffer-visiting file)))
+    (cond ((not existing) (traceforge-workbench--append-background file))
+          ((and (memq existing traceforge-workbench--tabs)
+                (string-equal-ignore-case (buffer-file-name existing) file))
+           (list existing))
+          (t (user-error "檔案已由其他緩衝區開啟")))))
+
+(defun traceforge-workbench-open-background (file)
+  "背景開啟 FILE，回傳緩衝區與暫開識別物件的配對。
+呼叫端須先核准信任和每個路徑區段，並傳入以正斜線分隔的完整檔名。"
+  (let ((inhibit-interaction t) (use-dialog-box nil))
+    (condition-case err
+        (save-window-excursion
+          (unless (traceforge-workbench--background-file-p file)
+            (user-error "工作台無法讀寫檔案"))
+          (traceforge-workbench--background-tab file))
+      (error (user-error "無法在背景開啟 %s。%s" file (error-message-string err))))))
+
+(defun traceforge-workbench--untouched-p (token)
+  "檢查目前分頁是否仍由 TOKEN 暫開且未被顯示或改動。"
+  (and token (eq token traceforge-workbench--temporary)
+       (memq (current-buffer) traceforge-workbench--tabs)
+       (not (get-buffer-window (current-buffer) t))
+       (not (buffer-modified-p)) (equal buffer-file-name (car token))
+       (= (buffer-chars-modified-tick) (cdr token))))
+
+(defun traceforge-workbench-release-background (handle)
+  "嘗試清理背景開檔結果 HANDLE。只在安靜關閉原暫開分頁時回傳 t。"
+  (when-let* ((buffer (car-safe handle))
+              ((buffer-live-p buffer))
+              (inhibit-interaction t))
+    (let ((use-dialog-box nil))
+      (with-current-buffer buffer
+        (when (and (traceforge-workbench--untouched-p (cdr handle))
+                   (condition-case nil (save-window-excursion (kill-buffer buffer))
+                     (error nil)))
+          (setq traceforge-workbench--tabs (delq buffer traceforge-workbench--tabs))
+          (force-mode-line-update t)
+          t)))))
 
 (defun traceforge-workbench-open (file)
   "開啟現有的本機 FILE，檔案不存在時保留目前畫面。"
@@ -1102,7 +1202,6 @@
           (setq complete t))
       (unless complete (traceforge-workbench-stop)))))
 
-(defvar traceforge-workbench--stopping nil "停用期間防止重入。")
 
 (defun traceforge-workbench-stop ()
   "通知模組後卸下工作台，還原原視窗和操作方式，保留所有檔案。"

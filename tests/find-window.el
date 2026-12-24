@@ -2088,6 +2088,213 @@
       (should (assoc tf-fw-next-tip (tf-fw-controls t)))
       (tf-fw-check-jump tf-fw-next-key 4))))
 
+(defconst tf-fw-ex-title "Usages of 'echo'" "外部結果的標題。")
+(defconst tf-fw-ex-scope "Project Files" "外部搜尋範圍。")
+(defconst tf-fw-ex-note "原文超過限制" "只有位置可用的原因。")
+(defconst tf-fw-ex-empty "No usages found in Project Files" "外部查詢的空結果提示。")
+(defvar tf-fw-ex-calls nil "外部來源的開啟、重查與取消紀錄。")
+
+(defun tf-fw-ex-begin (&optional no-rerun)
+  "取得一次外部工作的識別，NO-RERUN 表示不支援重查。"
+  (traceforge-find-window-begin
+   (make-traceforge-find-source
+    :title tf-fw-ex-title :scope tf-fw-ex-scope
+    :visit (lambda (row) (push (traceforge-find-row-position row) tf-fw-ex-calls))
+    :rerun (unless no-rerun (lambda () (push 'rerun tf-fw-ex-calls))))
+   (lambda () (push 'cancel tf-fw-ex-calls))))
+
+(defun tf-fw-ex-rows ()
+  "同一行兩處不同命中和一處無法預覽的命中。"
+  (let ((path (expand-file-name tf-fw-main (traceforge-workbench-root))))
+    (list (make-traceforge-find-row :file path :line 4 :column 6 :text tf-fw-double
+                                    :ranges '((5 . 9)) :position 'a)
+          (make-traceforge-find-row :file path :line 4 :column 12 :text tf-fw-double
+                                    :ranges '((11 . 15)) :position 'b)
+          (make-traceforge-find-row :file path :line 9 :column 8 :position 'c :reason tf-fw-ex-note))))
+
+(defun tf-fw-ex-wait ()
+  "等待分批建樹結束。"
+  (let ((end (+ (float-time) 5)))
+    (while (and (traceforge-find-window-external-p) (< (float-time) end)) (sleep-for 0.01))
+    (should-not (traceforge-find-window-external-p))
+    ;; 計時器會還原目前緩衝區，下一個命令依實際選取窗格查鍵。
+    (set-buffer (window-buffer (selected-window)))
+    (redisplay t)))
+
+(defun tf-fw-ex-show (&optional no-rerun)
+  "顯示三筆外部結果，依 NO-RERUN 決定是否支援重查。"
+  (let ((job (tf-fw-ex-begin no-rerun)))
+    (traceforge-find-window-deliver job (list :rows (tf-fw-ex-rows)))
+    (should (traceforge-find-window-external-p))
+    (tf-fw-ex-wait)))
+
+(ert-deftest tf-find-window-external-tree ()
+  "兩處用法分列，預覽未儲存的上下文，工具列及開啟按鍵都交給來源。"
+  (tf-fw-search
+    (let ((tf-fw-ex-calls nil) (changed "未儲存 👋"))
+      (unwind-protect
+          (progn
+            (save-excursion (goto-char (point-max)) (insert changed))
+            (tf-fw-ex-show)
+            (should (eq (current-buffer) traceforge-find-window--tree))
+            (should (string-search (concat tf-fw-ex-title " in " tf-fw-ex-scope) (buffer-string)))
+            (should (string-search "3 results" (buffer-string)))
+            (should (string-search changed (tf-fw-text traceforge-find-window--preview)))
+            (tf-fw-key tf-fw-enter)
+            (tf-fw-key tf-fw-next-key)
+            (tf-fw-key tf-fw-prev-key)
+            (tf-fw-key tf-fw-down)
+            (tf-fw-key "<f4>")
+            (tf-fw-key tf-fw-down)
+            (sleep-for tf-fw-delay)
+            (should (string-search "9:8" (tf-fw-line)))
+            (should (string-search tf-fw-ex-note (tf-fw-line)))
+            (should (string-search tf-fw-ex-note (tf-fw-text traceforge-find-window--preview)))
+            (tf-fw-key tf-fw-enter)
+            (should (equal tf-fw-ex-calls '(c b a b a)))
+            (tf-fw-press tf-fw-run-label)
+            (select-window (get-buffer-window traceforge-find-window--preview))
+            (tf-fw-key tf-fw-run-key)
+            (should (equal tf-fw-ex-calls '(rerun rerun c b a b a)))
+            (should-not tf-fw-job))
+        (with-current-buffer editor (set-buffer-modified-p nil))))))
+
+(ert-deftest tf-find-window-external-unavailable ()
+  "沒有重查函式時不執行文字查詢，無效參數不取代進行中的工作。"
+  (tf-fw-search
+    (let ((tf-fw-ex-calls nil))
+      (should (= traceforge-find-window-limit 10000))
+      (should (= traceforge-find-window-byte-limit (* 16 1024 1024)))
+      (tf-fw-ex-show t)
+      (should-not (tf-fw-button tf-fw-run-label))
+      (tf-fw-key tf-fw-run-key)
+      (should-not tf-fw-job)
+      (tf-fw-submit)
+      (should-error (traceforge-find-window-begin nil #'ignore) :type 'user-error)
+      (should-error (traceforge-find-window-begin (make-traceforge-find-source :title "多\n行") #'ignore)
+                    :type 'user-error)
+      (should-not tf-fw-stopped)
+      (traceforge-find-window-clear-external)
+      (should-not traceforge-find-window--tree)
+      (should-not tf-fw-stopped)
+      (tf-fw-reply (list :rows (tf-fw-rows)))
+      (tf-fw-selected 2)
+      (traceforge-find-window-clear-external)
+      (tf-fw-selected 2)
+      (should-not tf-fw-ex-calls))))
+
+(ert-deftest tf-find-window-external-latest ()
+  "兩種來源共用工作識別，遲到和重複交付都不應改變新結果。"
+  (tf-fw-search
+    (let ((tf-fw-ex-calls nil))
+      (tf-fw-submit)
+      (let ((old tf-fw-job) (work (tf-fw-ex-begin)) (data (list :rows (tf-fw-ex-rows))))
+        (should (equal tf-fw-stopped (list old)))
+        (tf-fw-reply (list :rows (tf-fw-rows)) old)
+        (tf-fw-absent)
+        (tf-fw-submit)
+        (should (equal tf-fw-ex-calls '(cancel)))
+        (traceforge-find-window-deliver work data)
+        (tf-fw-reply (list :rows (tf-fw-rows)))
+        (tf-fw-selected 2)
+        (setq work (tf-fw-ex-begin))
+        (traceforge-find-window-deliver work data)
+        (traceforge-find-window-deliver work '(:rerun t))
+        (tf-fw-ex-wait)
+        (should (string-search "3 results" (buffer-string)))
+        (traceforge-find-window-deliver work '(:rerun t))
+        (should (string-search "3 results" (buffer-string)))
+        (should (equal tf-fw-ex-calls '(cancel)))))))
+
+(ert-deftest tf-find-window-external-empty ()
+  "空結果、重查和不完整的回覆各自處理，沒有假零筆。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tree (current-buffer)) (tf-fw-ex-calls nil))
+      (dolist (data (list (list :empty tf-fw-ex-empty) '(:rerun t :truncated t)
+                          '(:skipped 2 :rerun t) '(:problem t :message "錯誤" :rerun t)))
+        (traceforge-find-window-deliver (tf-fw-ex-begin) data)
+        (tf-fw-ex-wait)
+        (should (eq tree traceforge-find-window--tree)))
+      (traceforge-find-window-deliver (tf-fw-ex-begin) (list :rows (tf-fw-ex-rows) :truncated t))
+      (tf-fw-ex-wait)
+      (should (string-search "3+" (buffer-string)))
+      (should (string-search tf-fw-partial (buffer-string)))
+      (traceforge-find-window-deliver (tf-fw-ex-begin) '(:rerun t))
+      (tf-fw-ex-wait)
+      (should (string-search tf-fw-zero (tf-fw-line)))
+      (should (tf-fw-button tf-fw-run-label))
+      (should-not tf-fw-ex-calls))))
+
+(ert-deftest tf-find-window-external-cancel ()
+  "未交付或建樹時取消，舊樹可用，工作只取消一次，關閉後無回覆。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tree (current-buffer)) (tf-fw-ex-calls nil) (before (buffer-list))
+          (data (list :rows (make-list 2000 (car (tf-fw-ex-rows))))))
+      (tf-fw-ex-begin)
+      (traceforge-find-window-deliver (tf-fw-ex-begin) data)
+      (should (equal tf-fw-ex-calls '(cancel)))
+      (traceforge-find-window-cancel-external)
+      (traceforge-find-window-cancel-external)
+      (should (equal tf-fw-ex-calls '(cancel cancel)))
+      (should (eq tree traceforge-find-window--tree))
+      (let ((work (tf-fw-ex-begin)))
+        (traceforge-find-window-deliver work data)
+        (traceforge-find-window-close)
+        (traceforge-find-window-deliver work data)
+        (tf-fw-ex-wait)
+        (should (equal tf-fw-ex-calls '(cancel cancel cancel)))
+        (tf-fw-absent)
+        (should-not (seq-find (lambda (buf) (and (not (memq buf before))
+                                                 (string-prefix-p " *TraceForge Find" (buffer-name buf))))
+                              (buffer-list)))))))
+
+(ert-deftest tf-find-window-external-focus ()
+  "編輯區在分批處理中移動游標，結果不搶焦點，延後的結果可開啟和清除。"
+  (tf-fw-search
+    (let ((tf-fw-ex-calls nil))
+      (traceforge-find-window-deliver (tf-fw-ex-begin) (list :rows (tf-fw-ex-rows)))
+      (forward-char 1)
+      (tf-fw-ex-wait)
+      (should (eq editor (current-buffer)))
+      (should (= 2 (point)))
+      (should (get-buffer-window traceforge-find-window--tree))
+      (tf-fw-show)
+      (let ((tree (current-buffer)) (home (selected-frame)) (other (make-frame '((width . 40) (height . 12)))))
+        (unwind-protect
+            (progn
+              (select-frame other)
+              (tf-fw-ex-show)
+              (should (eq tree traceforge-find-window--tree))
+              (traceforge-find-window-clear-external)
+              (should-not traceforge-find-window--pending)
+              (tf-fw-ex-show)
+              (should (eq tree traceforge-find-window--tree)))
+          (select-frame home)
+          (delete-frame other))
+        (tf-fw-key)
+        (should-not (buffer-live-p tree))
+        (should (string-search "3 results" (buffer-string)))
+        (should-not tf-fw-ex-calls)))))
+
+(ert-deftest tf-find-window-external-error ()
+  "外部結果無法顯示時保留舊頁，關閉與停用後不能再交付。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((tf-fw-ex-calls nil) (tree (current-buffer)))
+      (cl-letf (((symbol-function 'traceforge-workbench-show-bottom)
+                 (lambda (&rest _) (user-error "測試顯示失敗"))))
+        (tf-fw-ex-show))
+      (should (eq tree traceforge-find-window--tree))
+      (tf-fw-selected 2)
+      (let ((work (tf-fw-ex-begin)))
+        (traceforge-find-window-mode -1)
+        (should (eq 'cancel (car tf-fw-ex-calls)))
+        (traceforge-find-window-deliver work (list :rows (tf-fw-ex-rows)))
+        (should-error (tf-fw-ex-begin) :type 'user-error)
+        (tf-fw-absent)))))
+
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"
   (prefer-coding-system 'utf-8)

@@ -134,14 +134,18 @@
         (traceforge-text-preview--reveal row window face)
       (when window (set-window-hscroll window 0)))))
 
+(defun traceforge-text-preview--check-window (window)
+  "確認 WINDOW 未指定或顯示目前的預覽。"
+  (unless (or (null window) (and (window-live-p window) (eq (window-buffer window) (current-buffer))))
+    (user-error "窗格未顯示目前預覽")))
+
 (defun traceforge-text-preview-render (row window &optional face)
   "在目前預覽區顯示 ROW，以 FACE 標記命中。有 WINDOW 時一併定位。"
   (traceforge-text-preview--check-buffer)
   (let (done)
     (unwind-protect
         (progn
-          (unless (or (null window) (and (window-live-p window) (eq (window-buffer window) (current-buffer))))
-            (user-error "窗格未顯示目前預覽"))
+          (traceforge-text-preview--check-window window)
           (traceforge-text-preview--read-row row window (traceforge-text-preview--check row face))
           (setq done t))
       (unless done (traceforge-text-preview-clear)))))
@@ -305,6 +309,54 @@
             (user-error "指定行過長"))
           text))
     (file-error (user-error "%s" (error-message-string err)))))
+
+(defun traceforge-text-preview--buffer-text (source)
+  "取出 SOURCE 的純文字全文，先檢查內部位元組數。"
+  (with-current-buffer source
+    (save-restriction
+      (widen)
+      (when (> (1- (position-bytes (point-max))) traceforge-text-preview--max-bytes)
+        (user-error "文件超過 4 MiB"))
+      (buffer-substring-no-properties (point-min) (point-max)))))
+
+(defun traceforge-text-preview--disk-text (file)
+  "從 FILE 讀取有大小限制的原始位元組，檢查整份編碼後統一換行。"
+  (let* ((traceforge-text-preview--chunk-bytes (1+ traceforge-text-preview--max-bytes))
+         (bytes (traceforge-text-preview--chunk file 0))
+         (utf16 (traceforge-text-preview--utf16 bytes))
+         (start (cond (utf16 2) ((string-prefix-p (unibyte-string #xef #xbb #xbf) bytes) 3) (t 0))))
+    (when (> (length bytes) traceforge-text-preview--max-bytes) (user-error "檔案超過 4 MiB"))
+    (let ((text (condition-case nil
+                    (traceforge-text-preview--line-string (substring bytes start) (or utf16 'utf-8-unix))
+                  (user-error (user-error "檔案編碼無效")))))
+      (string-replace "\r\n" "\n" text))))
+
+(defun traceforge-text-preview-snapshot (file)
+  "取得可讀的本機 FILE 的全文，優先使用已開啟文件的未儲存內容。"
+  (traceforge-trust-directory file)
+  (condition-case err
+      (progn
+        (traceforge-text-preview--check-file file)
+        (let ((text (if-let* ((source (find-buffer-visiting file)))
+                        (traceforge-text-preview--buffer-text source)
+                      (traceforge-text-preview--disk-text file))))
+          (with-temp-buffer
+            (insert text)
+            (when (traceforge-text-preview--long-p) (user-error "單行過長")))
+          text))
+    (file-error (user-error "%s" (error-message-string err)))))
+
+(defun traceforge-text-preview-render-live (row window &optional face)
+  "在專用預覽區以 FACE 標出 ROW，優先採用已開啟文件，並同步 WINDOW。"
+  (traceforge-text-preview--check-buffer)
+  (let (done)
+    (unwind-protect
+        (let ((style (traceforge-text-preview--check row face)))
+          (traceforge-text-preview--check-window window)
+          (traceforge-text-preview--set (traceforge-text-preview-snapshot (traceforge-text-row-file row)))
+          (traceforge-text-preview--reveal row window style)
+          (setq done t))
+      (unless done (traceforge-text-preview-clear)))))
 
 (defun traceforge-text-preview-verify (row)
   "以已開啟的文件優先核對 ROW，其餘檔案重新核對磁碟。"

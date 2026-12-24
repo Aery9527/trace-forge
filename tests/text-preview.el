@@ -465,6 +465,84 @@
       (should-error (traceforge-text-preview-render top (selected-window)) :type 'user-error)
       (should-error (traceforge-text-preview-render top t) :type 'user-error))))
 
+(ert-deftest tf-preview-live-disk ()
+  "未開啟檔案時讀取原始位元組，去除 BOM 和 CRLF，無效編碼不可作為來源。"
+  (tf-pv
+    (dolist (coding '(utf-8-unix utf-8-with-signature-unix utf-16le-with-signature-unix utf-16be-with-signature-unix))
+      (tf-pv-write file "🧩工具\r\nHit\n" coding)
+      (should (equal (traceforge-text-preview-snapshot file) "🧩工具\nHit\n"))
+      (should-not (get-file-buffer file)))
+    (tf-pv-write file (unibyte-string 255 254 0 216 10 0 65 0) 'no-conversion)
+    (should-error (traceforge-text-preview-snapshot file) :type 'user-error)
+    (tf-pv-write file (unibyte-string 192 128) 'no-conversion)
+    (should-error (traceforge-text-preview-snapshot file) :type 'user-error)
+    (should-error (traceforge-text-preview-snapshot "relative.txt") :type 'user-error)
+    (delete-file file)
+    (should-error (traceforge-text-preview-snapshot file) :type 'user-error)))
+
+(ert-deftest tf-preview-live-source ()
+  "預覽可改採未儲存的全文，保留限制和游標，與磁碟快取互不混用。"
+  (tf-pv
+    (let* ((doc (find-file-noselect file))
+           (new (tf-pv-row file "Hit"))
+           (full (concat "Hit\n" tf-pv-text)))
+      (with-current-buffer doc
+        (goto-char (point-min))
+        (insert (propertize "Hit\n" 'display "隱藏"))
+        (narrow-to-region (point) (point-max))
+        (goto-char (point-max)))
+      (should (equal full (traceforge-text-preview-snapshot file)))
+      (should-not (text-properties-at 0 (traceforge-text-preview-snapshot file)))
+      (with-current-buffer left
+        (traceforge-text-preview-render top nil)
+        (should (equal tf-pv-text (buffer-string)))
+        (traceforge-text-preview-render-live new nil)
+        (should (equal full (buffer-string)))
+        (should (equal tf-pv-tag (get-text-property 1 'face)))
+        (should-not (get-text-property 1 'display))
+        (traceforge-text-preview-render top nil)
+        (should (equal tf-pv-text (buffer-string)))
+        (traceforge-text-preview-render-live new nil))
+      (with-current-buffer doc
+        (should (= (point-min) 5))
+        (should (= (point) (point-max)))
+        (should (buffer-modified-p))
+        (widen)
+        (goto-char (point-min))
+        (insert "X"))
+      (with-current-buffer left
+        (should-error (traceforge-text-preview-render-live new nil) :type 'user-error)
+        (should (zerop (buffer-size)))
+        (should-error (traceforge-text-preview-render-live top (selected-window)) :type 'user-error))
+      (with-current-buffer doc (set-buffer-modified-p nil))
+      (kill-buffer doc)
+      (with-current-buffer left
+        (traceforge-text-preview-render-live top nil)
+        (should (equal tf-pv-text (buffer-string)))))))
+
+(ert-deftest tf-preview-live-limits ()
+  "限制磁碟和未儲存內容的大小與行長，拒絕已消失的來源。"
+  (tf-pv
+    (tf-pv-write file (make-string tf-pv-limit ?a))
+    (should (= tf-pv-limit (length (traceforge-text-preview-snapshot file))))
+    (tf-pv-write file (make-string (1+ tf-pv-limit) ?a))
+    (should-error (traceforge-text-preview-snapshot file) :type 'user-error)
+    (let ((traceforge-text-preview--max-bytes 6))
+      (tf-pv-write file "壹貳")
+      (should (equal "壹貳" (traceforge-text-preview-snapshot file)))
+      (tf-pv-write file "壹貳1")
+      (should-error (traceforge-text-preview-snapshot file) :type 'user-error)
+      (with-current-buffer (find-file-noselect file)
+        (erase-buffer)
+        (insert "壹貳")
+        (should (equal "壹貳" (traceforge-text-preview-snapshot file)))
+        (insert "1")
+        (should-error (traceforge-text-preview-snapshot file) :type 'user-error)
+        (erase-buffer)
+        (insert "ok")))
+    (delete-file file)
+    (should-error (traceforge-text-preview-snapshot file) :type 'user-error)))
+
 (defun tf-preview-run ()
   "在 Windows 原生圖形視窗執行命中預覽測試並輸出記錄。"
   (prefer-coding-system 'utf-8)

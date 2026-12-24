@@ -171,10 +171,13 @@
 
 (defun traceforge-navigation--visit (file read-only)
   "開啟 FILE，僅對新開啟的文件套用 READ-ONLY 限制。"
-  (let ((existing (and read-only (find-buffer-visiting file)))
-        (query-about-changed-file nil)
-        (revert-without-query nil))
-    (traceforge-workbench-open file)
+  (let* ((existing (find-buffer-visiting file))
+         (visited (and existing (buffer-file-name existing)))
+         (query-about-changed-file nil)
+         (revert-without-query nil))
+    ;; 沿用原拼法，避免 Emacs 將大小寫差異提示為同檔異名。
+    (traceforge-workbench-open
+     (if (and visited (string-equal-ignore-case visited file)) visited file))
     (when (and read-only (not (eq existing (current-buffer))))
       (read-only-mode 1))))
 

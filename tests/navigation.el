@@ -166,6 +166,32 @@
     (should (eq (char-after) tf-nv-char))
     (should-not buffer-read-only)))
 
+(defun tf-nv-revisit (path other)
+  "切到 OTHER，再用不同大小寫的 PATH 返回可編輯的原分頁。"
+  (let ((original (current-buffer)))
+    (should-not (equal path buffer-file-name))
+    (traceforge-workbench-open other)
+    (let ((start (with-current-buffer "*Messages*" (point-max))))
+      (tf-nv-jump path tf-nv-chinese)
+      (should (eq original (current-buffer)))
+      (should (eq tf-nv-char (char-after)))
+      (should-not buffer-read-only)
+      (with-current-buffer "*Messages*"
+        (should-not (string-search "are the same file" (buffer-substring start (point-max))))))))
+
+(ert-deftest tf-nv-drive-case ()
+  "專案內檔案只變更磁碟機代號大小寫，沿用原分頁且不提示。"
+  (tf-nv
+    (let* ((drive (substring src 0 1))
+           (other (if (equal drive (upcase drive)) (downcase drive) (upcase drive))))
+      (tf-nv-revisit (concat other (substring src 1)) peer))))
+
+(ert-deftest tf-nv-path-case ()
+  "專案外檔案的完整路徑改成大寫，沿用可編輯分頁且不提示。"
+  (tf-nv
+    (traceforge-workbench-open lib)
+    (tf-nv-revisit (upcase lib) peer)))
+
 (ert-deftest tf-nv-existing ()
   "磁碟已改動時保留既有分頁，以未存版本定位，不要求重新載入。"
   (tf-nv

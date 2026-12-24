@@ -79,11 +79,23 @@
   (interactive)
   (traceforge-editing--select (point-min) (point-max)))
 
+(declare-function traceforge-edit-batch-replay "traceforge-edit-batch" (direction))
+
+(defun traceforge-editing--batch (direction)
+  "只在已載入整批編輯時檢查 DIRECTION 對應的紀錄，受阻時保留原錯誤。"
+  (and (featurep 'traceforge-edit-batch)
+       (traceforge-edit-batch-replay direction)))
+
 (defun traceforge-editing-undo ()
   "復原最近一次編輯，忽略目前選取範圍。"
   (interactive "*")
   (deactivate-mark)
-  (undo-only 1))
+  (unless (traceforge-editing--batch 'undo) (undo-only 1)))
+
+(defun traceforge-editing-redo ()
+  "重做一筆一般編輯或整批修改。"
+  (interactive "*")
+  (unless (traceforge-editing--batch 'redo) (undo-redo 1)))
 
 (defun traceforge-editing-duplicate ()
   "複製並選取副本，沒有選取就複製目前行並移到相同位置。"
@@ -208,7 +220,7 @@
     ("$Paste" traceforge-editing-paste "C-v" "S-<insert>")
     ("$SelectAll" traceforge-editing-select-all "C-a")
     ("$Undo" traceforge-editing-undo "C-z" "M-<backspace>")
-    ("$Redo" undo-redo "C-S-z" "M-S-<backspace>")
+    ("$Redo" traceforge-editing-redo "C-S-z" "M-S-<backspace>")
     ("EditorDuplicate" traceforge-editing-duplicate "C-d")
     ("EditorDeleteLine" traceforge-editing-delete-line "C-y")
     ("EditorStartNewLine" traceforge-editing-newline "S-<return>")

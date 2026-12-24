@@ -668,6 +668,127 @@
     (tf-edit-stroke "C-S-z")
     (should (equal expected (buffer-string)))))
 
+(defun tf-edit-sample (file)
+  "建立含一個字元的暫存文件 FILE。"
+  (write-region "A" nil file nil 'silent)
+  (find-file-noselect file))
+
+(defun tf-edit-sample-change (buffer)
+  "在 BUFFER 目前版本中以 B 取代 A。"
+  (with-current-buffer buffer
+    (make-traceforge-batch-document :buffer buffer :file buffer-file-name
+                                   :tick (buffer-chars-modified-tick) :edits '((1 2 "A" "B")))))
+
+(defmacro tf-edit-batch (&rest body)
+  "以兩份已整批修改的暫存文件執行 BODY，保留原有按鍵與畫面。
+BODY 開頭可用 :type-first 在整批修改前先輸入 x。"
+  (declare (indent 0))
+  `(tf-edit ""
+     (require 'traceforge-edit-batch)
+     (let* ((vc-handled-backends nil) (auto-save-default nil) (create-lockfiles nil)
+            (a (tf-edit-sample (make-temp-file "tf-edit-a" nil ".txt")))
+            (b (tf-edit-sample (make-temp-file "tf-edit-b" nil ".txt")))
+            (profile (traceforge-actions-snapshot)))
+       (unwind-protect
+           (save-window-excursion
+             (switch-to-buffer a)
+             ,@(when (eq (car body) :type-first)
+                 (setq body (cdr body))
+                 '((goto-char (point-max)) (tf-edit-stroke "x")))
+             (should (equal '(2 . 2) (traceforge-edit-batch-apply
+                                      (mapcar #'tf-edit-sample-change (list a b)))))
+             ,@body)
+         (traceforge-actions-restore profile)
+         (dolist (buf (list a b))
+           (with-current-buffer buf
+             (let ((path buffer-file-name))
+               (set-buffer-modified-p nil)
+               (kill-buffer buf)
+               (delete-file path))))))))
+
+(defun tf-edit-batch-text (a b)
+  "依序取得 A、B 的完整內容。"
+  (list (with-current-buffer a (buffer-string)) (with-current-buffer b (buffer-string))))
+
+(ert-deftest tf-edit-batch-undo ()
+  "選取第一份文件的文字，從目前編輯區復原整批。"
+  (tf-edit-batch
+    (tf-edit-select 1 2)
+    (tf-edit-stroke "C-z")
+    (should (equal '("A" "A") (tf-edit-batch-text a b)))
+    (should (eq a (window-buffer)))
+    (should-not (use-region-p))))
+
+(ert-deftest tf-edit-batch-redo ()
+  "從另一份文件重做整批修改。"
+  (tf-edit-batch
+    (should (traceforge-edit-batch-replay 'undo))
+    (switch-to-buffer b)
+    (tf-edit-stroke "C-S-z")
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))
+    (should (eq b (window-buffer)))))
+
+(ert-deftest tf-edit-batch-alternate ()
+  "第二組預設鍵同樣處理整批。"
+  (tf-edit-batch
+    (tf-edit-key "M-<backspace>")
+    (should (equal '("A" "A") (tf-edit-batch-text a b)))
+    (tf-edit-key "M-S-<backspace>")
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))))
+
+(ert-deftest tf-edit-batch-rebind ()
+  "副本上的個人鍵位沿用 Undo 和 Redo 動作。"
+  (tf-edit-batch
+    (traceforge-actions-copy "Batch test")
+    (traceforge-actions-bind "$Undo" '("C-<f8>"))
+    (traceforge-actions-bind "$Redo" '("C-<f9>"))
+    (tf-edit-key "C-<f8>")
+    (should (equal '("A" "A") (tf-edit-batch-text a b)))
+    (tf-edit-key "C-<f9>")
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))))
+
+(ert-deftest tf-edit-batch-block-undo ()
+  "其他文件唯讀，不得只復原目前文件。"
+  (tf-edit-batch
+    (with-current-buffer b (setq buffer-read-only t))
+    (should-error (traceforge-actions-execute "$Undo") :type 'user-error)
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))))
+
+(ert-deftest tf-edit-batch-block-redo ()
+  "復原後其他文件已編輯，不得只重做目前文件。"
+  (tf-edit-batch
+    (should (traceforge-edit-batch-replay 'undo))
+    (with-current-buffer b (goto-char (point-max)) (insert "!"))
+    (should-error (traceforge-actions-execute "$Redo") :type 'user-error)
+    (should (equal '("A" "A!") (tf-edit-batch-text a b)))))
+
+(ert-deftest tf-edit-batch-prior-typing ()
+  "先整批復原，再撤銷先前輸入，反向重做恢復兩份文字。"
+  (tf-edit-batch
+    :type-first
+    (tf-edit-stroke "C-z")
+    (should (equal '("Ax" "A") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-z")
+    (should (equal '("A" "A") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-S-z")
+    (should (equal '("Ax" "A") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-S-z")
+    (should (equal '("Bx" "B") (tf-edit-batch-text a b)))))
+
+(ert-deftest tf-edit-batch-local-first ()
+  "先撤銷後續修改，再復原整批，重做亦保留順序。"
+  (tf-edit-batch
+    (goto-char (point-max))
+    (tf-edit-stroke "x")
+    (tf-edit-stroke "C-z")
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-z")
+    (should (equal '("A" "A") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-S-z")
+    (should (equal '("B" "B") (tf-edit-batch-text a b)))
+    (tf-edit-stroke "C-S-z")
+    (should (equal '("Bx" "B") (tf-edit-batch-text a b)))))
+
 (ert-deftest tf-edit-undo-single ()
   "全選後輸入單字元，一次復原即可還原原文。"
   (tf-edit-visible

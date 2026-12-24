@@ -31,8 +31,9 @@
     - [Go 語言服務](../lisp/sd-leaf-go-lsp.md): 在已核對的模組中共用 Eglot 連線與接收診斷。
     - [Python 工作區檢查](../lisp/sd-leaf-python-workspace.md): 在信任範圍內選取 Python 工作區，核對語言服務、直譯器及套件目錄。
     - [Python 語言服務](../lisp/sd-leaf-python-lsp.md): 設定並啟動 basedpyright，讓同一工作區的 Python 文件共用 Eglot 連線。
-    - [Java 工作區檢查](../lisp/sd-leaf-java-workspace.md): 辨認純 Java 工作區，核對外部 JDK 與 JDT LS。
-    - [Java 語言服務](../lisp/sd-leaf-java-lsp.md): 使用個別工作區快取啟動 JDT LS，在已核准的 Java 文件共用連線。
+    - [Java 工作區檢查](../lisp/sd-leaf-java-workspace.md): 辨認純 Java 與 Maven 工作區，核對外部工具、儲存庫與本次匯入許可。
+    - [Java 語言服務](../lisp/sd-leaf-java-lsp.md): 按工作區和匯入設定隔離 JDT LS，處理 Java 連線、Maven 匯入與重新載入。
+    - [Maven 操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並透過動作表同步或重新載入 Maven。
     - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
     - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 在目前文件查詢定義、用法、實作、型別宣告、文件說明與參數，撤銷過期查詢。
@@ -79,4 +80,13 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
+    Action --> Maven[Maven 操作]
+    Maven -->|要求核對或授權| Check[Java 工作區檢查]
+    Maven -->|啟用或重新載入| Java[Java 語言服務]
+    Java -->|取得已核准的工具與儲存庫| Check
+    Java -->|匯入狀態| Maven
 ```
+
+## Maven 匯入目標
+
+在受信任工作台，以根目錄的 `pom.xml` 匯入單一或多模組專案。依[離線試驗](java-maven-trial.md)，載入時可能執行外掛並寫入專案與本機儲存庫。先提供可略過的載入入口，使用者明確確認後才啟用。許可只適用於本視窗持續信任的這段期間。沿用 IDEA 的 Ctrl+Shift+O 與動作名稱，首次只支援離線，須已開啟 Java 原始檔。與 IDEA 自動匯入、下載、工具視窗及動作情境的差異須逐項驗收。

@@ -30,6 +30,7 @@
 
 ## 補充對照
 
+- **多模組重新載入**。在 `d25f441` 的工作台沿用上述試驗方式，根 POM 宣告 `app`、`core`，前者引用後者。第 11.036 秒只改 `app/pom.xml` 加入本機已有的 `lab:probe:1.0`，第 13.083 秒仍查不到 `Tools.greet`，此時只通知服務更新根 POM。第 13.485 秒收到空的 `app/pom.xml` 診斷，13.520 秒收到 `ProjectStatus` 的 `OK`，13.935 秒主程式的匯入和類別錯誤消失。第 21.240 秒重查可定位 JAR 內的定義，21.252 秒取得 `green` 和 `greet` 兩筆補全。未驗證增刪模組。
 - **鏡像識別**。依 [Maven Resolver 的來源限制](https://maven.apache.org/resolver/local-repository.html)設計三個離線樣本。只在 3.15.0 測試庫的新副本，把 63 份 `_remote.repositories` 的 83 筆 `central` 改為 `lab-mirror` 模擬不同來源。未配置鏡像時，已有的 compiler 仍被回報為缺件，主程式沒有診斷、定義、補全和用法。改以 `lab-mirror` 鏡像所有儲存庫，網址分別填 Maven Central 和 `https://maven.invalid/`，兩輪皆恢復。未實測公司鏡像或認證。
 - **模組範圍**。分別在根 POM 列入和略去 `app`，都取得 `language/status` 的 `ServiceReady`。對同一相對路徑的主程式執行 [`java.project.getSettings`](https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/org.eclipse.jdt.ls.core/src/org/eclipse/jdt/ls/core/internal/JDTDelegateCommandHandler.java#L97-L98)，列入時回傳 Maven 專案性質和來源目錄，略去時回覆 `sample does not exist`。只看服務就緒狀態，無法判斷目前檔案是否已納入專案。
 - **錯誤時序**。未配置鏡像的樣本在 5.903 秒收到 `ServiceReady`，5.973 秒才收到 POM 的外掛錯誤。須持續接收後續診斷。另一次重測重新載入時，13.270 秒送出通知，13.722 秒收到 `ProjectStatus` 的 `OK`，14.118 秒收到更新後的主程式診斷。

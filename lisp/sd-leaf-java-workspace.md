@@ -3,13 +3,14 @@
 - `parts`:
 - `depends`:
     - [工作台](sd-leaf-workbench.md): 核對回報的工作區等於工作台根。
+    - [專案信任提示](sd-leaf-trust-ui.md): 辨認本次持續信任的期間，拒絕舊許可。
     - [語言工作區檢查](sd-leaf-workspace.md): 核對信任與 Windows 路徑、啟動查詢、取消並交付有效回報。
     - [Java 語言服務安裝](../scripts/sd-leaf-jdtls-install.md): 依版本與安裝位置辨認 JDT LS 的啟動檔及共用設定。
 - `tags`:
 
 ## 職責與邊界
 
-[Java 工作區模組](traceforge-java-workspace.el) 只接受工作台內以 `java-mode` 編輯的 `.java` 檔案，副檔名不分大小寫。以工作台根作為純 Java 工作區。查詢不執行 Java、建置工具或專案程式。
+[Java 工作區模組](traceforge-java-workspace.el) 只接受工作台內以 `java-mode` 編輯的 `.java` 檔案，副檔名不分大小寫。以工作台根作為工作區。查詢不執行 Java、建置工具或專案程式。
 
 ## 資料流
 
@@ -19,19 +20,33 @@ flowchart LR
     Check --> Paths[核對 Windows 路徑]
     Paths --> Type[從目前文件往上辨認專案類型]
     Type -->|純 Java| Tool[核對 JDT LS 與 JDK]
-    Type -->|發現專案標記| Refuse[回報未支援的標記]
+    Type -->|根 POM 且開放辨認| Repo[核對本機儲存庫及鏡像]
+    Repo -->|合格| Tool
+    Repo -->|不合格| Verify
+    Type -->|其他標記| Refuse[回報未支援的標記]
     Refuse --> Verify[核對回報與信任快照]
     Tool --> Verify
-    Verify -->|有效| Result[交付工具或原因]
+    Verify -->|有效但檢查失敗| Result
+    Verify -->|有效且檢查通過| Allowed{純 Java 或已有相符許可}
+    Allowed -->|是| Result[交付工具或原因]
+    Allowed -->|否| Offer[保留待確認選項並回報原因]
     Verify -->|失效| Drop[捨棄]
     Cancel[取消] --> Drop
 ```
 
 ## 介面與資料
 
-- `traceforge-java-workspace-check` 接受一個回呼。回呼依序接收結果和原因，只有一項非 nil。成功結果依序為工作區根、`java.exe`、Equinox 啟動 jar 和 `config_win/config.ini` 的完整路徑。使用正斜線，根目錄含尾端斜線。工具路徑的磁碟代號統一為小寫。`traceforge-java-workspace-cancel` 取消目前文件的查詢，不通知回呼。
-- 安裝端以 `traceforge-java-workspace-script` 指定[檢查腳本](../scripts/check-java-workspace.ps1) 的完整路徑。以 `TRACEFORGE_JAVA_PATHS` 傳遞工作台根與檔名。沿用共用查詢的編碼與上限。成功回報狀態、深度零、根目錄各段的短檔名及三個工具路徑，失敗只回報原因代碼。
-- 從目前檔案的目錄往上查到工作台根。逐層依序檢查 `pom.xml`、`build.gradle`、`build.gradle.kts`、`settings.gradle`、`settings.gradle.kts`、`.project`、`.classpath`、`.factorypath`。遇到第一個同名項目就提示「尚未支援匯入」及該名稱，不讀取內容。只檢查這條路徑，不掃描其他子目錄。
+- `traceforge-java-workspace-check` 接受一個回呼。回呼依序接收結果和原因，只有一項非 nil。純 Java 成功結果依序為工作區根、`java.exe`、Equinox 啟動 jar 和 `config_win/config.ini` 的完整路徑。使用正斜線，根目錄含尾端斜線。工具路徑的磁碟代號統一為小寫。`traceforge-java-workspace-cancel` 取消目前文件的查詢，不通知回呼。
+- 安裝端以 `traceforge-java-workspace-script` 指定[檢查腳本](../scripts/check-java-workspace.ps1) 的完整路徑。以 `TRACEFORGE_JAVA_PATHS` 傳遞工作台根與檔名。沿用共用查詢的編碼與上限。純 Java 成功回報狀態、深度零、根目錄各段的短檔名及三個工具路徑，失敗只回報原因代碼。
+- 從目前檔案的目錄往上查到工作台根。逐層依序檢查 `pom.xml`、`build.gradle`、`build.gradle.kts`、`settings.gradle`、`settings.gradle.kts`、`.project`、`.classpath`、`.factorypath`。未開放 Maven 辨認時，遇到第一個同名項目就提示「尚未支援匯入」及該名稱，不讀取內容。只檢查這條路徑，不掃描其他子目錄。
+
+### Maven 辨認與許可目標
+
+- 啟動器接入 Maven 操作後才開放辨認。此時仍拒絕上述 Gradle 與 Eclipse 標記，無論同層是否有 POM。只接受工作台根有一般檔案 `pom.xml` 的 Maven 專案。允許這條路徑上的子 POM，不接受目錄、短名別名或改指其他位置的 POM。只有子 POM 時提示另開其專案根。不解析 POM 或追蹤模組。無任何標記時仍走純 Java。
+- 有根 POM 時，取 `TRACEFORGE_MAVEN_REPOSITORY`，未設定才取 `%USERPROFILE%/.m2/repository`。接受正反斜線。須為既有、專案外的本機固定磁碟目錄，使用完整長檔名。拒絕空值、分號、接合點和符號連結。無效時停止並提示指定目錄，不建立、不回退。只檢查預設位置的 `settings.xml` 是否存在，不讀取內容。
+- `TRACEFORGE_MAVEN_MIRROR_ID` 未設定時不配置鏡像。指定時限 1 至 128 個 ASCII 字元，首字為英數，後續可含英數、點、底線與連字號。空值或不合法時提示修正。識別區分大小寫。
+- 核對通過但尚未許可時，提供待確認的工作台根、儲存庫路徑、鏡像識別及是否有個人設定檔，對服務只交付需載入的原因。同一信任期間重查，若根目錄、儲存庫、鏡像識別與個人設定檔狀態不變，沿用同一選項物件。使用者明確確認目前選項才給予本次許可，不寫入信任記錄。重新檢查通過且許可相符，才在原成功結果後附加 Maven 設定。
+- 許可綁定本視窗的信任識別子、工作台根、已檢查的儲存庫完整路徑及鏡像識別。撤銷信任、切換專案、重新檢查發現儲存庫或鏡像不同時，舊選項不能授權，舊許可不能復用。確認後啟動與手動同步前皆要重查，不監看環境變數或檔案變化。
 
 ### 工具來源
 
@@ -43,4 +58,4 @@ flowchart LR
 ## 限制與錯誤
 
 - 只核對當下的檔名、類型與版本資訊，不認證檔案來源、不逐檔重新驗證服務。使用者管理本機工具與快取。查詢失敗時仍可編輯。
-- 不推斷專案的編譯目標，不匯入 Maven、Gradle 或 Eclipse 專案。只開啟單一子目錄時，不查找工作台根以上的建置標記。
+- 不推斷專案的編譯目標，不負責執行匯入。只開啟單一子目錄時，不查找工作台根以上的建置標記。

@@ -7,12 +7,19 @@
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
 .PARAMETER Packages
 含指定版本的補全套件組的目錄。量測不會下載或安裝套件。
+.PARAMETER ProductCommit
+選用的完整提交識別碼。從目前儲存庫匯出該版產品程式，仍用目前的量測工具。
+.PARAMETER Kind
+只測手動或自動補全，預設為兩者。
 #>
 param(
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
-    [string]$Packages = (Join-Path $env:LOCALAPPDATA 'TraceForge/packages')
+    [string]$Packages = (Join-Path $env:LOCALAPPDATA 'TraceForge/packages'),
+    [ValidatePattern('^[a-fA-F0-9]{40}\z')][string]$ProductCommit,
+    [ValidateSet('both','manual','auto')][string]$Kind = 'both'
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'benchmark-product.ps1')
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 $runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
@@ -36,7 +43,7 @@ function Get-CompletionRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
-        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el lisp/benchmark-completion.*
+        scripts/check-go-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el 'lisp/benchmark-completion.*' lisp/benchmark-completion-input.el lisp/benchmark-product.ps1
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -48,14 +55,15 @@ function New-CompletionWorkspace {
     foreach ($dir in $scripts, "$temp/lisp", "$temp/native", $project, $packages) {
         [void][IO.Directory]::CreateDirectory($dir)
     }
-    Copy-Item -LiteralPath "$repo/scripts/start.ps1","$repo/scripts/check-go-workspace.ps1","$repo/scripts/workspace-paths.ps1" -Destination $scripts
-    Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
+    Copy-Item -LiteralPath "$product/scripts/start.ps1","$product/scripts/check-go-workspace.ps1","$product/scripts/workspace-paths.ps1" -Destination $scripts
+    Get-ChildItem -LiteralPath "$product/lisp" -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
     Copy-Item -LiteralPath "$runtime/packages/go-mode-1.6.0" -Recurse -Destination $packages
     Copy-Item -LiteralPath "$source/completion-1.3.1-1.5.4" -Recurse -Destination $packages
-    Copy-Item -LiteralPath "$repo/native/traceforge-shift.el" -Destination "$temp/native"
-    $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
+    Copy-Item -LiteralPath "$product/native/traceforge-shift.el" -Destination "$temp/native"
+    $boot = [IO.File]::ReadAllText("$product/scripts/bootstrap.el")
+    $inputProbe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion-input.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion.el")
-    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$probe")
+    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$inputProbe`n$probe")
     [IO.File]::WriteAllText("$project/go.mod", "module demo.invalid/work`n`ngo 1.23`n")
     [IO.File]::WriteAllText("$project/main.go", @'
 package main
@@ -152,24 +160,30 @@ $commit = Get-CompletionRevision
 $base = [IO.Directory]::CreateDirectory("$runtime/benchmark").FullName
 $temp = Join-Path $base "completion-$([guid]::NewGuid())"
 if (Test-Path -LiteralPath $temp) { throw '量測目錄已存在' }
+$product = Get-BenchmarkProduct $repo $temp $ProductCommit
 $data = "$temp/data"
 $project = Join-Path $temp '測試 專案'
 New-CompletionWorkspace
-$warm = Measure-CompletionSession 0 manual
-[void](Measure-CompletionSession 0 auto)
+$kinds = $Kind -eq 'both' ? @('manual','auto') : @($Kind.ToLowerInvariant())
+$warm = foreach ($mode in $kinds) { Measure-CompletionSession 0 $mode }
 $rows = foreach ($index in 1..$rounds) {
-    (Measure-CompletionSession $index manual).samples
-    (Measure-CompletionSession $index auto).samples
+    foreach ($mode in $kinds) { (Measure-CompletionSession $index $mode).samples }
 }
 if ($commit -ne (Get-CompletionRevision)) { throw '受測版本有變動' }
 $summary = [ordered]@{
-    Commit = $commit
-    Go = $warm.go
-    Gopls = $warm.gopls
+    Commit = $ProductCommit ? $ProductCommit : $commit
+    ProbeCommit = $commit
+    Go = $warm[0].go
+    Gopls = $warm[0].gopls
     Workspace = $temp
     Samples = $rows
 }
-foreach ($group in $limits.Keys) {
+$groups = switch ($Kind) {
+    'both' { $limits.Keys }
+    'manual' { $limits.Keys | Where-Object { $_ -notin 'firstAuto','auto' } }
+    'auto' { 'firstAuto','auto' }
+}
+foreach ($group in $groups) {
     $summary[$group] = Get-CompletionSummary ($rows | Where-Object group -CEQ $group) $limits[$group]
 }
 $summary | ConvertTo-Json -Depth 6

@@ -51,15 +51,16 @@
       (prog1 (apply original args)
         (cl-incf tf-bcp-wait (float-time (time-since start)))))))
 
-(defun tf-bcp-record ()
-  "從按鍵到重繪完成的總時間，另計包含在內的服務及回收時間。"
+(defun tf-bcp-record (index)
+  "從按鍵量至重繪完成，另計服務及回收時間，再核對 INDEX。"
   (redisplay t)
   (push (list :group (symbol-name tf-bcp-stage)
               :elapsedMs (* 1000.0 (float-time (time-since tf-bcp-start)))
               :waitMs (* 1000.0 tf-bcp-wait) :requests tf-bcp-requests
               :collections (- gcs-done tf-bcp-cycles)
               :gcMs (* 1000.0 (- gc-elapsed tf-bcp-gc)))
-        tf-bcp-samples))
+        tf-bcp-samples)
+  (tf-bcp-check index))
 
 (defun tf-bcp-check (selection)
   "核對實際文字、游標、焦點、候選及 SELECTION，取消時應已隱藏。"
@@ -77,48 +78,10 @@
   (when (and (memq tf-bcp-stage '(firstManual firstAuto)) (zerop tf-bcp-requests))
     (error "未觀察到首次補全查詢")))
 
-(defun tf-bcp-key (stage key selection)
-  "量測 STAGE 的按鍵 KEY，非同步完成時另行檢查 SELECTION。"
-  (let ((this-command #'ignore))
-    (setq tf-bcp-stage stage tf-bcp-wait 0 tf-bcp-requests 0
-          tf-bcp-cycles gcs-done tf-bcp-gc gc-elapsed tf-bcp-start (current-time))
-    (execute-kbd-macro key)
-    (unless tf-bcp-auto
-      (tf-bcp-record)
-      (tf-bcp-check selection))))
-
-(defun tf-bcp-manual-run ()
-  "首次查詢後關閉再開啟，依序量測選取、翻頁、續打及取消。"
-  (tf-bcp-key 'firstManual tf-bcp-manual 0)
-  (let ((this-command #'ignore)) (execute-kbd-macro [escape]))
-  (redisplay t)
-  (tf-bcp-key 'manual tf-bcp-manual 0)
-  (tf-bcp-key 'down [down] 1)
-  (tf-bcp-key 'up [up] 0)
-  (tf-bcp-key 'pageDown [next] 2)
-  (tf-bcp-key 'pageUp [prior] 0)
-  (tf-bcp-key 'type "i" 0)
-  (tf-bcp-key 'cancel [escape] nil)
-  (tf-bcp-finish))
-
-(defun tf-bcp-type (stage)
-  "重設為 fmt.P，量測 STAGE 從最後一次按鍵至清單出現。"
-  (delete-char -1)
-  (redisplay t)
-  (tf-bcp-key stage "r" 0)
-  (when (and (eq stage 'firstAuto) (featurep 'company))
-    (error "輸入時過早載入套件")))
-
-(defun tf-bcp-shown (_state)
-  "在工作台的實際計時器完成後核對候選及取樣。"
-  (condition-case failure
-      (progn
-        (tf-bcp-record)
-        (tf-bcp-check 0)
-        (if (eq tf-bcp-stage 'auto) (tf-bcp-finish)
-          (let ((this-command #'ignore)) (execute-kbd-macro [escape]))
-          (tf-bcp-type 'auto)))
-    ((error quit) (tf-bcp-finish (error-message-string failure)))))
+(defun tf-bcp-start-key (stage)
+  "開始量測 STAGE 的按鍵。"
+  (setq tf-bcp-stage stage tf-bcp-wait 0 tf-bcp-requests 0
+        tf-bcp-cycles gcs-done tf-bcp-gc gc-elapsed tf-bcp-start (current-time)))
 
 (defun tf-bcp-ready ()
   "確認編輯區、語言服務、初次診斷皆已就緒。"
@@ -138,11 +101,9 @@
   (search-forward "fmt.Pr")
   (redisplay t)
   (advice-add 'jsonrpc-request :around #'tf-bcp-request)
-  (if tf-bcp-auto
-      (progn
-        (advice-add 'traceforge-code--auto :after #'tf-bcp-shown)
-        (tf-bcp-type 'firstAuto))
-    (tf-bcp-manual-run)))
+  (tf-input-run (make-tf-input :begin #'tf-bcp-start-key :record #'tf-bcp-record
+                               :finish #'tf-bcp-finish)
+                tf-bcp-auto (if tf-bcp-auto ?r ?i)))
 
 (defun tf-bcp-poll ()
   "等待服務診斷完成，等候期間交還控制權。"

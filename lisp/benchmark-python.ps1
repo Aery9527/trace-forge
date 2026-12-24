@@ -5,16 +5,25 @@
 在隔離的 Windows 原生工作台量測 Python 宣告跳轉、補全及清單操作。
 .PARAMETER EmacsHome
 含 bin/emacs.exe 的 Windows 版 GNU Emacs 安裝目錄。
+.PARAMETER ProductCommit
+選用的完整提交識別碼。從目前儲存庫匯出該版產品程式，仍用目前的量測工具。
+.PARAMETER CompletionOnly
+只測補全和清單操作。
 #>
-param([string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'))
+param(
+    [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
+    [ValidatePattern('^[a-fA-F0-9]{40}\z')][string]$ProductCommit,
+    [switch]$CompletionOnly
+)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'benchmark-product.ps1')
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $EmacsHome = [IO.Path]::GetFullPath($EmacsHome, $PWD.ProviderPath)
 $runtime = Join-Path $env:LOCALAPPDATA 'TraceForge'
 $node = $env:TRACEFORGE_NODE ? $env:TRACEFORGE_NODE : "$env:ProgramFiles/nodejs/node.exe"
 $python = $env:TRACEFORGE_PYTHON ? $env:TRACEFORGE_PYTHON : "$env:LOCALAPPDATA/Programs/Python/Python312/python.exe"
 $rounds = 20
-$kinds = 'definition','manual','auto'
+$kinds = $CompletionOnly ? @('manual','auto') : @('definition','manual','auto')
 $limits = [ordered]@{
     firstManual = 900
     manual = 150
@@ -33,7 +42,7 @@ function Get-PythonRevision {
     $rev = git -C $repo rev-parse HEAD
     if ($LASTEXITCODE) { throw '無法取得受測版本' }
     $changes = git -C $repo status --porcelain --untracked-files=all -- scripts/start.ps1 scripts/bootstrap.el `
-        scripts/check-python-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el
+        scripts/check-python-workspace.ps1 scripts/workspace-paths.ps1 'lisp/traceforge-*.el' native/traceforge-shift.el 'lisp/benchmark-python.*' lisp/benchmark-completion-input.el lisp/benchmark-product.ps1
     if ($LASTEXITCODE -or $changes) { throw "受測程式已修改或版本不明 $changes" }
     return $rev
 }
@@ -46,15 +55,16 @@ function New-PythonWorkspace {
     foreach ($dir in $scripts, "$temp/lisp", "$temp/native", $project, $packages, $tools) {
         [void][IO.Directory]::CreateDirectory($dir)
     }
-    Copy-Item -LiteralPath "$repo/scripts/start.ps1","$repo/scripts/check-python-workspace.ps1",`
-        "$repo/scripts/workspace-paths.ps1","$repo/scripts/check-go-workspace.ps1" -Destination $scripts
-    Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
+    Copy-Item -LiteralPath "$product/scripts/start.ps1","$product/scripts/check-python-workspace.ps1",`
+        "$product/scripts/workspace-paths.ps1","$product/scripts/check-go-workspace.ps1" -Destination $scripts
+    Get-ChildItem -LiteralPath "$product/lisp" -File -Filter 'traceforge-*.el' | Copy-Item -Destination "$temp/lisp"
     Copy-Item -LiteralPath "$runtime/tools/basedpyright-1.40.3" -Recurse -Destination $tools
     Copy-Item -LiteralPath "$runtime/packages/completion-1.3.1-1.5.4" -Recurse -Destination $packages
-    Copy-Item -LiteralPath "$repo/native/traceforge-shift.el" -Destination "$temp/native"
-    $boot = [IO.File]::ReadAllText("$repo/scripts/bootstrap.el")
+    Copy-Item -LiteralPath "$product/native/traceforge-shift.el" -Destination "$temp/native"
+    $boot = [IO.File]::ReadAllText("$product/scripts/bootstrap.el")
+    $inputProbe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-completion-input.el")
     $probe = [IO.File]::ReadAllText("$PSScriptRoot/benchmark-python.el")
-    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$probe")
+    [IO.File]::WriteAllText("$scripts/bootstrap.el", "$boot`n$inputProbe`n$probe")
     [IO.File]::WriteAllText("$project/main.py", "import helper`nx = helper.Sample()`nx.gr`n")
     [IO.File]::WriteAllText("$project/helper.py", @'
 class Sample:
@@ -123,6 +133,8 @@ function Assert-PythonData($View, $Kind) {
 
 # 每筆補全先扣除該次服務時間，保留結果供排序。
 function Set-PythonLocalTime($Item) {
+    Assert-PythonNumber $Item.collections 'collections'
+    Assert-PythonNumber $Item.gcMs 'gcMs'
     Assert-PythonNumber $Item.elapsedMs 'elapsedMs'
     Assert-PythonNumber $Item.requests 'requests'
     if ($Item.elapsedMs -lt $Item.waitMs) { throw '服務時間超過總時間' }
@@ -225,6 +237,7 @@ $commit = Get-PythonRevision
 $base = [IO.Directory]::CreateDirectory("$runtime/benchmark").FullName
 $temp = Join-Path $base "python-$([guid]::NewGuid())"
 if (Test-Path -LiteralPath $temp) { throw '量測目錄已存在' }
+$product = Get-BenchmarkProduct $repo $temp $ProductCommit
 $data = "$temp/data"
 $project = Join-Path $temp '測試 專案'
 New-PythonWorkspace
@@ -234,7 +247,8 @@ $rows = foreach ($index in 1..$rounds) {
 }
 if ($commit -ne (Get-PythonRevision)) { throw '受測版本有變動' }
 $summary = [ordered]@{
-    Commit = $commit
+    Commit = $ProductCommit ? $ProductCommit : $commit
+    ProbeCommit = $commit
     Python = [Diagnostics.FileVersionInfo]::GetVersionInfo($python).ProductVersion
     Node = [Diagnostics.FileVersionInfo]::GetVersionInfo($node).ProductVersion
     Workspace = $temp
@@ -243,7 +257,8 @@ $summary = [ordered]@{
 foreach ($kind in $kinds) {
     $summary["${kind}Resources"] = Get-PythonResources $rows $kind
 }
-foreach ($group in @('definition') + @($limits.Keys)) {
+$groups = $CompletionOnly ? @($limits.Keys) : (@('definition') + @($limits.Keys))
+foreach ($group in $groups) {
     $summary[$group] = Get-PythonTiming $rows $group
 }
 $summary | ConvertTo-Json -Depth 6

@@ -15,6 +15,8 @@
 (defvar tf-bpy-end nil "發出導覽查詢後按鍵命令返回的時間。")
 (defvar tf-bpy-wait 0 "本次補全查詢的總毫秒數。")
 (defvar tf-bpy-requests 0 "本次補全查詢的次數。")
+(defvar tf-bpy-cycles 0 "開始時計數器的回收次數。")
+(defvar tf-bpy-gc 0 "開始時累積回收秒數。")
 (defvar tf-bpy-samples nil "本輪已完成的操作時間。")
 
 (defun tf-bpy-ms (from to)
@@ -105,48 +107,16 @@
   (redisplay t)
   (let ((elapsed (tf-bpy-ms tf-bpy-start (current-time))))
     (push (list :group (symbol-name tf-bpy-stage) :elapsedMs elapsed
-                :waitMs tf-bpy-wait :requests tf-bpy-requests)
+                :waitMs tf-bpy-wait :requests tf-bpy-requests
+                :collections (- gcs-done tf-bpy-cycles)
+                :gcMs (* 1000.0 (- gc-elapsed tf-bpy-gc)))
           tf-bpy-samples))
   (tf-bpy-check index))
 
-(defun tf-bpy-key (stage key index)
-  "執行 STAGE 的按鍵 KEY，非同步情境在清單出現後再核對 INDEX。"
-  (let ((this-command #'ignore))
-    (setq tf-bpy-stage stage tf-bpy-wait 0 tf-bpy-requests 0 tf-bpy-start (current-time))
-    (execute-kbd-macro key)
-    (unless (memq stage '(firstAuto auto)) (tf-bpy-record index))))
-
-(defun tf-bpy-manual ()
-  "量測手動補全和清單操作。"
-  (tf-bpy-key 'firstManual tf-bpy-manual-key 0)
-  (let ((this-command #'ignore)) (execute-kbd-macro [escape]))
-  (redisplay t)
-  (tf-bpy-key 'manual tf-bpy-manual-key 0)
-  (tf-bpy-key 'down [down] 1)
-  (tf-bpy-key 'up [up] 0)
-  (tf-bpy-key 'pageDown [next] 2)
-  (tf-bpy-key 'pageUp [prior] 0)
-  (tf-bpy-key 'type "o" 0)
-  (tf-bpy-key 'cancel [escape] nil)
-  (tf-bpy-finish))
-
-(defun tf-bpy-type (stage)
-  "從 x.g 開始輸入最後一個字母，開始量測 STAGE。"
-  (delete-char -1)
-  (redisplay t)
-  (tf-bpy-key stage "r" 0)
-  (when (and (eq stage 'firstAuto) (featurep 'company))
-    (error "輸入時過早載入補全")))
-
-(defun tf-bpy-auto (_state)
-  "等工作台自動查詢後，核對候選並取樣。"
-  (condition-case failure
-      (progn
-        (tf-bpy-record 0)
-        (if (eq tf-bpy-stage 'auto) (tf-bpy-finish)
-          (let ((this-command #'ignore)) (execute-kbd-macro [escape]))
-          (tf-bpy-type 'auto)))
-    ((error quit) (tf-bpy-finish (error-message-string failure)))))
+(defun tf-bpy-start-key (stage)
+  "開始量測 STAGE 的按鍵。"
+  (setq tf-bpy-stage stage tf-bpy-wait 0 tf-bpy-requests 0
+        tf-bpy-cycles gcs-done tf-bpy-gc gc-elapsed tf-bpy-start (current-time)))
 
 (defun tf-bpy-begin ()
   "核對延遲載入、位元組碼與按鍵後執行本輪操作。"
@@ -160,9 +130,9 @@
     (search-forward "x.gr")
     (redisplay t)
     (advice-add 'jsonrpc-request :around #'tf-bpy-request)
-    (if (equal tf-bpy-kind "manual") (tf-bpy-manual)
-      (advice-add 'traceforge-code--auto :after #'tf-bpy-auto)
-      (tf-bpy-type 'firstAuto))))
+    (tf-input-run (make-tf-input :begin #'tf-bpy-start-key :record #'tf-bpy-record
+                                 :finish #'tf-bpy-finish)
+                  (equal tf-bpy-kind "auto") (if (equal tf-bpy-kind "auto") ?r ?o))))
 
 (defun tf-bpy-ready-p ()
   "記錄首次觀察到服務接管的時間，診斷出現且有焦點才可開始。"

@@ -17,7 +17,7 @@
                  (string-prefix-p "traceforge-" (file-name-nondirectory (car entry))))
         (push (car entry) files)))
     (let ((dir (file-name-directory (car files))))
-      (unless (and (= 16 (length files))
+      (unless (and (= 23 (length files))
                    (equal (file-name-directory (directory-file-name dir)) cache)
                    (string-match-p "\\`[0-9a-f]\\{64\\}\\'" (file-name-nondirectory (directory-file-name dir)))
                    (equal files (mapcar (lambda (f) (expand-file-name (concat f "c") dir))

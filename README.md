@@ -527,7 +527,7 @@ pwsh -NoProfile -File .\native\install-shift.ps1
 
 安裝後重新啟動工作台即可。使用 `-NoPlugins` 時仍會載入。未安裝時只在 `*Messages*` 留下記錄，鍵位方案仍保留這個手勢。若要移除，先關閉所有已載入模組的 TraceForge 視窗，再刪除安裝器列出的 DLL。安裝器不變更個人 Emacs、PATH 或防毒設定。
 
-[連按 Shift 模組](native/sd-leaf-shift.md) 只在本行程的工作台主視窗辨識手勢，不記錄按鍵內容。輸入法組字、原生選單、小緩衝區和未完成的連續快捷鍵期間不派送。
+[連按 Shift 模組](native/sd-leaf-shift.md) 只在本行程的工作台主視窗辨識手勢，不記錄按鍵內容。輸入法組字、原生選單、小緩衝區和未完成的連續快捷鍵期間不派送。[實測](native/sd-leaf-shift-perf.md)連按至開窗的 P95 約 65 毫秒，使用既有核心快取時，安裝後的啟動 P95 增加約 35 毫秒。
 
 ### 安裝 Go 編輯套件
 

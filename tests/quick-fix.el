@@ -828,6 +828,271 @@
 (tf-qf-phase list)
 (tf-qf-phase resolving)
 
+(defconst tf-qf-peer-file "Other.java" "另一份待修改的文件。")
+(defconst tf-qf-peer-draft "Greet(); // 草稿\n" "其他分頁尚未存檔的文字。")
+(defconst tf-qf-peer-new "Hello(); // 草稿\n" "保留草稿的結果。")
+(defvar tf-qf-peer nil "本次的其他分頁。")
+(defvar tf-qf-paths nil "最新的整批路徑檢查。")
+(defvar tf-qf-canceled nil "已撤銷的路徑檢查。")
+
+(defun tf-qf-peer-open ()
+  "在同一服務開啟含草稿的第二份檔案，回到來源。"
+  (let ((file (expand-file-name tf-qf-peer-file tf-qf-root)))
+    (with-temp-file file (insert tf-qf-old "();\n"))
+    (traceforge-workbench-open file)
+    (setq tf-qf-peer (current-buffer))
+    (setq-local eglot--docver 1 eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos
+                eglot-current-linepos-function #'eglot-utf-16-linepos)
+    (goto-char (point-min))
+    (end-of-line)
+    (insert " // 草稿")
+    (traceforge-workbench-open (buffer-file-name tf-qf-source))
+    (goto-char 3)))
+
+(defmacro tf-qf-peer-test (&rest body)
+  "為 BODY 開啟兩份文件並控制路徑檢查的交付。"
+  (declare (indent 0))
+  `(tf-qf-line-test
+     (let (tf-qf-peer tf-qf-paths tf-qf-canceled)
+       (cl-letf (((symbol-function 'traceforge-edit-paths-check)
+                  (lambda (files callback) (setq tf-qf-paths (cons files callback))))
+                 ((symbol-function 'traceforge-edit-paths-cancel)
+                  (lambda (job) (push job tf-qf-canceled)))
+                 ((symbol-function 'eglot--managed-buffers) (lambda (_) (traceforge-workbench-tabs))))
+         (unwind-protect
+             (progn (tf-qf-peer-open) ,@body)
+           (when (buffer-live-p tf-qf-peer)
+             (with-current-buffer tf-qf-peer (set-buffer-modified-p nil))
+             (kill-buffer tf-qf-peer)))))))
+
+(defun tf-qf-peer-text ()
+  "讀取其他分頁的文字。"
+  (with-current-buffer tf-qf-peer (buffer-string)))
+
+(defun tf-qf-peer-item (&optional both text)
+  "製作修改其他分頁的建議。BOTH 時也改來源，TEXT 預設為新名稱。"
+  (let* ((item (tf-qf-item tf-qf-title))
+         (edit (plist-get item :edit))
+         (uri (eglot-path-to-uri (expand-file-name tf-qf-peer-file tf-qf-root)))
+         (extra (list (intern (concat ":" uri)) (vector (list :range tf-qf-range :newText (or text tf-qf-new))))))
+    (plist-put edit :changes (append (and both (plist-get edit :changes)) extra))
+    item))
+
+(defun tf-qf-peer-wait ()
+  "檢查期間保留來源焦點與其他分頁的草稿。"
+  (should (traceforge-quick-fix-active-p))
+  (should (eq (window-buffer) tf-qf-source))
+  (should (equal (tf-qf-peer-text) tf-qf-peer-draft))
+  (should (member (buffer-file-name tf-qf-peer) (car tf-qf-paths)))
+  (should (string-search "Esc" (or (tf-qf-message "正在檢查") ""))))
+
+(defun tf-qf-peer-start (&optional both)
+  "確認直接修改另一檔的建議並等候路徑檢查，BOTH 時也改來源。"
+  (tf-qf-open (vector (tf-qf-peer-item both)))
+  (tf-qf-key "<return>")
+  (tf-qf-peer-wait))
+
+(defun tf-qf-peer-pass ()
+  "從非編輯分頁交付路徑核准。"
+  (with-temp-buffer (funcall (cdr tf-qf-paths) (car tf-qf-paths) nil)))
+
+(defun tf-qf-peer-success ()
+  "核對只改其他分頁時的提示和焦點。"
+  (tf-qf-peer-pass)
+  (tf-qf-result tf-qf-old)
+  (should (equal (tf-qf-peer-text) tf-qf-peer-new))
+  (let ((note (tf-qf-message "1 份文件、1 處")))
+    (should note)
+    (should (string-search (buffer-file-name tf-qf-peer) note))
+    (should (string-search "復原" note))))
+
+(ert-deftest tf-qf-peer-direct ()
+  "直接附修改時一次確認，兩份文件共用復原與重做。"
+  (tf-qf-peer-test
+    (tf-qf-peer-start t)
+    (tf-qf-peer-pass)
+    (tf-qf-result tf-qf-new)
+    (should (equal (tf-qf-peer-text) tf-qf-peer-new))
+    (should (tf-qf-message "2 份文件、2 處"))
+    (should (length= tf-qf-sent 1))
+    (should (traceforge-edit-batch-replay 'undo))
+    (tf-qf-result tf-qf-old)
+    (should (equal (tf-qf-peer-text) tf-qf-peer-draft))
+    (should (traceforge-edit-batch-replay 'redo))
+    (tf-qf-result tf-qf-new)
+    (should (equal (tf-qf-peer-text) tf-qf-peer-new))))
+
+(ert-deftest tf-qf-peer-resolved ()
+  "僅目標改動時指出復原位置。"
+  (tf-qf-peer-test
+    (tf-qf-resolving)
+    (tf-qf-reply (tf-qf-peer-item))
+    (tf-qf-peer-wait)
+    (tf-qf-peer-success)
+    (should (length= tf-qf-sent 2))))
+
+(ert-deftest tf-qf-peer-line ()
+  "補查取得的建議也能修改其他分頁。"
+  (tf-qf-peer-test
+    (tf-qf-line 1)
+    (tf-qf-line-answers [] (vector (tf-qf-peer-item)))
+    (tf-qf-open [])
+    (tf-qf-key "<return>")
+    (tf-qf-peer-wait)
+    (tf-qf-peer-success)
+    (should (equal (tf-qf-line-columns) '(6 0)))))
+
+(ert-deftest tf-qf-peer-no-change ()
+  "目標沒有實際變動，不顯示復原路徑。"
+  (tf-qf-peer-test
+    (tf-qf-open (vector (tf-qf-peer-item nil tf-qf-old)))
+    (tf-qf-key "<return>")
+    (tf-qf-peer-wait)
+    (tf-qf-peer-pass)
+    (tf-qf-result tf-qf-old)
+    (should (tf-qf-message "沒有變更"))
+    (should-not (tf-qf-message "復原"))))
+
+(ert-deftest tf-qf-peer-missing ()
+  "沒有其他分頁時仍須指出缺少的檔名與開啟後的步驟。"
+  (tf-qf-test
+    (tf-qf-open (vector (tf-qf-peer-item t)))
+    (tf-qf-key "<return>")
+    (tf-qf-result tf-qf-old)
+    (should (string-search tf-qf-peer-file (or (tf-qf-message "請開啟並等候就緒") "")))))
+
+(defun tf-qf-peer-version ()
+  "只改變目標的文件版本。"
+  (with-current-buffer tf-qf-peer (cl-incf eglot--docver)))
+
+(defun tf-qf-peer-rejected ()
+  "確認最初的目標快照已過期，路徑檢查尚未送出。"
+  (tf-qf-result tf-qf-old)
+  (should-not tf-qf-paths)
+  (should (string-search tf-qf-peer-file (or (tf-qf-message "變動") "")))
+  (should (equal (tf-qf-peer-text) tf-qf-peer-draft)))
+
+(ert-deftest tf-qf-peer-first ()
+  "首輪送出後、回覆前改變版本，不能以回覆時的新版本套用。"
+  (tf-qf-peer-test
+    (let ((item (tf-qf-peer-item)))
+      (tf-qf-line-answers (lambda () (tf-qf-peer-version) (tf-qf-reply (vector item))))
+      (tf-qf-open [])
+      (tf-qf-key "<return>")
+      (tf-qf-peer-rejected))))
+
+(ert-deftest tf-qf-peer-list ()
+  "清單顯示期間版本改變。"
+  (tf-qf-peer-test
+    (tf-qf-open (vector (tf-qf-peer-item)))
+    (tf-qf-peer-version)
+    (tf-qf-key "<return>")
+    (tf-qf-peer-rejected)))
+
+(ert-deftest tf-qf-peer-resolving ()
+  "解析期間版本改變。"
+  (tf-qf-peer-test
+    (tf-qf-resolving)
+    (tf-qf-peer-version)
+    (tf-qf-reply (tf-qf-peer-item))
+    (tf-qf-peer-rejected)))
+
+(ert-deftest tf-qf-peer-more ()
+  "補查期間版本改變。"
+  (tf-qf-peer-test
+    (tf-qf-line 1)
+    (let ((item (tf-qf-peer-item)))
+      (tf-qf-line-answers [] (lambda () (tf-qf-peer-version) (tf-qf-reply (vector item))))
+      (tf-qf-open [])
+      (tf-qf-key "<return>")
+      (tf-qf-peer-rejected))))
+
+(ert-deftest tf-qf-peer-unrelated ()
+  "只改來源時忽略其他分頁的版本變化，保留單檔提示。"
+  (tf-qf-peer-test
+    (tf-qf-open tf-qf-items)
+    (tf-qf-peer-version)
+    (tf-qf-key "<return>")
+    (tf-qf-result tf-qf-new)
+    (should-not tf-qf-paths)
+    (should (tf-qf-message "已套用快速修正，修改 1 處"))))
+
+(ert-deftest tf-qf-peer-cancel ()
+  "等候時取消後立即開始第二輪，不讓遲到的核准中斷。"
+  (tf-qf-peer-test
+    (tf-qf-peer-start)
+    (should (traceforge-quick-fix-cancel))
+    (should (equal tf-qf-canceled (list tf-qf-paths)))
+    (tf-qf-result tf-qf-old)
+    (tf-qf-open (vector (tf-qf-item tf-qf-title)))
+    (tf-qf-peer-pass)
+    (should (string-search tf-qf-title (tf-qf-text)))
+    (tf-qf-key "<return>")
+    (tf-qf-result tf-qf-new)
+    (should (equal (tf-qf-peer-text) tf-qf-peer-draft))))
+
+(ert-deftest tf-qf-peer-refused ()
+  "路徑檢查失敗時提示原因，遲到的核准無效。"
+  (tf-qf-peer-test
+    (tf-qf-peer-start t)
+    (funcall (cdr tf-qf-paths) nil tf-qf-error)
+    (tf-qf-peer-pass)
+    (tf-qf-result tf-qf-old)
+    (should (tf-qf-message tf-qf-error))
+    (should (equal (tf-qf-peer-text) tf-qf-peer-draft))))
+
+(defun tf-qf-peer-guard (change)
+  "等待期間執行 CHANGE，核對來源狀態時拒絕其他分頁的修改。"
+  (push-mark 6 t t)
+  (tf-qf-peer-start)
+  (funcall change)
+  (tf-qf-peer-pass)
+  (tf-qf-result tf-qf-old)
+  (should (tf-qf-message "改變"))
+  (should (equal (tf-qf-peer-text) tf-qf-peer-draft)))
+
+(ert-deftest tf-qf-peer-mark ()
+  "游標不動，只改變選區的另一端。"
+  (tf-qf-peer-test (tf-qf-peer-guard (lambda () (tf-qf-change 'mark)))))
+
+(ert-deftest tf-qf-peer-readonly ()
+  "只改其他文件時也核對來源是否仍可編輯。"
+  (tf-qf-peer-test (tf-qf-peer-guard (lambda () (with-current-buffer tf-qf-source (setq buffer-read-only t))))))
+
+(ert-deftest tf-qf-peer-final ()
+  "最後核對時不可取消，完成後不撤銷路徑要求。"
+  (tf-qf-peer-test
+    (tf-qf-peer-start)
+    (let ((apply-batch (symbol-function 'traceforge-edit-batch-apply)) checked)
+      (cl-letf (((symbol-function 'traceforge-edit-batch-apply)
+                 (lambda (docs)
+                   (should-not (traceforge-quick-fix-cancel))
+                   (setq checked t)
+                   (funcall apply-batch docs))))
+        (tf-qf-peer-success))
+      (should checked)
+      (should-not tf-qf-canceled))))
+
+(defun tf-qf-peer-invalid (action prompt)
+  "以 ACTION 結束等候，確認僅出現一次 PROMPT。"
+  (tf-qf-peer-start)
+  (funcall action)
+  (tf-qf-peer-pass)
+  (should-not (traceforge-quick-fix-active-p))
+  (should (equal tf-qf-canceled (list tf-qf-paths)))
+  (should (= 1 (seq-count (lambda (msg) (string-search prompt msg)) tf-qf-messages)))
+  (should (equal (tf-qf-peer-text) tf-qf-peer-draft)))
+
+(ert-deftest tf-qf-peer-stop ()
+  "工作台停用只結束一次。"
+  (tf-qf-peer-test (tf-qf-peer-invalid #'traceforge-workbench-stop "工作台已停用")))
+
+(ert-deftest tf-qf-peer-trust ()
+  "信任改變只結束一次。"
+  (tf-qf-peer-test
+    (tf-qf-peer-invalid
+     (lambda () (setq tf-qf-trust nil) (run-hooks 'traceforge-trust-ui-session-hook)) "信任狀態已改變")))
+
 (defun tf-qf-run ()
   "在原生視窗驗證快速修正。"
   (prefer-coding-system 'utf-8)

@@ -14,7 +14,7 @@
 
 (cl-defstruct (traceforge-quick-fix (:conc-name traceforge-qf-))
   "一次快速修正的來源、要求與清單。"
-  scope source mark snapshot phase reply cancel coding keys
+  scope source mark snapshot peers phase reply cancel coding keys
   frame buffer all items (filter "") mouse anchor width available count (index 0) (top 0))
 
 (defvar traceforge-quick-fix--job nil "目前尚未結束的快速修正。")
@@ -58,7 +58,7 @@
                            (substring-no-properties text) "無法取得快速修正")))))
 
 (defun traceforge-quick-fix--prepare (job diagnostic)
-  "送出 JOB 的查詢。僅在第一輪同步後記錄來源快照，補查 DIAGNOSTIC 時沿用。"
+  "送出 JOB 的查詢。僅在第一輪同步後記錄分頁快照，補查 DIAGNOSTIC 時沿用。"
   (setf (traceforge-qf-reply job) nil)
   (let* ((receive (lambda (raw coding reason)
                     (setf (traceforge-qf-reply job) (list raw coding reason))))
@@ -71,7 +71,9 @@
             (or (and sent (traceforge-lsp-query-watch receive lost))
                 (user-error "快速修正查詢已失效"))))
     (when (and sent (not diagnostic))
-      (setf (traceforge-qf-snapshot job) (traceforge-edit-response-snapshot (current-buffer))))))
+      (let ((snapshots (traceforge-workspace-edit-snapshots (traceforge-qf-scope job))))
+        (setf (traceforge-qf-snapshot job) (car snapshots)
+              (traceforge-qf-peers job) (vconcat (cdr snapshots)))))))
 
 (defun traceforge-quick-fix--query (job diagnostic until)
   "為 JOB 查詢游標或 DIAGNOSTIC，等到 UNTIL 為止。各輪按鍵依序累積。"
@@ -169,22 +171,47 @@
             ((or (null raw) (equal raw [])) (user-error "沒有快速修正"))
             (t (user-error "服務有建議，但目前不支援"))))))
 
-(defun traceforge-quick-fix--done (job counts reason)
-  "編輯端已釋放 JOB 的操作，顯示 COUNTS 或 REASON。"
-  (setf (traceforge-qf-scope job) nil)
-  (traceforge-quick-fix--finish
-   job (cond (reason reason) ((zerop (car counts)) "沒有變更")
-             (t (format "已套用快速修正，修改 %d 處" (cdr counts))))))
+(defun traceforge-quick-fix--result (item counts)
+  "依 ITEM 的實際改動和 COUNTS 提示復原位置。"
+  (let* ((files (traceforge-source-edit-changed item))
+         (source (traceforge-edit-snapshot-file (traceforge-source-edit-snapshot item)))
+         (local (member-ignore-case source files)))
+    (cond
+     ((zerop (car counts)) "沒有變更")
+     ((and local (= (car counts) 1)) (format "已套用快速修正，修改 %d 處" (cdr counts)))
+     (t (format "已套用快速修正，修改 %d 份文件、%d 處%s" (car counts) (cdr counts)
+                (if local "" (format "，請切換到 %s 復原" (car files))))))))
+
+(defun traceforge-quick-fix--receiver-edit (job item)
+  "編輯端釋放 JOB 的操作後，交付 ITEM 的結果或失敗原因。"
+  (lambda (counts reason)
+    (setf (traceforge-qf-scope job) nil (traceforge-qf-cancel job) nil)
+    (traceforge-quick-fix--finish job (or reason (traceforge-quick-fix--result item counts)))))
+
+(defun traceforge-quick-fix--before-apply (job)
+  "開始最後核對後拒絕取消，確認 JOB 的選區與來源仍然有效。"
+  (setf (traceforge-qf-phase job) 'applying)
+  (traceforge-quick-fix--verify job))
 
 (defun traceforge-quick-fix--apply (job edit)
   "以 JOB 的來源快照移交 EDIT，接手前失敗仍由本次操作負責釋放。"
   (let ((suggestion (make-traceforge-source-edit :snapshot (traceforge-qf-snapshot job)
+                                                 :peers (traceforge-qf-peers job)
                                                  :coding (traceforge-qf-coding job)
+                                                 :guard (lambda () (traceforge-quick-fix--before-apply job))
                                                  :raw edit)))
     (setf (traceforge-qf-phase job) 'applying)
     (traceforge-workspace-edit-source (traceforge-qf-scope job) suggestion
-                                     (lambda (counts reason)
-                                       (traceforge-quick-fix--done job counts reason)))))
+                                     (traceforge-quick-fix--receiver-edit job suggestion))
+    ;; 同步完成或拒絕時，結果已交付，不可再覆蓋提示。
+    (when (eq job traceforge-quick-fix--job)
+      (let ((scope (traceforge-qf-scope job)))
+        (setf (traceforge-qf-phase job) 'checking
+              (traceforge-qf-cancel job)
+              (lambda ()
+                (setf (traceforge-qf-scope job) nil)
+                (traceforge-workspace-edit-cancel scope))))
+      (message "正在檢查快速修正的檔案，Esc 取消"))))
 
 (defun traceforge-quick-fix--resolved (job action result)
   "確認 RESULT 是 JOB 所選 ACTION 的文字修改。"

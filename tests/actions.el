@@ -634,6 +634,12 @@
   "專案信任動作採用 Windows 版 IDEA 的名稱。"
   (should (equal (traceforge-actions-name "ShowTrustProjectDialog") "Trust Project…")))
 
+(ert-deftest tf-actions-run-labels ()
+  "區分執行目前檔案與開啟工具窗，保留既有動作名稱。"
+  (dolist (pair '(("RunClass" . "Run Current File") ("ActivateRunToolWindow" . "Run Tool Window")
+                  ("Run" . "Run") ("Rerun" . "Rerun") ("Stop" . "Stop")))
+    (should (equal (traceforge-actions-name (car pair)) (cdr pair)))))
+
 (ert-deftest tf-actions-label-names ()
   "搜尋與檔內尋找採本機 IDEA 動作資源的顯示名稱。"
   (dolist (pair '(("SearchEverywhere" . "Search Everywhere") ("GotoFile" . "Go to File…")

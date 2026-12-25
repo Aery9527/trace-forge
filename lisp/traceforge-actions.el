@@ -52,6 +52,8 @@
     ("ActivateFindToolWindow" . "Find")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
+    ("ActivateRunToolWindow" . "Run Tool Window")
+    ("RunClass" . "Run Current File")
     ;; IDEA 的動作識別碼使用單一 r 的 Occurence，顯示文字則使用 Occurrence。
     ("PreviousOccurence" . "Previous Occurrence")
     ("NextOccurence" . "Next Occurrence")

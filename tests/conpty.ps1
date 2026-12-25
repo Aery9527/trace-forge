@@ -70,6 +70,12 @@ function Test-Install {
     $folder = [IO.Directory]::CreateDirectory("$base/測試 安裝😀").FullName
     $file = "$folder/TraceForge/native/$digest/traceforge-conpty.exe"
     Test-Example '拒絕相對編譯器' { Invoke-Install $folder 'gcc.exe' '完整路徑' }
+    Test-Example '拒絕空白編譯器' { Invoke-Install $folder '' '完整路徑' }
+    Test-Example '缺少共用安裝腳本' {
+        [IO.File]::Copy("$native/install-conpty.ps1", "$folder/install-conpty.ps1")
+        $native = $folder
+        Invoke-Install $folder 'gcc.exe' 'install-helper.ps1'
+    }
     Test-Example '獨立組建與發行摘要' {
         Invoke-Install $folder $Gcc ''
         if ((Get-FileHash $file).Hash -cne $digest -or (Get-FileHash $exe).Hash -cne $digest) { throw '版本不符' }

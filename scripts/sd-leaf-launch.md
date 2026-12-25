@@ -124,7 +124,7 @@ flowchart LR
 - 工作台完成初始尺寸配置、設定與外掛載入後，要求一次首次詢問。專案未有適用選擇且可記錄時才移入詢問窗。選擇安全預覽或信任後回到原窗格。已有選擇、禁止信任或記錄無法讀取時不詢問。若首次詢問無法顯示，保留工作台與安全提示，回報失敗原因。
 - 跨檔搜尋之後載入輕量的自動啟動協調器。以安裝端的原始碼目錄和初始化檔旁的 [Go 檢查腳本](check-go-workspace.ps1)、[Python 檢查腳本](check-python-workspace.ps1) 與 [Java 檢查腳本](check-java-workspace.ps1) 設定完整路徑。同時指定初始化檔旁的[編輯路徑檢查腳本](check-edit-paths.ps1)，啟動時不載入改名與快速修正模組。Go、Python、Java 各自的工作區及服務模組、Java 類別原始碼模組與共用的工作區檢查、Eglot 連線模組不加入核心快取。首次詢問的啟動通知結束後啟用協調器，不等候使用者回答。詢問尚未決定時不自動連線。啟用過程出錯或中止只顯示原因，保留工作台。
 - 協調器之後依序載入語言服務查詢、文件跳轉、位置清單、專案用法、程式開發、Java 建置專案操作、終端機工具窗與 Run 工具窗，合計 26 個核心模組。載入最後四個模組後各自啟用，再還原個人設定。啟用建置操作只登記動作、名稱提供者與監聽，不讀取建置檔或儲存庫，不載入 Java 服務。安全模式、`-NoPlugins` 或 `-NoLsp` 仍保留導覽、符號重新命名與快速修正鍵位。無法查詢時顯示原因，返回和前進不要求連線。
-- 啟動器先將 `traceforge-run-directory` 設為 Lisp 原始碼目錄，再啟用 Run 工具窗。安全預覽、`-NoPlugins`、`-NoLsp` 都保留 Run、RunClass、Rerun、Stop 與 ActivateRunToolWindow。啟動時不載入 Run 操作介面、執行主控台、Python 或 Go 執行設定。只有在受信任的專案中手動要求執行，才可啟動程式。
+- 啟動器先將 `traceforge-run-directory` 設為 Lisp 原始碼目錄，再啟用 Run 工具窗。安全預覽、`-NoPlugins`、`-NoLsp` 都保留 Run、RunClass、Rerun、Stop 與 ActivateRunToolWindow。啟動時不載入 Run 操作介面、執行主控台、Python、Go 或純 Java 執行設定。只有在受信任的專案中手動要求執行，才可啟動程式。
 - 終端機工具窗使用安裝端的 Lisp 原始碼目錄，與核心快取分開。工作台啟動時登記 Terminal 和預設 Alt+F12，可由個人方案改鍵。安全預覽、`-NoPlugins`、`-NoLsp` 都保留入口。啟動時不載入終端工作階段、操作介面或 eat，也不啟動終端連線。使用者要求開啟並通過專案信任檢查後才載入。
 - `-NoLsp` 在本次啟用協調器前停用自動連線。啟動器每次都依本次參數指定 `TRACEFORGE_NO_LSP`，略過為 1，否則為 0。`-NoPlugins` 和設定檔損壞都不影響此選擇。
 - 信任狀態適用於本次專案，開啟外部檔案不改變專案根。未信任前核心不啟動專案提供或由專案設定選擇的工具。啟用的本機外掛另行授權。內建檔案模式仍可能使用已安裝的外部工具。此機制不提供沙箱。
@@ -155,6 +155,7 @@ flowchart LR
 
 同日另以本機 Go 1.27.3 驗證含 `vendor` 的多檔套件。開啟 `cmd/test/main.go` 後首次手動執行前，Go 執行設定尚未載入。以下測試使用 Emacs 鍵盤巨集、查詢命令及選單回呼，未操作實體鍵鼠或核對原生選單外觀。
 
+- 純 Java 以本機 JDK 21.0.13.1 開啟 `src/sample/Main.java`，執行前未載入 Java 執行設定。經由 Shift+F10、Ctrl+Shift+F10、Run → Run、編輯器右鍵 Run 'Main'、Find Action 搜尋 Run Current File、Ctrl+F5 各執行一次。每次均編譯相依來源，確認分頁名稱、工作目錄、Alt+4 切入分頁、送出輸入、中文輸出、結束碼 256 和 Esc 回編輯區。編譯失敗時錯誤訊息中的中文識別字可讀，修正後 Ctrl+F5 可重跑。在根目錄加入 `pom.xml` 後再選右鍵執行，提示包含該檔名，舊分頁與輸出保留。結束工作台後沒有留下專屬產物目錄。
 - Go 經由 Shift+F10、Ctrl+Shift+F10、Run → Run、編輯器右鍵 Run 'go build test'、Find Action 搜尋 Run Current File、Ctrl+F5 各執行一次。每次確認分頁名稱、工作目錄、建置環境未覆寫主程式的個人 Go 設定、Alt+4 切入分頁、送出輸入、中文輸出、結束碼 256 和 Esc 回編輯區。改在非主套件檔案選取右鍵執行時，提示需要 `package main`，舊分頁與輸出保留。結束工作台後沒有留下專屬產物目錄。
 - Python 透過 Emacs 鍵盤巨集、選單回呼和查詢命令依序操作 Shift+F10、Ctrl+Shift+F10、Run → Run、編輯器右鍵 Run 'a&b'c'、Find Action 搜尋 Run Current File、Ctrl+F5。每次都建立新的執行緩衝區，顯示中文輸出與結束碼 0，焦點仍在中央編輯區。
 - Alt+F12 開啟 Windows PowerShell，送出前將終端啟動旗標設為 1，停用個人設定及歷史寫入。等待提示後，Alt+4 切回含有執行結果的 Run，Esc 回編輯區。

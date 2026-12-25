@@ -54,6 +54,7 @@
             :late (not (or (featurep 'traceforge-run-console)
                            (featurep 'traceforge-run-view)
                            (featurep 'traceforge-run-go)
+                           (featurep 'traceforge-run-java)
                            (featurep 'traceforge-run-python)))))))
 
 (defun traceforge-test-terminal ()

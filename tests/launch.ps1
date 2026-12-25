@@ -62,6 +62,7 @@ function Initialize-LaunchFixture {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-go.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-java.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)
@@ -402,7 +403,7 @@ function Assert-RunEntry($View, [bool]$Custom) {
     Assert-SamePath $run.source (Join-Path $temp 'lisp')
 }
 
-Test-LaunchCase '安全預覽保留 Run 預設鍵，延後載入介面、主控台、Python 與 Go 設定' {
+Test-LaunchCase '安全預覽保留 Run 預設鍵，延後載入介面、主控台、Python、Go 與 Java 設定' {
     Assert-RunEntry (Read-LaunchWindow $fromFile) $false
     Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoPlugins')) $false
     Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoLsp')) $false

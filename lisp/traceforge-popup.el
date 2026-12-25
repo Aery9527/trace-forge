@@ -144,7 +144,8 @@ ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"
          (pointer (and (consp event) (consp (cadr event))))
          (modifiers (and pointer (event-modifiers event)))
          (side (and pointer (memq (event-basic-type event) '(mouse-4 mouse-5)))))
-    (when (or side (mouse-event-p event))
+    (when (or side (and (mouse-event-p event)
+                        (not (eq (event-basic-type event) 'mouse-movement))))
       ;; 頂欄按下時就能開窗，放開同一按鍵時不可立即關閉。
       (let* ((target (posn-window (event-start event)))
              (frame (if (windowp target) (window-frame target)

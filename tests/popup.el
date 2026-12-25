@@ -361,6 +361,25 @@
         (set-frame-size home width height)
         (redisplay t)))))
 
+(ert-deftest tf-popup-motion ()
+  "主視窗的滑鼠移動不關窗，之後點擊仍關閉一次。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready))
+           (pos (list origin 1 '(0 . 0) 0))
+           (event (list 'mouse-movement pos))
+           (last-input-event event) (this-command #'ignore))
+      (run-hooks 'pre-command-hook)
+      (should (eq this-command #'ignore))
+      (should (eq last-input-event event))
+      (should (frame-live-p frame))
+      (should (zerop calls))
+      (setq last-input-event (list 'down-mouse-1 pos) this-command #'mouse-set-point)
+      (run-hooks 'pre-command-hook)
+      (should (eq this-command #'mouse-set-point))
+      (should-not (frame-live-p frame))
+      (should (= calls 1))
+      (should (eq origin (selected-window))))))
+
 (ert-deftest tf-popup-outside ()
   "主視窗收到滑鼠按下事件時關閉彈窗，保留原命令及事件。"
   (tf-popup

@@ -2345,7 +2345,9 @@
      (unwind-protect
          (let ((traceforge-run--file file) requests)
            (cl-letf (((symbol-function 'traceforge-run--request)
-                      (lambda (target rerun) (push (list target rerun) requests))))
+                      (lambda (target rerun &optional previous)
+                        (should-not previous)
+                        (push (list target rerun) requests))))
              ,@body))
        (traceforge-run-mode -1))))
 

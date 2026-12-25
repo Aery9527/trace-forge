@@ -10,7 +10,8 @@ param(
     [switch]$Empty,
     [switch]$View,
     [switch]$Compile,
-    [string]$JavaHome = $env:TRACEFORGE_JAVA_HOME
+    [string]$JavaHome = $env:TRACEFORGE_JAVA_HOME,
+    [string]$GoMode = (Join-Path $env:LOCALAPPDATA 'TraceForge/packages/go-mode-1.6.0/go-mode.el')
 )
 $ErrorActionPreference = 'Stop'
 if ([int]$View.IsPresent + [int]$Empty.IsPresent + [int]$ToolWindow.IsPresent -gt 1) {
@@ -83,8 +84,14 @@ if ($ToolWindow) {
     $JavaHome = Get-TestJavaHome
     $Go = Get-TestGo
     if (![IO.Path]::IsPathFullyQualified($Go) -or ![IO.File]::Exists($Go)) { throw '需要 Go 完整路徑' }
+    $expected = '6FDF473D2D05EF0E1E968A9485A61A0700FDAD1E2AB6CF8A85506DD19496B716'
+    if (![IO.Path]::IsPathFullyQualified($GoMode) -or ![IO.File]::Exists($GoMode) -or
+        (Get-FileHash -LiteralPath $GoMode -Algorithm SHA256).Hash -ne $expected) {
+        throw "需要已驗證的 go-mode.el 完整路徑 $GoMode"
+    }
     $suite = 'run'
-    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-java','run-console'
+    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-java','run-console',
+             'test-go','test-go-events','tests','test-tab'
 } elseif ($Empty -or $View) {
     $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
     $units = 'actions','appearance','run-console'
@@ -119,6 +126,7 @@ function New-TestEmacs {
     $envs['PATH'] = "$PSHOME;$env:SystemRoot\System32;$env:SystemRoot"
     if ($ToolWindow) {
         $envs['TRACEFORGE_GO'] = $Go
+        $envs['TF_GO_MODE'] = $GoMode
         $envs['TRACEFORGE_JAVA_HOME'] = $JavaHome
         $envs['GOCACHE'] = "$lab/go-cache"
         $envs['GOPATH'] = "$lab/go-path"
@@ -129,7 +137,6 @@ function New-TestEmacs {
     $envs['PYTHONNOUSERSITE'] = '1'
     foreach ($key in 'ROOT','FILE','NO_PLUGINS','NO_LSP') { $envs["TRACEFORGE_$key"] = '測試' }
     $envs['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
-    $envs['TF_ERT_LOG'] = "$lab/console.log"
     foreach ($arg in '-Q','--init-directory',$init,'-L',$lib) { $info.ArgumentList.Add($arg) }
     return $info
 }
@@ -229,9 +236,18 @@ if ($Compile) {
     if (!$compiler.WaitForExit(30000) -or !$log.Wait(2000)) { throw '編譯逾時' }
     if ($compiler.ExitCode -or ![IO.File]::Exists("$lib/${source}c")) { throw "編譯失敗 $($log.Result)" }
 }
-$info = New-TestEmacs
-foreach ($arg in '-l',"$PSScriptRoot/$suite.el") { $info.ArgumentList.Add($arg) }
-$gui = [Diagnostics.Process]::Start($info)
-if (!$gui.WaitForExit(180000)) { throw "測試逾時 Emacs PID $($gui.Id)" }
-Get-Content -LiteralPath "$lab/console.log" -Encoding utf8
-exit $gui.ExitCode
+$failed = $false
+$rounds = if ($ToolWindow) { 'test-cold','test-preview','console' } else { 'console' }
+foreach ($round in $rounds) {
+    $info = New-TestEmacs
+    $logPath = "$lab/$round.log"
+    $info.Environment['TF_ERT_LOG'] = $logPath
+    if ($round -ne 'console') { $info.Environment['TF_RUN_TEST_COLD'] = $round }
+    foreach ($arg in '-l',"$PSScriptRoot/$suite.el") { $info.ArgumentList.Add($arg) }
+    $gui = [Diagnostics.Process]::Start($info)
+    if (!$gui.WaitForExit(180000)) { throw "測試逾時 Emacs PID $($gui.Id)" }
+    Get-Content -LiteralPath $logPath -Encoding utf8
+    if ($gui.ExitCode) { $failed = $true }
+}
+if ($failed) { exit 1 }
+exit 0

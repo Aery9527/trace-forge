@@ -12,6 +12,15 @@
 (defvar traceforge-run-mode)
 (declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
 (declare-function traceforge-run-go-configuration "traceforge-run-go" (root file))
+(declare-function traceforge-test-go-select "traceforge-test-go" ())
+(declare-function traceforge-test-go-label "traceforge-test-go" (choice))
+(declare-function traceforge-test-go-preview "traceforge-test-go" (root choice))
+(declare-function traceforge-test-go-configuration "traceforge-test-go" (root choice))
+(declare-function traceforge-test-go-position "traceforge-test-go" (full-name))
+(declare-function traceforge-test-tab-prepare "traceforge-test-tab" (config source notify))
+(declare-function traceforge-test-tab-start "traceforge-test-tab" (owner))
+(declare-function traceforge-test-tab-stop "traceforge-test-tab" (owner))
+(declare-function traceforge-test-tab-panes "traceforge-test-tab" (owner))
 (declare-function traceforge-run-java-configuration "traceforge-run-java" (root file))
 (declare-function traceforge-run-python-configuration "traceforge-run-python" (root file))
 (declare-function traceforge-run-console-prepare "traceforge-run-console" (config source))
@@ -37,7 +46,7 @@
 
 (cl-defstruct (traceforge-run-plan (:constructor traceforge-run--plan))
   "一次執行要求。MAVEN 保存來源分頁與服務，GRADLE 保存來源分頁與核准的選項。"
-  root token file maven gradle job timer remove-progress)
+  root token file choice source maven gradle job timer remove-progress)
 
 (defvar traceforge-run--preparing nil "準備中的 Maven 執行要求或等待確認的 Gradle 執行要求。")
 (defvar traceforge-run--gradle-permit nil "本次信任期間允許執行的 Gradle 選項。")
@@ -52,9 +61,11 @@
 (defvar traceforge-run--registered nil "本模式已登記的動作，最後登記者在前。")
 (defvar traceforge-run--buffer nil "目前的執行分頁或操作提示。")
 (defvar traceforge-run--file nil "目前分頁的檔案，空窗時為 nil。")
+(defvar-local traceforge-run--test-root nil "測試程序緩衝區所屬的專案根目錄。")
 (defvar-local traceforge-run--name nil "這個執行分頁的完整名稱。")
 (defvar-local traceforge-run--cleanup nil "這個執行分頁在程序停止後須呼叫的清理函式。")
 (defvar traceforge-run--last nil "本次信任期間上次成功啟動的檔案。")
+(defvar traceforge-run--choice nil "上次成功啟動的 Go 測試選擇，其他執行項目為 nil。")
 (defvar traceforge-run--token nil "執行記憶所屬的信任期間。")
 (defvar traceforge-run--pending nil "確認後要繼續的操作。")
 (defvar traceforge-run--frame nil "目前的確認窗。")
@@ -71,6 +82,16 @@
     (require feature file)
     (unless (file-equal-p file (symbol-file entry 'defun))
       (user-error "執行模組來源不符 %s" file))))
+
+(defun traceforge-run--load-selection ()
+  "先核對 Go 工具設定模組，再載入依賴它的測試設定。"
+  (traceforge-run--load 'traceforge-run-go 'traceforge-run-go-context)
+  (traceforge-run--load 'traceforge-test-go 'traceforge-test-go-select))
+
+(defun traceforge-run--test-name ()
+  "依右鍵操作的分頁和游標組名，不預檢工具或啟動程序。"
+  (traceforge-run--load-selection)
+  (ignore-error user-error (traceforge-test-go-label (traceforge-test-go-select))))
 
 (defun traceforge-run--running ()
   "目前分頁是否仍在執行。"
@@ -134,7 +155,7 @@
   "撤銷本次信任期間所有執行內容。"
   (traceforge-run--withdraw)
   (traceforge-run--reset-permit)
-  (setq traceforge-run--last nil traceforge-run--token nil)
+  (setq traceforge-run--last nil traceforge-run--choice nil traceforge-run--token nil)
   (traceforge-run--close))
 
 (defun traceforge-run--recheck ()
@@ -147,12 +168,16 @@
       (traceforge-run--clear))
      ((not (or pending traceforge-run--token)) (traceforge-run--reset-permit)))))
 
+(defun traceforge-run--authorized-p (root token)
+  "檢查 ROOT、信任期間 TOKEN 與目前儲存的選擇是否仍允許執行。"
+  (and traceforge-run-mode root token
+       (equal root (traceforge-workbench-root))
+       (eq token (traceforge-trust-ui-session))
+       (eq 'trusted (car (traceforge-trust-choice root)))))
+
 (defun traceforge-run--authorize (root token)
   "只允許操作開始時的專案 ROOT 和信任期間 TOKEN。"
-  (unless (and traceforge-run-mode root token
-               (equal root (traceforge-workbench-root))
-               (eq token (traceforge-trust-ui-session))
-               (eq 'trusted (car (traceforge-trust-choice root))))
+  (unless (traceforge-run--authorized-p root token)
     ;; 首次建置失敗後還沒有分頁，但可能已核准建置。不可重設其他工作正在使用的許可。
     (cond
      ((traceforge-run--owns-p token) (traceforge-run--clear))
@@ -176,9 +201,11 @@
 (defun traceforge-run--ended (owner)
   "清理通知所屬的 OWNER，只為目前分頁更新介面及安排續行。"
   (when (buffer-live-p owner)
-    (with-current-buffer owner (traceforge-run--clean)))
+    (with-current-buffer owner
+      (unless traceforge-run--test-root (traceforge-run--clean))))
   (when (and (eq owner traceforge-run--buffer) (buffer-live-p owner))
-    (with-current-buffer owner (traceforge-run-view-refresh))
+    (with-current-buffer owner
+      (unless traceforge-run--test-root (traceforge-run-view-refresh)))
     (when-let* ((action traceforge-run--pending))
       (traceforge-run--cancel)
       (setq traceforge-run--timer (run-at-time 0 nil #'traceforge-run--continue owner action)))))
@@ -196,8 +223,18 @@
   (truncate-string-to-width name traceforge-run--label-width nil nil "…"))
 
 (defun traceforge-run--item (file)
-  "以 Go 套件目錄或來源檔完整路徑識別 FILE 的執行項目。"
-  (if (string-suffix-p ".go" file) (file-name-directory file) file))
+  "Go 主程式以套件目錄識別，測試與其他程式使用 FILE 完整路徑。"
+  (if (and (string-suffix-p ".go" file) (not (string-suffix-p "_test.go" file)))
+      (file-name-directory file)
+    file))
+
+(defun traceforge-run--same-item (plan)
+  "核對 PLAN 是否重啟目前的同一執行項目，測試名稱須區分大小寫。"
+  (let ((choice (traceforge-run-plan-choice plan)))
+    (and (eq (null choice) (null traceforge-run--choice))
+         (equal (plist-get choice :test) (plist-get traceforge-run--choice :test))
+         (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
+                                   (traceforge-run--item (traceforge-run-plan-file plan))))))
 
 (defun traceforge-run--relative (file)
   "在同名項目間用專案相對路徑識別 FILE。"
@@ -211,11 +248,11 @@
   "取得目前分頁及 TARGET 的簡短名稱。TARGET 為檔案與名稱配對，未替換時為 nil。"
   (let ((old (buffer-local-value 'traceforge-run--name traceforge-run--buffer))
         (new (cdr target)))
-    (when (and target (string-equal-ignore-case old new))
+    (when (and target (equal old new))
       (setq old (traceforge-run--relative traceforge-run--file)
             new (traceforge-run--relative (car target))))
-    (when (and new (string-equal-ignore-case (traceforge-run--short old) (traceforge-run--short new)))
-      (let* ((diff (compare-strings old nil nil new nil nil t))
+    (when (and new (equal (traceforge-run--short old) (traceforge-run--short new)))
+      (let* ((diff (compare-strings old nil nil new nil nil))
              (offset (if (integerp diff) (max 0 (- (abs diff) 4)) 0)))
         (setq old (concat "…" (substring old offset))
               new (concat "…" (substring new offset)))))
@@ -251,9 +288,11 @@
   (when (traceforge-run--running)
     (traceforge-run--cancel)
     (with-current-buffer traceforge-run--buffer
-      (traceforge-run-console-stop)
-      (traceforge-run--clean)
-      (traceforge-run-view-refresh))))
+      (if traceforge-run--test-root
+          (traceforge-test-tab-stop traceforge-run--buffer)
+        (traceforge-run-console-stop)
+        (traceforge-run--clean)
+        (traceforge-run-view-refresh)))))
 
 (defun traceforge-run--cancel-plan (plan)
   "只撤回 PLAN，不得停止目前程序或其他工作。"
@@ -268,10 +307,30 @@
       (traceforge-run--cancel-plan traceforge-run--preparing)
     (traceforge-run--stop-process)))
 
+(defun traceforge-run--locate (name)
+  "從目前的測試結果回到原檔，依 NAME 查找唯一頂層測試。"
+  (let ((root traceforge-run--test-root)
+        (file traceforge-run--file)
+        (owner (current-buffer)))
+    (traceforge-run--authorize root traceforge-run--token)
+    (unless (and (eq owner traceforge-run--buffer)
+                 (file-in-directory-p file root))
+      (user-error "測試來源不在目前專案內"))
+    (traceforge-workbench-open file)
+    (let ((pos (traceforge-test-go-position name)))
+      (unless (<= (point-min) pos (point-max)) (widen))
+      (goto-char pos)
+      (deactivate-mark)
+      (unless (pos-visible-in-window-p pos) (recenter))
+      (run-hooks 'traceforge-workbench-move-hook))))
+
 (defun traceforge-run--notify (event)
   "只處理目前分頁的 EVENT。"
   (when (eq (current-buffer) traceforge-run--buffer)
     (pcase event
+      (`(source ,name) (traceforge-run--locate name))
+      ('ended (traceforge-run--ended (current-buffer)))
+      ('released (traceforge-run--killed))
       ('focus (traceforge-workbench-focus))
       ('hide (traceforge-workbench-hide-bottom traceforge-run--id))
       ('stop (traceforge-run--stop-process))
@@ -292,13 +351,23 @@
           (setq traceforge-run--buffer buffer))
       (unless (eq buffer traceforge-run--buffer) (kill-buffer buffer)))))
 
+(defun traceforge-run--display (owner toggle)
+  "顯示 OWNER 的單欄或雙欄內容，TOGGLE 表示可收合已聚焦的窗格。"
+  (unless (buffer-live-p owner) (user-error "執行分頁已關閉"))
+  (let ((show (if toggle #'traceforge-workbench-toggle-bottom #'traceforge-workbench-show-bottom)))
+    (if (buffer-local-value 'traceforge-run--test-root owner)
+        (let ((pair (traceforge-test-tab-panes owner)))
+          (unless pair (user-error "測試分頁已關閉"))
+          (funcall show traceforge-run--id (car pair) (cdr pair)))
+      (funcall show traceforge-run--id owner))))
+
 (defun traceforge-run-toggle ()
   "聚焦或收合 Run，沒有結果時顯示提示。"
   (interactive)
   (when traceforge-run--token
     (traceforge-run--authorize (traceforge-workbench-root) traceforge-run--token))
   (unless (buffer-live-p traceforge-run--buffer) (traceforge-run--empty))
-  (traceforge-workbench-toggle-bottom traceforge-run--id traceforge-run--buffer))
+  (traceforge-run--display traceforge-run--buffer t))
 
 (defun traceforge-run--configuration (root file)
   "取得 ROOT 內 FILE 的執行設定。"
@@ -326,13 +395,17 @@
         (cons file (plist-get config :name))
       (traceforge-run--release config))))
 
-(defun traceforge-run--source (file)
-  "尋找 FILE 仍開啟的 Java 分頁，允許背景分頁與不同的路徑大小寫。"
+(defun traceforge-run--tab (file &optional mode)
+  "不分大小寫尋找 FILE 的工作台分頁。指定 MODE 時只接受該主模式。"
   (seq-find (lambda (buffer)
               (with-current-buffer buffer
-                (and (eq major-mode 'java-mode) buffer-file-name
+                (and (or (not mode) (eq major-mode mode)) buffer-file-name
                      (string-equal-ignore-case buffer-file-name file))))
             (traceforge-workbench-tabs)))
+
+(defun traceforge-run--source (file)
+  "尋找 FILE 仍開啟的 Java 分頁，允許背景分頁與不同的路徑大小寫。"
+  (traceforge-run--tab file 'java-mode))
 
 (defun traceforge-run--maven (root file)
   "只對 ROOT 內已載入的 Maven 文件 FILE 取得來源及服務，不自動匯入。"
@@ -366,6 +439,25 @@
   "檢查 PREVIOUS 與 CURRENT 的分頁和建置依據是否仍為原物件。"
   (and (eq (car previous) (car current)) (eq (cdr previous) (cdr current))))
 
+(defun traceforge-run--test-source (file)
+  "取得工作台仍開啟的測試分頁 FILE。"
+  (or (traceforge-run--tab file) (user-error "請先開啟測試檔案 %s" file)))
+
+(defun traceforge-run--test-target (plan previous)
+  "為 PLAN 預檢 PREVIOUS 的測試選擇，沒有紀錄時依中央游標選取。"
+  (traceforge-run--load-selection)
+  (let* ((source (traceforge-run--test-source (traceforge-run-plan-file plan)))
+         (file (buffer-file-name source))
+         (choice (if previous
+                     (plist-put (copy-sequence previous) :file file)
+                   (with-selected-window (traceforge-workbench-editor-window)
+                     (unless (eq source (current-buffer)) (user-error "請在編輯區選擇測試"))
+                     (traceforge-test-go-select)))))
+    (setf (traceforge-run-plan-file plan) file
+          (traceforge-run-plan-source plan) source
+          (traceforge-run-plan-choice plan) choice)
+    (cons file (traceforge-test-go-preview (traceforge-run-plan-root plan) choice))))
+
 (defun traceforge-run--save (plan)
   "按 PLAN 的信任期間儲存全部文件，再確認原預檢結果仍然適用。"
   (let ((root (traceforge-run-plan-root plan)) (token (traceforge-run-plan-token plan))
@@ -373,6 +465,9 @@
     (traceforge-run--authorize root token)
     (traceforge-editing-save-all)
     (traceforge-run--authorize root token)
+    (when-let* ((source (traceforge-run-plan-source plan)))
+      (unless (eq source (traceforge-run--test-source file))
+        (user-error "測試分頁已變更，請重新執行")))
     (let ((maven (traceforge-run--maven root file)))
       (unless (and (traceforge-run--same-p (traceforge-run-plan-maven plan) maven)
                    (or maven (traceforge-run--same-p (traceforge-run-plan-gradle plan)
@@ -392,6 +487,19 @@
                                 :cleanup (plist-get config :cleanup)))))
       (unless request (traceforge-run--release config)))))
 
+(defun traceforge-run--test-request (plan)
+  "為 PLAN 準備測試分頁，從準備開始即由分頁負責清理。"
+  (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p)
+  (traceforge-run--load 'traceforge-test-go-events 'traceforge-test-go-events-create)
+  (traceforge-run--load 'traceforge-tests 'traceforge-tests-attach)
+  (traceforge-run--load 'traceforge-test-tab 'traceforge-test-tab-prepare)
+  (let* ((root (traceforge-run-plan-root plan))
+         (config (traceforge-test-go-configuration root (traceforge-run-plan-choice plan)))
+         (owner (traceforge-test-tab-prepare config traceforge-run-directory #'traceforge-run--notify)))
+    (with-current-buffer owner
+      (setq traceforge-run--name (plist-get config :name) traceforge-run--test-root root))
+    (list :owner owner)))
+
 (defun traceforge-run--attach (request)
   "在目前分頁啟動 REQUEST，主控台建立後由分頁負責清理。"
   (let ((owner (current-buffer)))
@@ -404,25 +512,33 @@
     (traceforge-run-view-attach traceforge-run--name #'traceforge-run--notify)
     (add-hook 'kill-buffer-hook #'traceforge-run--killed nil t)))
 
-(defun traceforge-run--open (request file token)
-  "以 REQUEST 建立 FILE 的主控台，成功顯示後才更新 TOKEN 和執行記憶。"
-  (let ((old traceforge-run--buffer) (next (generate-new-buffer (format " *Run: %s*" (plist-get request :name)))))
+(defun traceforge-run--open (request plan)
+  "啟動 PLAN 的 REQUEST，成功顯示後才更新執行記憶。"
+  (let* ((old traceforge-run--buffer)
+         (file (traceforge-run-plan-file plan))
+         (token (traceforge-run-plan-token plan))
+         (next (or (plist-get request :owner)
+                   (generate-new-buffer (format " *Run: %s*" (plist-get request :name))))))
     (unwind-protect
         (progn
-          (with-current-buffer next (traceforge-run--attach request))
-          (traceforge-workbench-show-bottom traceforge-run--id next)
-          (traceforge-run--authorize (traceforge-workbench-root) token)
+          (if (plist-get request :owner)
+              (traceforge-test-tab-start next)
+            (with-current-buffer next (traceforge-run--attach request)))
+          (traceforge-run--display next nil)
+          (traceforge-run--authorize (traceforge-run-plan-root plan) token)
           (setq traceforge-run--buffer next traceforge-run--file file
-                traceforge-run--last file traceforge-run--token token)
+                traceforge-run--last file traceforge-run--token token
+                traceforge-run--choice (traceforge-run-plan-choice plan))
           (when (buffer-live-p old) (kill-buffer old)))
-      (unless (eq traceforge-run--buffer next)
+      ;; 測試窗格在還原舊內容後才釋放，避免關閉掛鉤先刪除原視窗。
+      (unless (or (eq traceforge-run--buffer next) (plist-get request :owner))
         (when (buffer-live-p next) (kill-buffer next))))))
 
-(defun traceforge-run--restore (token)
-  "啟動失敗時在有效的 TOKEN 期間重新顯示舊結果或操作提示。"
-  (when (and traceforge-run-mode (eq token (traceforge-trust-ui-session)))
+(defun traceforge-run--restore (root token)
+  "啟動失敗時只在 ROOT 仍有 TOKEN 授權時顯示舊結果或操作提示。"
+  (when (traceforge-run--authorized-p root token)
     (unless (buffer-live-p traceforge-run--buffer) (traceforge-run--empty))
-    (traceforge-workbench-show-bottom traceforge-run--id traceforge-run--buffer)))
+    (traceforge-run--display traceforge-run--buffer nil)))
 
 (defun traceforge-run--replace (plan request origin)
   "啟動 PLAN 的 REQUEST，失敗時還原結果。儘量保留 ORIGIN 的焦點。"
@@ -430,11 +546,16 @@
     (unwind-protect
         (condition-case err
             (progn
+              (when (plist-get request :owner)
+                (traceforge-run--authorize (traceforge-run-plan-root plan) token))
               (traceforge-run--stop-process)
-              (traceforge-run--open request (traceforge-run-plan-file plan) token))
+              (traceforge-run--open request plan))
           ((error quit)
-           (traceforge-run--restore token)
+           (traceforge-run--restore (traceforge-run-plan-root plan) token)
            (signal (car err) (cdr err))))
+      (when-let* ((owner (plist-get request :owner))
+                  ((not (eq owner traceforge-run--buffer))) ((buffer-live-p owner)))
+        (kill-buffer owner))
       (traceforge-run--release request)
       (if (window-live-p origin)
           (select-window origin)
@@ -614,6 +735,8 @@
   (let ((traceforge-run--busy t) (origin (selected-window)))
     (traceforge-run--save plan)
     (cond
+     ((traceforge-run-plan-choice plan)
+      (traceforge-run--replace plan (traceforge-run--test-request plan) origin))
      ((traceforge-run-plan-maven plan) (traceforge-run--build plan))
      ((traceforge-run-plan-gradle plan) (traceforge-run--gradle-build plan))
      (t
@@ -621,30 +744,32 @@
                                                    (traceforge-run-plan-file plan))))
         (traceforge-run--replace plan (traceforge-run--console plan config) origin))))))
 
-(defun traceforge-run--select (file rerun)
-  "預檢 FILE，RERUN 可略過停止舊程序的詢問。"
+(defun traceforge-run--select (file rerun previous)
+  "預檢 FILE 與先前測試選擇 PREVIOUS，RERUN 可略過替換確認。"
   (let* ((traceforge-run--busy t)
          (root (traceforge-workbench-root)) (token (traceforge-trust-ui-session)))
     (traceforge-run--authorize root token)
     (let* ((maven (traceforge-run--maven root file))
            (gradle (unless maven (traceforge-run--gradle root file)))
            (plan (traceforge-run--plan :root root :token token :file file :maven maven :gradle gradle))
-           (target (if (or maven gradle) (cons file (file-name-base file)) (traceforge-run--target root file)))
+           (target (cond
+                    ((or maven gradle) (cons file (file-name-base file)))
+                    ((and (stringp file) (string-suffix-p "_test.go" file))
+                     (traceforge-run--test-target plan previous))
+                    (t (traceforge-run--target root file))))
            (launch (lambda () (traceforge-run--launch plan))))
       (if (and (not rerun) (traceforge-run--running))
-          (let ((same (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
-                                                (traceforge-run--item file))))
-            (traceforge-run--ask (if same 'same 'replace) target launch))
+          (traceforge-run--ask (if (traceforge-run--same-item plan) 'same 'replace) target launch)
         (funcall launch)))))
 
-(defun traceforge-run--request (file rerun)
-  "執行 FILE。RERUN 表示重用目前分頁，可直接替換。"
+(defun traceforge-run--request (file rerun &optional previous)
+  "執行 FILE 與測試選擇 PREVIOUS。RERUN 表示重用目前分頁，可直接替換。"
   (cond
    (traceforge-run--preparing
     (traceforge-run--progress (if (traceforge-run-plan-gradle traceforge-run--preparing)
                                   "正在確認 Gradle 執行許可" traceforge-run--preparation)))
    ((not (or traceforge-run--busy traceforge-run--pending traceforge-run--timer))
-    (traceforge-run--select file rerun))))
+    (traceforge-run--select file rerun previous))))
 
 (defun traceforge-run--current ()
   "取得中央編輯區的檔案名稱，無檔案時為 nil。"
@@ -654,7 +779,7 @@
 (defun traceforge-run-start ()
   "執行上次成功啟動的檔案，首次使用中央編輯區檔案。"
   (interactive)
-  (traceforge-run--request (or traceforge-run--last (traceforge-run--current)) nil))
+  (traceforge-run--request (or traceforge-run--last (traceforge-run--current)) nil traceforge-run--choice))
 
 (defun traceforge-run-current ()
   "執行目前編輯的檔案。"
@@ -667,7 +792,7 @@
   (unless (and (fboundp 'traceforge-find-window-rerun-here)
                (traceforge-find-window-rerun-here))
     (unless (or traceforge-run--file traceforge-run--preparing) (user-error "目前沒有可重跑的分頁"))
-    (traceforge-run--request traceforge-run--file t)))
+    (traceforge-run--request traceforge-run--file t traceforge-run--choice)))
 
 (defconst traceforge-run--actions
   `(("Run" traceforge-run-start "S-<f10>" global)
@@ -683,6 +808,8 @@
 
 (defun traceforge-run--disable ()
   "撤回本模式已登記的項目並清理所有執行狀態。"
+  (when (eq traceforge-workbench-test-name-function #'traceforge-run--test-name)
+    (setq traceforge-workbench-test-name-function nil))
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-run--shutdown)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-run--recheck)
   (remove-hook 'kill-emacs-hook #'traceforge-run--clear)
@@ -702,6 +829,7 @@
             (traceforge-actions-register id cmd (list :context context :keys (list key)))
             (push id traceforge-run--registered))
           (traceforge-workbench-register-bottom traceforge-run--id "Run" "\ue768")
+          (setq traceforge-workbench-test-name-function #'traceforge-run--test-name)
           (add-hook 'traceforge-workbench-stop-hook #'traceforge-run--shutdown)
           (add-hook 'traceforge-trust-ui-session-hook #'traceforge-run--recheck)
           (add-hook 'kill-emacs-hook #'traceforge-run--clear)

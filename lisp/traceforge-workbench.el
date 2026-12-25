@@ -312,13 +312,17 @@
         (goto-char (point-min))
         (traceforge-workbench--label-suffix (traceforge-workbench--node))))))
 
+(defun traceforge-workbench--check-text (value)
+  "拒絕空白、多行或含控制字元的顯示文字 VALUE。"
+  (unless (and (stringp value) (not (string-blank-p value))
+               (not (string-match-p "[\0-\37\177-\237]" value))
+               (not (string-match-p "[\u0080-\u009f]" value)))
+    (user-error "提示須為非空白單行文字")))
+
 (defun traceforge-workbench-set-notice (suffix header)
   "以 SUFFIX 更新專案根節點後綴，並以 HEADER 更新文件提示。nil 清除對應項目。"
   (dolist (value (list suffix header))
-    (unless (or (null value) (and (stringp value) (not (string-blank-p value))
-                                  (not (string-match-p "[\0-\37\177-\237]" value))
-                                  (not (string-match-p "[\u0080-\u009f]" value))))
-      (user-error "提示須為非空白單行文字")))
+    (when value (traceforge-workbench--check-text value)))
   (when (and (or suffix header) (not (traceforge-workbench-editor-window)))
     (user-error "請先啟用工作台"))
   (traceforge-workbench--set-suffix suffix)
@@ -421,16 +425,49 @@
   "依分頁列由左至右的順序列出仍開啟的檔案。"
   (seq-filter #'buffer-live-p traceforge-workbench--tabs))
 
+(defvar traceforge-workbench--progress nil "狀態列目前的進度識別子與顯示文字。")
+
+(defun traceforge-workbench--progress-button (id cancel)
+  "建立只在 ID 仍有效時呼叫 CANCEL 的取消按鈕。"
+  (let* ((click (lambda ()
+                  (interactive)
+                  (when (eq id (car traceforge-workbench--progress)) (funcall cancel))))
+         (map (define-keymap "<mode-line> <down-mouse-1>" #'ignore
+                             "<mode-line> <drag-mouse-1>" #'ignore
+                             "<mode-line> <mouse-1>" click)))
+    (propertize "取消" 'face 'traceforge-workbench-chrome 'mouse-face 'highlight
+                'help-echo "取消目前工作" 'pointer 'hand 'keymap map)))
+
+(defun traceforge-workbench-progress (text cancel)
+  "在文件狀態列顯示單行 TEXT，點擊取消時呼叫無參數函式 CANCEL。
+同時只接受一項工作。提供者在結束或取消時須呼叫回傳的無參數移除函式。"
+  (unless (and (traceforge-workbench-editor-window) (not traceforge-workbench--stopping))
+    (user-error "請先啟用工作台"))
+  (traceforge-workbench--check-text text)
+  (unless (functionp cancel) (user-error "需要取消函式"))
+  (when traceforge-workbench--progress (user-error "狀態列已顯示進度"))
+  (let* ((id (make-symbol "progress"))
+         (label (string-replace "%" "%%" (substring-no-properties text)))
+         (line (concat (traceforge-workbench--progress-button id cancel)
+                       (propertize (concat "  ·  " label) 'face 'traceforge-workbench-chrome))))
+    (setq traceforge-workbench--progress (cons id line))
+    (force-mode-line-update t)
+    (lambda ()
+      (when (eq id (car traceforge-workbench--progress))
+        (setq traceforge-workbench--progress nil)
+        (force-mode-line-update t)))))
+
 (defun traceforge-workbench--status ()
-  "顯示路徑、行列、換行方式、檔案編碼與縮排。"
+  "顯示路徑或進度、行列、換行方式、檔案編碼與縮排。"
   (let* ((path (string-replace "%" "%%" (file-relative-name buffer-file-name traceforge-workbench--root)))
          (coding buffer-file-coding-system)
          (eol (pcase (coding-system-eol-type coding) (0 "LF") (2 "CR") (_ "CRLF")))
          (name (if (eq (coding-system-base coding) 'undecided) "ASCII"
                  (upcase (symbol-name (coding-system-base coding))))))
     (concat (traceforge-workbench--space 12 31)
-            (propertize (replace-regexp-in-string "/" "   ›   " path)
-                        'face 'traceforge-workbench-chrome)
+            (or (cdr traceforge-workbench--progress)
+                (propertize (replace-regexp-in-string "/" "   ›   " path)
+                            'face 'traceforge-workbench-chrome))
             (propertize " " 'display '(space :align-to (- right 39)))
             (propertize (format "%d:%d     %s     %s     %s   " (line-number-at-pos)
                                 (1+ (current-column)) eol name
@@ -1369,6 +1406,7 @@
   "從開始通知到還原版面，全程避免遞迴停用。"
   (let ((traceforge-workbench--stopping t))
     (run-hook-wrapped 'traceforge-workbench-stop-hook #'traceforge-workbench--notify-stop)
+    (setq traceforge-workbench--progress nil)
     (traceforge-workbench-set-notice nil nil)
     (traceforge-workbench--finish-bar)
     (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id)

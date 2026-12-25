@@ -3821,6 +3821,144 @@
         (should-error (tf-wb-ctx-click 5) :type 'user-error)
         (should-not called)))))
 
+(defconst tf-wb-progress-text "正在建置 %b 100%" "測試狀態列文字不解讀百分號。")
+(defconst tf-wb-progress-label "取消" "進度按鈕。")
+
+(defun tf-wb-progress-pos (char)
+  "在編輯窗格狀態列從左向右找出 CHAR 的實際位置。"
+  (redisplay t)
+  (let* ((window (traceforge-workbench-editor-window))
+         (y (- (window-pixel-height window) (/ (window-mode-line-height window) 2))))
+    (should
+     (cl-loop for x from 0 below (window-pixel-width window) by 3
+              for pos = (posn-at-x-y x y window t)
+              for hit = (and (eq (posn-area pos) 'mode-line) (posn-string pos))
+              when (and hit (eq char (aref (car hit) (cdr hit)))) return pos))))
+
+(defun tf-wb-progress-prop (pos property)
+  "取得狀態列 POS 上的 PROPERTY。"
+  (pcase-let ((`(,line . ,index) (posn-string pos)))
+    (get-text-property index property line)))
+
+(defun tf-wb-progress-click (pos)
+  "以狀態列 POS 的左鍵事件查詢命令並執行。"
+  ;; 鍵盤巨集的合成事件可能派給正文。這裡只驗證座標對應的命令與行為，不涵蓋實體滑鼠派送。
+  (let* ((last-input-event (list 'mouse-1 pos))
+         (command (key-binding (vector 'mode-line last-input-event) nil nil pos)))
+    (when (commandp command) (call-interactively command nil (vector last-input-event)))))
+
+(ert-deftest tf-workbench-progress-render ()
+  "進度取代路徑，保留右側資訊，移除時恢復目前文件的狀態列。"
+  (tf-workspace t
+    (let* ((before (format-mode-line mode-line-format))
+           (text (propertize tf-wb-progress-text 'display "錯誤" 'help-echo "錯誤" 'keymap (make-sparse-keymap)))
+           (remove (traceforge-workbench-progress text #'ignore))
+           (status (format-mode-line mode-line-format)))
+      (should (string-search (concat tf-wb-progress-label "  ·  " tf-wb-progress-text) status))
+      (should-not (string-search "檔案.txt" status))
+      (should (string-suffix-p (substring before (string-search "1:1" before)) status))
+      (dolist (prop '(display keymap help-echo mouse-face pointer))
+        (should-not (get-text-property (string-search tf-wb-progress-text status) prop status)))
+      (traceforge-workbench-open other)
+      (should (string-search tf-wb-progress-text (format-mode-line mode-line-format)))
+      (traceforge-workbench-open first)
+      (funcall remove)
+      (should (equal before (format-mode-line mode-line-format))))))
+
+(ert-deftest tf-workbench-progress-mouse ()
+  "兩種介面主題下只有按鈕可取消，不搶下方工具焦點，拖曳不調整高度。"
+  (tf-wb-bottom
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main)
+    (let ((origin (selected-window)) (calls 0))
+      (traceforge-workbench-progress tf-wb-progress-text (lambda () (cl-incf calls)))
+      (should (eq main (window-buffer origin)))
+      (unwind-protect
+          (dolist (theme '("Islands Dark" "Islands Light"))
+            (traceforge-appearance-preview (list :theme theme))
+            (let* ((start (tf-wb-progress-pos ?取)) (end (tf-wb-progress-pos ?正))
+                   (height (window-pixel-height center)) (before calls))
+              (should (tf-wb-progress-prop start 'mouse-face))
+              (should (tf-wb-progress-prop start 'help-echo))
+              (should (eq 'hand (tf-wb-progress-prop start 'pointer)))
+              (dolist (event (list (list 'down-mouse-1 start) (list 'drag-mouse-1 start end)))
+                (let* ((last-input-event event)
+                       (command (key-binding (vector 'mode-line event) nil nil start)))
+                  (should (eq command #'ignore))
+                  (call-interactively command)))
+              (should (= height (window-pixel-height center)))
+              (tf-wb-progress-click end)
+              (should (= calls before))
+              (select-window origin)
+              (should (eq main (window-buffer (selected-window))))
+              (tf-wb-progress-click (tf-wb-progress-pos ?消))
+              (should (= calls (1+ before)))
+              (should (eq origin (selected-window)))
+              (should (tf-wb-progress-pos ?取))))
+        (traceforge-appearance-cancel)))))
+
+(ert-deftest tf-workbench-progress-narrow ()
+  "縮小視窗且檔案路徑過長時，取消按鈕仍可操作。"
+  (tf-workspace t
+    (let ((width (frame-width)) (height (frame-height)) clicked
+          (buffer-file-name (expand-file-name (make-string 150 ?a) root)))
+      (unwind-protect
+          (progn
+            (set-frame-size nil 84 height)
+            (sit-for 0.2)
+            (should (< (frame-width) width))
+            (traceforge-workbench-progress tf-wb-progress-text (lambda () (setq clicked t)))
+            (should (tf-wb-progress-pos ?取))
+            (tf-wb-progress-click (tf-wb-progress-pos ?消))
+            (should clicked))
+        (set-frame-size nil width height)
+        (sit-for 0.2)))))
+
+(ert-deftest tf-workbench-progress-owner ()
+  "舊進度移除後，舊按鈕及舊移除函式都失效。"
+  (tf-workspace t
+    (let* (old new
+           (remove (traceforge-workbench-progress tf-wb-progress-text (lambda () (setq old t))))
+           (button (tf-wb-progress-pos ?消))
+           (click (lookup-key (tf-wb-progress-prop button 'keymap) [mode-line mouse-1])))
+      (funcall remove)
+      (traceforge-workbench-progress tf-wb-progress-text (lambda () (setq new t)))
+      (funcall remove)
+      (call-interactively click)
+      (should-not (or old new))
+      (tf-wb-progress-click (tf-wb-progress-pos ?消))
+      (should new))))
+
+(ert-deftest tf-workbench-progress-invalid ()
+  "無效文字、取消函式或第二項工作不得占用或覆蓋狀態列。"
+  (should-error (traceforge-workbench-progress tf-wb-progress-text #'ignore) :type 'user-error)
+  (tf-workspace t
+    (dolist (bad '(nil 1 "" "  " "abc\n" "abc\t" "abc\u0085"))
+      (should-error (traceforge-workbench-progress bad #'ignore) :type 'user-error))
+    (should-error (traceforge-workbench-progress tf-wb-progress-text nil) :type 'user-error)
+    (traceforge-workbench-progress tf-wb-progress-text #'ignore)
+    (should-error (traceforge-workbench-progress "另一項" #'ignore) :type 'user-error)
+    (should (string-search tf-wb-progress-text (format-mode-line mode-line-format)))))
+
+(ert-deftest tf-workbench-progress-stop ()
+  "歡迎頁隱藏進度。停用通知後才清除，重新啟用可再次登記。"
+  (tf-workspace nil
+    (let (called visible blocked)
+      (traceforge-workbench-progress tf-wb-progress-text (lambda () (setq called t)))
+      (traceforge-workbench-focus)
+      (should-not (string-search tf-wb-progress-text (format-mode-line mode-line-format)))
+      (traceforge-workbench-open first)
+      (tf-wb-on-stop
+          (list (lambda ()
+                  (setq visible (string-search tf-wb-progress-text (format-mode-line mode-line-format)))
+                  (setq blocked (condition-case nil (progn (traceforge-workbench-progress "停止中" #'ignore) nil)
+                                  (user-error t)))))
+        (traceforge-workbench-stop))
+      (should (and visible blocked (not called)))
+      (traceforge-workbench-start root (find-file-noselect first))
+      (should-not (string-search tf-wb-progress-text (format-mode-line mode-line-format)))
+      (should (functionp (traceforge-workbench-progress tf-wb-progress-text #'ignore))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

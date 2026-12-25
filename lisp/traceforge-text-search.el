@@ -5,7 +5,7 @@
 
 (cl-defstruct traceforge-text-request
   "搜尋目錄、單行查詢與命中上限必填。其餘開關、遮罩和保留容量限制預設關閉。"
-  directory query limit case-sensitive word regexp mask top-only byte-limit)
+  directory query limit case-sensitive word regexp mask top-only byte-limit no-ignore first-line)
 
 (cl-defstruct traceforge-text-row
   "命中行的完整路徑、行號、無換行原文與從零起算的字元範圍。"
@@ -71,7 +71,9 @@
   (unless (cl-every #'booleanp (list (traceforge-text-request-case-sensitive request)
                                     (traceforge-text-request-regexp request)
                                     (traceforge-text-request-word request)
-                                    (traceforge-text-request-top-only request)))
+                                    (traceforge-text-request-top-only request)
+                                    (traceforge-text-request-no-ignore request)
+                                    (traceforge-text-request-first-line request)))
     (user-error "搜尋開關只接受 t 或 nil")))
 
 (defun traceforge-text-search--masks (mask)
@@ -153,6 +155,8 @@
             (unless (traceforge-text-request-regexp request) '("-F"))
             (when (traceforge-text-request-word request) '("-w"))
             '("--hidden" "--no-require-git" "--glob" "!.git")
+            (when (traceforge-text-request-no-ignore request) '("--no-ignore"))
+            (when (traceforge-text-request-first-line request) '("--max-count=1"))
             (when (traceforge-text-request-top-only request) '("--max-depth" "1"))
             (traceforge-text-search--options patterns)
             '("-f" "-" "--" "."))))

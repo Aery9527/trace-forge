@@ -322,6 +322,61 @@
     (should (equal (tf-text-files (tf-text-success tf-text-query))
                    '(".hidden.md" "a.md" "nested/c.md")))))
 
+(ert-deftest tf-text-inventory-ignored ()
+  "預設遵守三種忽略規則。明確要求時納入隱藏檔和遭忽略的檔案，仍排除各層 .git。"
+  (tf-text-fixture
+    (tf-text-write tf-text-ignore "out/\n")
+    (tf-text-write ".ignore" "skip/\n")
+    (tf-text-write ".rgignore" "tmp/\n")
+    (dolist (name '("out/A.java" "skip/B.java" "tmp/C.java" ".hidden/D.java"
+                    ".git/E.java" "sub/.git/F.java"))
+      (tf-text-write name tf-text-query))
+    (should (equal (tf-text-files (tf-text-success tf-text-query)) '(".hidden/D.java")))
+    (should (equal (tf-text-files (tf-text-success tf-text-query :no-ignore t))
+                   '(".hidden/D.java" "out/A.java" "skip/B.java" "tmp/C.java")))))
+
+(ert-deftest tf-text-inventory-first-line ()
+  "每檔各取第一個命中行，保留同行的所有範圍。"
+  (tf-text-fixture
+    (dolist (name '("A.java" "B.java"))
+      (tf-text-write name "bar\nfoo foo\nfoo\n"))
+    (should (= 4 (length (tf-text-success tf-text-query))))
+    (let ((rows (tf-text-success tf-text-query :first-line t)))
+      (should (equal (tf-text-files rows) '("A.java" "B.java")))
+      (dolist (row rows)
+        (should (= 2 (traceforge-text-row-line row)))
+        (should (equal (traceforge-text-row-ranges row) '((0 . 3) (4 . 7))))))))
+
+(ert-deftest tf-text-inventory-limits ()
+  "在遭忽略的檔案內按完整單字與遮罩查詢，首個命中行仍可截斷。"
+  (tf-text-fixture
+    (tf-text-write tf-text-ignore "out/\n")
+    (tf-text-write "out/A.JAVA" "Foo foo2\nfoo foo\nfoo\n")
+    (tf-text-write "out/A.txt" tf-text-query)
+    (let* ((request (tf-text-input tf-text-query :word t :case-sensitive t :mask "*.java"
+                                   :no-ignore t :first-line t :limit 2))
+           (rows (plist-get (tf-text-run request) :rows)))
+      (should (equal (tf-text-files rows) '("out/A.JAVA")))
+      (should (= 2 (traceforge-text-row-line (car rows))))
+      (setf (traceforge-text-request-limit request) 1)
+      (let ((result (tf-text-run request)))
+        (should-not (plist-get result :problem))
+        (should (plist-get result :truncated))
+        (should (= 1 (plist-get result :count)))
+        (should (equal (traceforge-text-row-ranges (car (plist-get result :rows))) '((0 . 3))))))))
+
+(ert-deftest tf-text-inventory-invalid-ignore ()
+  "不接受以數字停用忽略規則。"
+  (tf-text-fixture
+    (should-error (tf-text-start (tf-text-input tf-text-query :no-ignore 1) #'ignore)
+                  :type 'user-error)))
+
+(ert-deftest tf-text-inventory-invalid-line ()
+  "不接受以字串選取首個命中行。"
+  (tf-text-fixture
+    (should-error (tf-text-start (tf-text-input tf-text-query :first-line "yes") #'ignore)
+                  :type 'user-error)))
+
 (ert-deftest tf-text-masks ()
   "Windows 檔名遮罩不分大小寫，包含條件不覆蓋忽略檔，可獨立排除。"
   (tf-text-fixture

@@ -1006,7 +1006,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [語言服務查詢](lisp/sd-leaf-lsp-query.md) 發送非同步查詢並略過過期回覆。呼叫端可觀察查詢是否失效，也能只取消自己的查詢。已通過 [104 項查詢測試](tests/lsp-query.el)，涵蓋服務狀態、位置編碼、路徑格式、取消與失效通知。已在 Windows Emacs 31.1 以 Go、Python、純 Java 範例查詢改名範圍與跨檔修改建議。另以 JDT LS 查詢 Java 來源目錄。這些查詢均未改動已開分頁的文字與修改狀態。
 - [文件跳轉](lisp/sd-leaf-navigation.md) 管理導覽紀錄與分頁定位。[導覽測試](tests/navigation.el) 核對游標、選取、捲動和唯讀狀態。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
-- [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
+- [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。呼叫端可選擇納入遭忽略的檔案或每檔只取首個命中行。預設遵守忽略規則並傳回所有命中行。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。
 - [命中預覽](lisp/sd-leaf-text-preview.md) 顯示唯讀原文或摘要，開檔前後核對命中位置。[預覽測試](tests/text-preview.el) 驗證獨立快取、檔案編碼、大小限制與未儲存修改。
 - [共用彈窗](lisp/sd-leaf-popup.md) 管理導覽、跨檔搜尋與信任提示的大小、焦點和按鍵攔截。一般彈窗與保留編輯模式在切換視窗時都會保留欄位中的反白。保留編輯模式還能讓輸入欄在點擊背景或最小化時維持開啟。[彈窗測試](tests/popup.el) 驗證開關、按鍵轉送、替換、縮放及錯誤清理。
   需要明確回應時，可在顯示時提供專用鍵位表。此時同一 Emacs 終端的其他視窗暫停一般操作，仍可回應存檔詢問。已在 Windows 以測試命令確認背景點擊無效，最小化後還原可立即按 Enter，取消退出會保留彈窗和未存內容。信任確認窗已使用此模式。一般模式下，兩種搜尋彈窗仍能快速輸入、互相取代、點外關閉及最小化收合。

@@ -1173,11 +1173,22 @@
         (list 'menu-item (cadr item) nil :keys (plist-get (nthcdr 3 item) :keys) :enable nil)
       item)))
 
+(defun traceforge-workbench--run-name (file)
+  "依 FILE 名稱標示執行項目，顯示選單時不檢查工具或來源內容。"
+  (let ((name (file-name-nondirectory file)))
+    (cond
+     ((string-suffix-p ".py" name t) (file-name-base name))
+     ((and (string-suffix-p ".go" name)
+           (not (string-suffix-p "_test.go" name))
+           (not (string-match-p "\\`[._]" name)))
+      (concat "go build " (file-name-nondirectory (directory-file-name (file-name-directory file))))))))
+
 (defun traceforge-workbench--context-run ()
-  "只在 Python 檔案顯示以目前檔名標示的執行動作。"
-  (when (and buffer-file-name (string-suffix-p ".py" buffer-file-name t))
-    (let ((name (truncate-string-to-width (file-name-base buffer-file-name) 40 nil nil "…")))
-      (traceforge-workbench--context-item "RunClass" (format "Run '%s'" name)))))
+  "以腳本或套件名稱顯示目前檔案的執行動作。"
+  (when-let* ((file buffer-file-name)
+              (name (traceforge-workbench--run-name file)))
+    (traceforge-workbench--context-item
+     "RunClass" (format "Run '%s'" (truncate-string-to-width name 40 nil nil "…")))))
 
 (defun traceforge-workbench--context-items ()
   "依編輯器選單順序列出已註冊的動作，省略空群組。"

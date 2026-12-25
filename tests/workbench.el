@@ -3617,7 +3617,7 @@
          (traceforge-actions-unregister tf-wb-run-class)))))
 
 (ert-deftest tf-workbench-run-context ()
-  "只在 Python 腳本提供執行，標籤保留檔名字元，選取後使用點擊位置。"
+  "Python 腳本的執行標籤保留檔名字元，選取後使用點擊位置。"
   (tf-wb-run-context
     (dolist (suffix '(".txt" ".pyi"))
       (let ((buffer-file-name (expand-file-name (concat "a&b'c" suffix) root)))
@@ -3649,6 +3649,92 @@
       (tf-wb-ctx-click 4)
       (should (equal (mapcar #'cadr (tf-wb-ctx-items))
                      (list (concat "Run '" (make-string (- 40 (string-width "…")) ?a) "…'")))))))
+
+(defconst tf-wb-go-main "server/main.go")
+(defconst tf-wb-go-run "Run 'go build server'")
+(defconst tf-wb-go-edit "Paste")
+
+(ert-deftest tf-workbench-go-package ()
+  "同一目錄顯示相同名稱，動作接收點擊位置並依鍵位方案顯示。"
+  (tf-wb-run-context
+    (dolist (file (list tf-wb-go-main "server/util.go"))
+      (let ((buffer-file-name (expand-file-name file root)))
+        (tf-wb-ctx-click 4)
+        (should (equal (mapcar #'cadr (last (tf-wb-ctx-items) 3))
+                       (list tf-wb-go-edit "--" tf-wb-go-run)))
+        (should (equal tf-wb-run-key (plist-get (nthcdr 3 (car (last (tf-wb-ctx-items)))) :keys)))))
+    (let ((buffer-file-name (expand-file-name tf-wb-go-main root)))
+      (traceforge-actions-copy "套件執行")
+      (traceforge-actions-bind tf-wb-run-class '("M-<f9>"))
+      (setq tf-wb-ctx-choice tf-wb-go-run)
+      (tf-wb-ctx-click 5)
+      (should (equal "Alt+F9" (plist-get (nthcdr 3 (car (last (tf-wb-ctx-items)))) :keys)))
+      (should (= called 5)))))
+
+(ert-deftest tf-workbench-go-filter ()
+  "只有候選檔案出現套件執行項目，省略時不留下分隔線。"
+  (tf-wb-run-context
+    (dolist (file '("x_test.go" ".x.go" "_x.go" "main.GO" "go.mod" "go.work"))
+      (let ((buffer-file-name (expand-file-name file root)))
+        (tf-wb-ctx-click 4)
+        (should (equal tf-wb-go-edit (cadr (car (last (tf-wb-ctx-items))))))))
+    (let ((buffer-file-name (expand-file-name "中文 & O'Hara/x.go" root)))
+      (tf-wb-ctx-click 4)
+      (should (equal "Run 'go build 中文 & O'Hara'" (cadr (car (last (tf-wb-ctx-items)))))))))
+
+(ert-deftest tf-workbench-go-cold ()
+  "即使沒有實際的來源檔，顯示右鍵選單也不載入工具、不建立程序或暫存檔。"
+  (tf-wb-run-context
+    (let ((buffer-file-name (expand-file-name tf-wb-go-main root))
+          (before (process-list))
+          (fail (lambda (&rest _) (ert-fail "選單不應建立程序或暫存檔"))))
+      (should-not (featurep 'traceforge-run-go))
+      (cl-letf (((symbol-function 'make-process) fail)
+                ((symbol-function 'call-process) fail)
+                ((symbol-function 'make-temp-file) fail))
+        (tf-wb-ctx-click 4))
+      (should (member tf-wb-go-run (mapcar #'cadr (tf-wb-ctx-items))))
+      (should (equal before (process-list)))
+      (should-not (featurep 'traceforge-run-go)))))
+
+(ert-deftest tf-workbench-go-availability ()
+  "動作不可用時停用，未登記時移除。"
+  (tf-wb-run-context
+    (let ((buffer-file-name (expand-file-name tf-wb-go-main root))
+          (available (symbol-function 'traceforge-actions-available-p)))
+      (cl-letf (((symbol-function 'traceforge-actions-available-p)
+                 (lambda (id) (and (not (equal id tf-wb-run-class)) (funcall available id)))))
+        (tf-wb-ctx-click 4)
+        (let ((item (car (last (tf-wb-ctx-items)))))
+          (should (equal tf-wb-go-run (cadr item)))
+          (should-not (nth 2 item))
+          (should (plist-member (nthcdr 3 item) :enable))
+          (should-not (plist-get (nthcdr 3 item) :enable))))
+      (let ((catalog (remove (assoc tf-wb-run-class (traceforge-actions-catalog))
+                             (traceforge-actions-catalog))))
+        (cl-letf (((symbol-function 'traceforge-actions-catalog) (lambda () catalog)))
+          (tf-wb-ctx-click 4)
+          (should (equal tf-wb-go-edit (cadr (car (last (tf-wb-ctx-items)))))))))))
+
+(ert-deftest tf-workbench-go-changed ()
+  "選單等待期間移動游標或修改文件均不得執行。"
+  (tf-wb-run-context
+    (let ((buffer-file-name (expand-file-name tf-wb-go-main root)))
+      (tf-wb-ctx-click 4)
+      (should (member tf-wb-go-run (mapcar #'cadr (tf-wb-ctx-items))))
+      (setq tf-wb-ctx-choice tf-wb-go-run)
+      (dolist (change (list (lambda () (goto-char 1)) (lambda () (save-excursion (insert "x")))))
+        (setq tf-wb-ctx-during change)
+        (should-error (tf-wb-ctx-click 5) :type 'user-error)
+        (should-not called)))))
+
+(ert-deftest tf-workbench-go-long ()
+  "建置命令前綴計入四十欄上限。"
+  (tf-wb-run-context
+    (let ((buffer-file-name (expand-file-name (concat (make-string 80 ?a) "/x.go") root)))
+      (tf-wb-ctx-click 4)
+      (should (equal (cadr (car (last (tf-wb-ctx-items))))
+                     (concat "Run 'go build " (make-string (- 40 (string-width "go build …")) ?a) "…'"))))))
 
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"

@@ -346,6 +346,202 @@
         (tf-rc-until "完整輸入\n")
         (tf-rc-time "接近上限的啟動資料與輸入")))))
 
+(defconst tf-rc-build-file (expand-file-name "建置.py" tf-rc-lab))
+(defconst tf-rc-build-ready "建置就緒\n")
+(defconst tf-rc-main-ready "主程式就緒\n")
+(defconst tf-rc-main "after-build")
+(defconst tf-rc-success "0")
+(defconst tf-rc-hold "hold")
+
+(defun tf-rc-builder (mode)
+  "用 MODE 控制一次獨立建置。"
+  (list :directory tf-rc-lab :program tf-rc-python
+        :environment '("PYTHONIOENCODING=utf-8" "PYTHONUNBUFFERED=1" "TF_BUILD_ONLY=yes")
+        :arguments (list (tf-rc-win tf-rc-build-file) mode
+                         (tf-rc-win (make-temp-name (expand-file-name "gate-" tf-rc-lab))))))
+
+(defun tf-rc-build-allow (cfg)
+  "允許 CFG 的建置結束。"
+  (write-region "go" nil (car (last (plist-get cfg :arguments))) nil 'silent))
+
+(defmacro tf-rc-before (builder &rest body)
+  "為 BODY 中的主程式加上 BUILDER，沿用原本的執行測試。"
+  (declare (indent 1))
+  `(let ((make-main (symbol-function 'tf-rc-config)) (step ,builder))
+     (cl-letf (((symbol-function 'tf-rc-config)
+                (lambda (mode) (plist-put (funcall make-main mode) :before step))))
+       ,@body)))
+
+(defun tf-rc-built-first ()
+  "第一行須為建置命令。"
+  (should (string-search (tf-rc-win tf-rc-build-file) (car (split-string (buffer-string) "\n")))))
+
+(defun tf-rc-build-error (config field)
+  "拒絕 CONFIG 並指出錯誤的 FIELD，不建立新程序。"
+  (let ((before (process-list)))
+    (should (string-search field
+                           (error-message-string
+                            (should-error (traceforge-run-console-prepare config tf-rc-lib) :type 'user-error))))
+    (should-not (seq-difference (process-list) before))))
+
+(ert-deftest tf-rc-build-invalid ()
+  "兩個階段都在 prepare 核對，只有主程式是否存在可以延後。"
+  (let* ((step (tf-rc-builder tf-rc-success))
+         (cfg (plist-put (tf-rc-config tf-rc-success) :before step))
+         (missing (expand-file-name "missing.exe" tf-rc-lab)))
+    (tf-rc-build-error (plist-put (copy-sequence cfg) :directory missing) missing)
+    (tf-rc-build-error (plist-put (copy-sequence cfg) :program tf-rc-file) tf-rc-file)
+    (tf-rc-build-error (plist-put (copy-sequence cfg) :arguments '("a\0b")) "無效欄位")
+    (tf-rc-build-error (plist-put (copy-sequence cfg) :environment '("=x")) "環境變數")
+    (tf-rc-build-error (plist-put (copy-sequence cfg) :arguments (list (make-string 66000 ?a))) "64 KiB")
+    (tf-rc-build-error (plist-put cfg :before (plist-put (copy-sequence step) :program missing)) missing)
+    (tf-rc-build-error (plist-put cfg :before (plist-put step :before (tf-rc-builder "1"))) "巢狀")))
+
+(ert-deftest tf-rc-build-input ()
+  "建置關閉標準輸入。保留待送文字、位置與額度，主程式只收到一行。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rc-with tf-rc-main
+      (tf-rc-built-first)
+      (tf-rc-until tf-rc-build-ready)
+      (insert "甲乙")
+      (backward-char)
+      (let ((old (get-buffer-process buffer)) (pos (point)) (text (buffer-string)))
+        (dolist (command '(traceforge-run-console-send traceforge-run-console-eof))
+          (should (string-search "建置" (error-message-string (should-error (funcall command) :type 'user-error))))
+          (should (equal text (buffer-string)))
+          (should (= pos (point)))
+          (should (zerop traceforge-run-console--sent))
+          (should-not traceforge-run-console--closed))
+        (tf-rc-build-allow step)
+        (tf-rc-until tf-rc-main-ready)
+        (should-not (eq old (get-buffer-process buffer)))
+        (should-not (process-buffer old))
+        (should (traceforge-run-console-live-p))
+        (should-not tf-rc-results)
+        (should (string-suffix-p "甲乙" (buffer-string)))
+        (should (= (point) (1- (point-max))))
+        (traceforge-run-console-send)
+        (traceforge-run-console-eof)
+        (tf-rc-finished 0)
+        (tf-rc-until "已收到 甲乙\n")
+        (should-not (string-search "Compilation finished" (buffer-string)))))))
+
+(ert-deftest tf-rc-build-failed ()
+  "建置回報非零時不顯示或啟動主程式。"
+  (tf-rc-before (tf-rc-builder "23")
+    (tf-rc-with tf-rc-success
+      (tf-rc-built-first)
+      (tf-rc-finished 23)
+      (should (string-suffix-p "建置完成\n\nCompilation finished with exit code 23\n" (buffer-string)))
+      (should-not (string-search (tf-rc-win tf-rc-file) (buffer-string))))))
+
+(ert-deftest tf-rc-build-status ()
+  "大量建置輸出後只通知主程式的完整結束碼。"
+  (dolist (pair '(("256" 256) ("3221225477" -1073741819)))
+    (tf-rc-before (tf-rc-builder "large")
+      (tf-rc-with (car pair)
+        (tf-rc-built-first)
+        (tf-rc-finished (cadr pair))
+        (should (<= (buffer-size) tf-rc-size))
+        (should (string-search "建置完成\n" (buffer-string)))
+        (should (string-search (concat tf-rc-last (number-to-string (cadr pair))) (buffer-string)))))))
+
+(defun tf-rc-build-diagnostic (cfg)
+  "啟動 CFG 並取得唯一一筆診斷，確認沒有殘留程序。"
+  (let (tf-rc-results)
+    (with-temp-buffer
+      (traceforge-run-console-start
+       (traceforge-run-console-prepare cfg tf-rc-lib)
+       (lambda (code reason) (push (list code reason) tf-rc-results)))
+      (tf-rc-wait (lambda () tf-rc-results))
+      (should (length= tf-rc-results 1))
+      (should-not (caar tf-rc-results))
+      (should-not (traceforge-run-console-live-p))
+      (should-not (get-buffer-process (current-buffer)))
+      (let ((reason (cadar tf-rc-results)))
+        (should (string-search reason (buffer-string)))
+        reason))))
+
+(ert-deftest tf-rc-build-missing-output ()
+  "建置成功但沒有主程式，不可回報程式正常結束。"
+  (let* ((cfg (tf-rc-config tf-rc-success))
+         (target (expand-file-name "no-output.exe" tf-rc-root)))
+    (setq cfg (plist-put cfg :before (tf-rc-builder tf-rc-success)))
+    (let ((reason (tf-rc-build-diagnostic (plist-put cfg :program target))))
+      (should (string-search "Compiled binary cannot be executed" reason))
+      (should (string-search "no-output.exe" reason)))))
+
+(ert-deftest tf-rc-build-launch-error ()
+  "無法啟動建置工具時，主程式不能執行。"
+  (let* ((tool (expand-file-name "not-a-builder.exe" tf-rc-root))
+         (build (plist-put (tf-rc-builder tf-rc-success) :program tool)))
+    (write-region "不是執行檔" nil tool nil 'silent)
+    (should (equal "無法啟動主程式"
+                   (tf-rc-build-diagnostic (plist-put (tf-rc-config tf-rc-success) :before build))))))
+
+(ert-deftest tf-rc-build-stop ()
+  "在建置期間停止或關閉，主程式不執行。"
+  (dolist (close '(nil t))
+    (tf-rc-before (tf-rc-builder tf-rc-hold)
+      (tf-rc-with tf-rc-success
+        (tf-rc-built-first)
+        (tf-rc-until tf-rc-build-ready)
+        (let ((child (get-buffer-process buffer)))
+          (if close (kill-buffer buffer) (traceforge-run-console-stop))
+          (should-not (process-live-p child))
+          (tf-rc-build-allow step)
+          (accept-process-output nil 0.05)
+          (should-not tf-rc-results)
+          (unless close
+            (should-not (traceforge-run-console-live-p))
+            (should-not (string-search (tf-rc-win tf-rc-file) (buffer-string)))))))))
+
+(ert-deftest tf-rc-build-stop-finished ()
+  "在建置兩條管線都已結束、尚未處理最後通知時停止，不能啟動主程式。"
+  (tf-rc-before (tf-rc-builder tf-rc-success)
+    (tf-rc-with tf-rc-success
+      (tf-rc-built-first)
+      (let ((old (get-buffer-process buffer)) held)
+        (dolist (proc (list old traceforge-run-console--errors))
+          (let ((notify (process-sentinel proc)))
+            (set-process-sentinel proc (lambda (p event) (push (list notify p event) held)))))
+        (tf-rc-wait (lambda () (and (not (process-live-p old))
+                                    (not (process-live-p traceforge-run-console--errors)) held)))
+        (traceforge-run-console-stop)
+        (dolist (args held) (apply (car args) (cdr args)))
+        (should-not tf-rc-results)
+        (should-not (traceforge-run-console-live-p))
+        (should-not (string-search (tf-rc-win tf-rc-file) (buffer-string)))))))
+
+(ert-deftest tf-rc-build-lost-runner ()
+  "在交接前移走測試副本中的執行器，主程式啟動失敗只通知一次。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rc-with tf-rc-success
+      (tf-rc-built-first)
+      (tf-rc-until tf-rc-build-ready)
+      (let* ((old (get-buffer-process buffer))
+             (path (car (process-command old)))
+             (aside (concat path ".aside"))
+             (notify (symbol-function 'traceforge-run-console--notify))
+             moved)
+        (should (file-in-directory-p path tf-rc-lab))
+        (unwind-protect
+            (cl-letf (((symbol-function 'traceforge-run-console--notify)
+                       (lambda ()
+                         (unless moved
+                           (rename-file path aside)
+                           (setq moved t))
+                         (funcall notify))))
+              (tf-rc-build-allow step)
+              (tf-rc-wait (lambda () tf-rc-results))
+              (should moved)
+              (should (length= tf-rc-results 1))
+              (should-not (caar tf-rc-results))
+              (should (string-search (cadar tf-rc-results) (buffer-string)))
+              (should-not (traceforge-run-console-live-p))
+              (should-not (get-buffer-process buffer)))
+          (when moved (rename-file aside path)))))))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

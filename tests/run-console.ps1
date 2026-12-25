@@ -68,6 +68,26 @@ function New-TestEmacs {
 }
 
 if (!$Empty -and !$ToolWindow) {
+    [IO.File]::WriteAllText("$lab/建置.py", @'
+import os, sys, time
+from pathlib import Path
+
+assert Path.cwd() == Path(__file__).parent
+assert os.environ["TF_BUILD_ONLY"] == "yes"
+assert sys.stdin.buffer.read() == b""
+print("建置就緒")
+if sys.argv[1] == "hold":
+    gate = Path(sys.argv[2])
+    deadline = time.monotonic() + 12
+    while not gate.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(99)
+        time.sleep(.01)
+if sys.argv[1] == "large":
+    sys.stdout.buffer.write((b'b' * 99 + b'\n') * 12000)
+print("建置完成")
+sys.exit(int(sys.argv[1]) if sys.argv[1].isdigit() else 0)
+'@)
     [IO.File]::WriteAllText("$project/主程式 😀.py", @'
 import ctypes, os, sys, threading, time
 from pathlib import Path
@@ -92,6 +112,12 @@ if mode == "format":
     for b in '10%\r20%\r\n\x1b[31m紅色😀\x1b[0m\r\n'.encode():
         os.write(1, bytes([b]))
         time.sleep(.022)
+if mode == "after-build":
+    assert Path.cwd() == Path(__file__).parent and "TF_BUILD_ONLY" not in os.environ
+    print("主程式就緒")
+    lines = sys.stdin.readlines()
+    assert lines == ["甲乙\n"]
+    print("已收到", lines[0].strip())
 if mode == "echo":
     for line in sys.stdin:
         print("回覆", line.strip())

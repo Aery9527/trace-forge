@@ -384,6 +384,25 @@
           (traceforge-actions-bind tf-rv-copy '("C-<f8>"))
           (should-not (local-key-binding [C-f8])))))))
 
+(ert-deftest tf-rv-building ()
+  "建置中無法送出，待送文字與復原重做紀錄在主程式啟動後仍有效。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rv-with
+      (tf-rc-built-first)
+      (tf-rc-until tf-rc-build-ready)
+      (execute-kbd-macro "abc")
+      (should-error (execute-kbd-macro [return]) :type 'user-error)
+      (should (equal "abc" (tf-rv-input)))
+      (tf-rc-build-allow step)
+      (tf-rc-until "建置完成\n")
+      (tf-rc-wait (lambda () (string-search (tf-rc-win tf-rc-file) (buffer-string))))
+      (execute-kbd-macro tf-rv-undo)
+      (should (equal "" (tf-rv-input)))
+      (execute-kbd-macro tf-rv-redo)
+      (should (equal "abc" (tf-rv-input)))
+      (execute-kbd-macro [return])
+      (tf-rc-until "回覆 abc\n"))))
+
 (defun tf-rv-run ()
   "在隔離主視窗驗證 Run 操作介面。"
   (prefer-coding-system 'utf-8)

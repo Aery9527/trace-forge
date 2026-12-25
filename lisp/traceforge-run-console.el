@@ -10,6 +10,7 @@
 (defvar-local traceforge-run-console--process nil "目前執行器。")
 (defvar-local traceforge-run-console--errors nil "專用的執行結果管線。")
 (defvar-local traceforge-run-console--callback nil "自行結束時通知呼叫端。")
+(defvar-local traceforge-run-console--next nil "建置成功後才啟動的主程式請求。")
 (defvar-local traceforge-run-console--sent 0 "已送出的輸入位元組數。")
 (defvar-local traceforge-run-console--closed nil "是否已送出檔案結尾。")
 
@@ -35,11 +36,11 @@
           exe))
     (error (user-error "%s。請執行 native/install-runner.ps1" (error-message-string err)))))
 
-(defun traceforge-run-console--path (path directory)
-  "檢查 PATH 是否為可用的本機目錄或程式。DIRECTORY 非空時檢查目錄。"
+(defun traceforge-run-console--path (path directory &optional pending)
+  "檢查本機 PATH。DIRECTORY 表示目錄，PENDING 表示延後核對主程式檔案。"
   (unless (and (traceforge-run-console--local-p path)
                (if directory (file-directory-p path)
-                 (and (string-suffix-p ".exe" path t) (file-regular-p path))))
+                 (and (string-suffix-p ".exe" path t) (or pending (file-regular-p path)))))
     (user-error "執行路徑無效 %s" path))
   (subst-char-in-string ?/ ?\\ (expand-file-name path)))
 
@@ -63,14 +64,24 @@
       (concat "\"" (string-replace "\"" "\\\"" arg) "\"")
     arg))
 
-(defun traceforge-run-console-prepare (config source)
-  "依 CONFIG 和工作台 Lisp 目錄 SOURCE 準備一次執行，不改變目前程序。"
-  (let* ((program (traceforge-run-console--path (plist-get config :program) nil))
+(defun traceforge-run-console--stage (config helper pending)
+  "用 CONFIG 和 HELPER 準備一個階段。PENDING 表示主程式須等建置後才檢查是否存在。"
+  (let* ((program (traceforge-run-console--path (plist-get config :program) nil pending))
          (directory (traceforge-run-console--path (plist-get config :directory) t))
          (args (plist-get config :arguments))
          (packet (traceforge-run-console--packet (list program directory) (plist-get config :environment) args))
          (line (mapconcat #'traceforge-run-console--display-argument (cons program args) " ")))
-    (list :helper (traceforge-run-console--helper source) :packet packet :line line)))
+    (list :helper helper :program program :packet packet :line line)))
+
+(defun traceforge-run-console-prepare (config source)
+  "依 CONFIG 和工作台 Lisp 目錄 SOURCE 準備一次執行，不改變目前程序。"
+  (let* ((before (plist-get config :before))
+         (helper (traceforge-run-console--helper source))
+         (main (traceforge-run-console--stage config helper before)))
+    (when (plist-get before :before) (user-error "不支援巢狀建置"))
+    (if before
+        (plist-put (traceforge-run-console--stage before helper nil) :next main)
+      main)))
 
 (defun traceforge-run-console--environment ()
   "沿用初始環境，排除啟動器參數和 Emacs 新增的顯示位置。"
@@ -118,17 +129,21 @@
       (when (eq proc traceforge-run-console--process)
         (traceforge-run-console--output proc text)))))
 
-(defun traceforge-run-console--release ()
-  "先解除通知，再關閉執行器與結果管線，保留緩衝區內容。"
+(defun traceforge-run-console--disconnect ()
+  "解除目前執行器和結果管線的通知並關閉，保留整次執行的回呼。"
   (let ((processes (list traceforge-run-console--process traceforge-run-console--errors)))
-    (setq traceforge-run-console--process nil traceforge-run-console--errors nil
-          traceforge-run-console--callback nil)
-    (remove-hook 'kill-buffer-hook #'traceforge-run-console--release t)
+    (setq traceforge-run-console--process nil traceforge-run-console--errors nil)
     (dolist (proc processes)
       (when proc
         (set-process-buffer proc nil)
         (set-process-sentinel proc #'ignore)
         (delete-process proc)))))
+
+(defun traceforge-run-console--release ()
+  "取消後續執行與通知，關閉管線並保留緩衝區內容。"
+  (setq traceforge-run-console--callback nil traceforge-run-console--next nil)
+  (remove-hook 'kill-buffer-hook #'traceforge-run-console--release t)
+  (traceforge-run-console--disconnect))
 
 (defun traceforge-run-console--finish (message)
   "在最後一筆輸出後顯示 MESSAGE，結束本次執行。"
@@ -137,16 +152,36 @@
     (traceforge-run-console--release)
     (setq buffer-read-only t)))
 
+(defun traceforge-run-console--complete (code reason)
+  "顯示最後的 CODE 或 REASON，清理後再通知一次。"
+  (let ((callback traceforge-run-console--callback))
+    (traceforge-run-console--finish
+     (cond (reason reason)
+           (traceforge-run-console--next (format "Compilation finished with exit code %d" code))
+           (t (traceforge-run-console--status code))))
+    (funcall callback code reason)))
+
+(defun traceforge-run-console--advance ()
+  "建置成功後接續主程式。交接失敗時將診斷交回呼叫端。"
+  (let* ((request traceforge-run-console--next)
+         (program (plist-get request :program))
+         (failure (condition-case err
+                      (if (file-regular-p program)
+                          (progn (traceforge-run-console--launch request) nil)
+                        (concat "Compiled binary cannot be executed\n" program))
+                    ((error quit) (error-message-string err)))))
+    (when failure (traceforge-run-console--complete nil failure))))
+
 (defun traceforge-run-console--notify ()
-  "處理執行器唯一的最後回報，輸出與資源處理完成後才通知。"
-  (let* ((callback traceforge-run-console--callback)
-         (report (process-get traceforge-run-console--errors 'report))
+  "兩條管線都已結束時，依本階段的回報決定是否繼續。"
+  (let* ((report (process-get traceforge-run-console--errors 'report))
          (code (traceforge-run-console--code report))
          (reason (unless code
                    (if (or (not report) (string-blank-p report) (string-search "EXIT=" report))
                        "執行器沒有傳回有效的結束碼" (string-trim report)))))
-    (traceforge-run-console--finish (or reason (traceforge-run-console--status code)))
-    (funcall callback code reason)))
+    (if (and traceforge-run-console--next (eql code 0))
+        (traceforge-run-console--advance)
+      (traceforge-run-console--complete code reason))))
 
 (defun traceforge-run-console--sentinel (proc _event)
   "等 PROC 及相對應的另一條管線都關閉後再收尾。"
@@ -169,6 +204,7 @@
 
 (defun traceforge-run-console--input ()
   "取得目前仍可接收輸入的程序。"
+  (when traceforge-run-console--next (user-error "建置中，請等主程式啟動後再送出輸入"))
   (unless (and (not traceforge-run-console--closed)
                (traceforge-run-console-live-p)
                (process-live-p traceforge-run-console--process))
@@ -226,23 +262,43 @@
   "只在 PIPE 保存回報的 TEXT，等候完整結果。"
   (process-put pipe 'report (concat (process-get pipe 'report) text)))
 
+(defun traceforge-run-console--runner (helper pipe)
+  "以 PIPE 接收 HELPER 的報告，為啟動封包與輸入預留空間。"
+  (let ((w32-pipe-buffer-size (+ 4 traceforge-run-console--packet-limit traceforge-run-console--input-limit)))
+    (make-process :name "程式執行" :command (list helper) :buffer nil
+                  :connection-type 'pipe :coding '(utf-8-dos . binary) :noquery t
+                  :filter #'traceforge-run-console--receive
+                  :stderr pipe :sentinel #'traceforge-run-console--sentinel)))
+
 (defun traceforge-run-console--connect (helper)
-  "從 HELPER 所在目錄開啟管線，為啟動封包和全部輸入預留空間。"
-  (let ((default-directory (file-name-directory helper))
-        (process-environment (traceforge-run-console--environment)))
-    (setq traceforge-run-console--errors
-          (make-pipe-process :name "執行回報" :buffer nil :coding 'utf-8-unix :noquery t
-                             :filter #'traceforge-run-console--result
-                             :sentinel #'traceforge-run-console--sentinel))
-    (let ((w32-pipe-buffer-size (+ 4 traceforge-run-console--packet-limit traceforge-run-console--input-limit)))
-      (setq traceforge-run-console--process
-            (make-process :name "程式執行" :command (list helper) :buffer (current-buffer)
-                          :connection-type 'pipe :coding '(utf-8-dos . binary) :noquery t
-                          :filter #'traceforge-run-console--receive
-                          :stderr traceforge-run-console--errors
-                          :sentinel #'traceforge-run-console--sentinel)))
-    (dolist (proc (list traceforge-run-console--process traceforge-run-console--errors))
-      (process-put proc 'owner (current-buffer)))))
+  "建立 HELPER 的兩條新管線，成功後才取代舊管線並還原待送文字的起點。"
+  (let* ((default-directory (file-name-directory helper))
+         (process-environment (traceforge-run-console--environment))
+         (start (if traceforge-run-console--process
+                    (marker-position (process-mark traceforge-run-console--process))
+                  (point-min)))
+         (pipe (make-pipe-process :name "執行回報" :buffer nil :coding 'utf-8-unix :noquery t
+                                  :filter #'traceforge-run-console--result
+                                  :sentinel #'traceforge-run-console--sentinel))
+         proc)
+    (unwind-protect
+        (setq proc (traceforge-run-console--runner helper pipe))
+      (unless proc (delete-process pipe)))
+    (traceforge-run-console--disconnect)
+    (setq traceforge-run-console--errors pipe traceforge-run-console--process proc)
+    (process-put proc 'owner (current-buffer))
+    (process-put pipe 'owner (current-buffer))
+    (set-process-buffer proc (current-buffer))
+    (set-marker (process-mark proc) start)))
+
+(defun traceforge-run-console--launch (request)
+  "顯示本階段命令，送出 REQUEST。建置不接收使用者輸入。"
+  (traceforge-run-console--connect (plist-get request :helper))
+  (let ((prefix (if traceforge-run-console--next "\n" "")))
+    (setq traceforge-run-console--next (plist-get request :next))
+    (traceforge-run-console--output traceforge-run-console--process (concat prefix (plist-get request :line) "\n")))
+  (process-send-string traceforge-run-console--process (plist-get request :packet))
+  (when traceforge-run-console--next (process-send-eof traceforge-run-console--process)))
 
 (defun traceforge-run-console-start (request callback)
   "在空白緩衝區啟動已準備的 REQUEST，自行結束時以結束碼和診斷呼叫 CALLBACK。"
@@ -251,10 +307,7 @@
   (traceforge-run-console--initialize)
   (setq traceforge-run-console--callback callback)
   (condition-case err
-      (progn
-        (traceforge-run-console--connect (plist-get request :helper))
-        (traceforge-run-console--output traceforge-run-console--process (concat (plist-get request :line) "\n"))
-        (process-send-string traceforge-run-console--process (plist-get request :packet)))
+      (traceforge-run-console--launch request)
     ((error quit)
      (traceforge-run-console--release)
      (signal (car err) (cdr err)))))

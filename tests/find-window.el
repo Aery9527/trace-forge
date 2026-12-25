@@ -1,6 +1,7 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-find-window.md -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'traceforge-find-window)
+(require 'traceforge-run)
 (require 'traceforge-appearance)
 
 (defconst tf-fw-id "ActivateFindToolWindow" "Find 的動作識別碼。")
@@ -2335,6 +2336,92 @@
               (traceforge-find-window-mode -1)
               (should (= 4 calls)))
           (remove-hook 'traceforge-find-window-reset-hook listen))))))
+
+(defmacro tf-fw-with-run (&rest body)
+  "同時啟用 Find 與 Run，只記錄執行要求，不啟動程式。"
+  (declare (indent 0))
+  `(tf-fw-search
+     (traceforge-run-mode 1)
+     (unwind-protect
+         (let ((traceforge-run--file file) requests)
+           (cl-letf (((symbol-function 'traceforge-run--request)
+                      (lambda (target rerun) (push (list target rerun) requests))))
+             ,@body))
+       (traceforge-run-mode -1))))
+
+(ert-deftest tf-find-window-run-context ()
+  "樹和預覽各自重查，回到編輯區才能重跑。"
+  (tf-fw-with-run
+    (tf-fw-show)
+    (dolist (buffer (list traceforge-find-window--tree traceforge-find-window--preview))
+      (select-window (get-buffer-window buffer))
+      (let ((old tf-fw-job))
+        (tf-fw-key tf-fw-run-key)
+        (should (equal (list (eq old tf-fw-job) requests) '(nil nil)))))
+    (let ((old tf-fw-job))
+      (traceforge-workbench-focus)
+      (tf-fw-key tf-fw-run-key)
+      (should (eq old tf-fw-job))
+      (should (equal requests (list (list file t)))))))
+
+(ert-deftest tf-find-window-run-action ()
+  "動作表直接執行 Rerun 也依所在窗格處理。"
+  (tf-fw-with-run
+    (tf-fw-show)
+    (let ((old tf-fw-job))
+      (traceforge-actions-execute "Rerun")
+      (should-not (eq tf-fw-job old))
+      (should-not requests))
+    (traceforge-workbench-focus)
+    (traceforge-actions-execute "Rerun")
+    (should (equal requests (list (list file t))))))
+
+(ert-deftest tf-find-window-run-empty ()
+  "空白頁不可重跑程式，沒有執行分頁時結果樹仍可重查。"
+  (tf-fw-with-run
+    (tf-fw-key)
+    (should (eq (current-buffer) traceforge-find-window--page))
+    (tf-fw-key tf-fw-run-key)
+    (should-not (or requests tf-fw-job))
+    (tf-fw-show)
+    (let ((traceforge-run--file nil) (old tf-fw-job))
+      (tf-fw-key tf-fw-run-key)
+      (should-not (eq old tf-fw-job)))))
+
+(ert-deftest tf-find-window-run-external ()
+  "外部重查可用、不可用或失敗都不會執行程式。"
+  (tf-fw-with-run
+    (let (tf-fw-ex-calls)
+      (tf-fw-ex-show t)
+      (tf-fw-key tf-fw-run-key)
+      (should-not (or requests tf-fw-ex-calls tf-fw-job))
+      (tf-fw-ex-show)
+      (tf-fw-key tf-fw-run-key)
+      (should (equal tf-fw-ex-calls '(rerun)))
+      (setf (traceforge-find-source-rerun traceforge-find-window--source)
+            (lambda () (user-error "原分頁已關閉")))
+      (should (equal "原分頁已關閉" (error-message-string (should-error (tf-fw-key tf-fw-run-key)
+                                                                   :type 'user-error))))
+      (should-not requests))))
+
+(ert-deftest tf-find-window-run-keymap ()
+  "改鍵後只用新鍵，解除後仍可從按鈕重查。"
+  (tf-fw-with-run
+    (tf-fw-show)
+    (traceforge-actions-copy tf-fw-profile)
+    (let ((key "C-<f9>") (old tf-fw-job))
+      (traceforge-actions-bind "Rerun" (list key))
+      (tf-fw-key tf-fw-run-key)
+      (should (eq tf-fw-job old))
+      (tf-fw-key key)
+      (should-not (eq tf-fw-job old)))
+    (traceforge-actions-bind "Rerun" nil)
+    (let ((old tf-fw-job))
+      (tf-fw-key tf-fw-run-key)
+      (should (eq tf-fw-job old))
+      (tf-fw-press tf-fw-run-label)
+      (should-not (eq tf-fw-job old))
+      (should-not requests))))
 
 (defun tf-find-window-run ()
   "在 Windows GUI 執行 Find 工具窗測試，將結果寫入指定檔案。"

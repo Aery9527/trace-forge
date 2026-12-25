@@ -361,6 +361,14 @@
           (when-let* ((run (traceforge-find-source-rerun source))) (funcall run))
         (traceforge-find-window--search (car source) (cdr source) t)))))
 
+(defun traceforge-find-window-rerun-here ()
+  "若目前緩衝區屬於 Find，處理重查並回傳 t，即使沒有可重查的來源。"
+  (cond
+   ((eq (current-buffer) traceforge-find-window--page) t)
+   ((memq (current-buffer) (list traceforge-find-window--tree traceforge-find-window--preview))
+    (traceforge-find-window--rerun)
+    t)))
+
 (defvar traceforge-find-window--preview-timer nil "等待選取穩定後更新預覽的計時器。")
 
 (defun traceforge-find-window--cancel-preview ()

@@ -9,6 +9,7 @@
 
 (defvar traceforge-run-directory nil "工作台提供的 Lisp 原始碼目錄。")
 (defvar traceforge-run-mode)
+(declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
 (declare-function traceforge-run-python-configuration "traceforge-run-python" (root file))
 (declare-function traceforge-run-console-prepare "traceforge-run-console" (config source))
 (declare-function traceforge-run-console-start "traceforge-run-console" (request callback))
@@ -282,10 +283,12 @@
   (traceforge-run--request (traceforge-run--current) nil))
 
 (defun traceforge-run-rerun ()
-  "重跑目前執行分頁的檔案。"
+  "在 Find 工具窗內重查，其他位置重跑目前執行分頁的檔案。"
   (interactive)
-  (unless traceforge-run--file (user-error "目前沒有可重跑的分頁"))
-  (traceforge-run--request traceforge-run--file t))
+  (unless (and (fboundp 'traceforge-find-window-rerun-here)
+               (traceforge-find-window-rerun-here))
+    (unless traceforge-run--file (user-error "目前沒有可重跑的分頁"))
+    (traceforge-run--request traceforge-run--file t)))
 
 (defconst traceforge-run--actions
   `(("Run" traceforge-run-start "S-<f10>" global)

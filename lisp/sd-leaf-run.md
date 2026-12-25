@@ -3,6 +3,7 @@
 - `parts`:
 - `depends`:
     - [動作與快捷鍵](sd-leaf-actions.md): 登記執行、重跑、停止與切換工具窗的動作。
+    - [Find 工具窗](sd-leaf-find-window.md): 若已載入，先判斷 Rerun 是否由目前的 Find 窗格處理。
     - [工作台](sd-leaf-workbench.md): 取得專案和中央檔案，切換下方窗格並監聽停用。
     - [專案信任提示](sd-leaf-trust-ui.md): 取得本次信任識別子並接收變更通知。
     - [專案信任選擇](sd-leaf-trust.md): 重新讀取適用於目前專案的信任選擇。
@@ -44,9 +45,11 @@ flowchart TD
 | --- | --- | --- |
 | Run | Shift+F10 | `start` 使用上次成功啟動的檔案，沒有紀錄時取中央編輯區檔案。 |
 | RunClass | Ctrl+Shift+F10 | `current` 只在編輯區使用，執行目前檔案。 |
-| Rerun | Ctrl+F5 | `rerun` 只重跑現有分頁。無分頁時不可重跑。 |
+| Rerun | Ctrl+F5 | `rerun` 在 Find 內交由 Find 處理。其他位置只重跑現有執行分頁，無分頁時不可重跑。 |
 | Stop | Ctrl+F2 | `stop` 直接停止正在執行的程序，保留輸出。 |
 | ActivateRunToolWindow | Alt+4 | `toggle` 顯示並聚焦，已聚焦則收合。沒有結果時顯示操作提示。 |
+
+Rerun 依目前緩衝區分派，包含改鍵和動作搜尋。只在 *Find 工具窗* 已提供 `traceforge-find-window-rerun-here` 時呼叫，不主動載入。結果樹或預覽重查，空白頁或來源不支援重查時不動作。重查失敗直接回報，不改為執行程式。
 
 除 RunClass 外均為全域動作。沿用工作台的 Shift+Esc 收合工具窗，收合不停止程序。PyCharm 的 RunContentDescriptor 預設不要求自動聚焦，RunContentManagerImpl 仍會考慮當時是否有焦點。此處執行後保留原窗格的焦點，從 Run 分頁重跑時仍停留在 Run。若原窗格已被移除，改回編輯區。分頁的關閉、收合與回編輯區操作只影響自己的窗格。關閉分頁保留上次執行的檔案，檔案已刪除時提示錯誤，不退回目前檔案。離開信任期間或停用模式時清除紀錄。
 

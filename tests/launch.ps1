@@ -58,7 +58,7 @@ function Initialize-LaunchFixture {
                           'traceforge-python-workspace.el','traceforge-python-lsp.el',
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
-                          'traceforge-code.el','traceforge-maven.el') {
+                          'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
@@ -391,6 +391,33 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     }
 }
 $settings = Join-Path $local 'TraceForge/settings.json'
+# 核對工作台保留終端入口，但啟動不建立工作階段。
+function Assert-TerminalEntry($View, [bool]$Custom) {
+    $terminal = $View.terminal
+    if (!$terminal.entry -or !$terminal.late -or [bool]$terminal.default -eq $Custom -or
+        [bool]$terminal.custom -ne $Custom) { throw "終端入口或載入狀態不符 $terminal" }
+    Assert-SamePath $terminal.source (Join-Path $temp 'lisp')
+}
+
+Test-LaunchCase '安全預覽保留終端機預設鍵，但延後載入操作介面和工作階段' {
+    Assert-TerminalEntry (Read-LaunchWindow $fromFile) $false
+    Assert-TerminalEntry (Read-LaunchWindow @('-NoPlugins')) $false
+    Assert-TerminalEntry (Read-LaunchWindow ($fromFile + '-NoLsp')) $false
+}
+Test-LaunchCase '信任專案後還原終端機的個人鍵位，不自動開啟' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateTerminalToolWindow","C-k C-t"]]]]]}'
+    try {
+        Set-LaunchChoice $workspace 'trusted'
+        Assert-TerminalEntry (Read-LaunchWindow $fromFile) $false
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow ($fromFile + '-NoPlugins' + '-NoLsp')
+        if ($view.diagnostic) { throw $view.diagnostic }
+        Assert-TerminalEntry $view $true
+    } finally {
+        [IO.File]::Delete($settings)
+        Set-LaunchChoice $workspace 'preview'
+    }
+}
 Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供鍵位' {
     $flags = @('-NoPlugins','-NoLsp')
     $editor = Read-LaunchWindow ($flags + $fromFile)
@@ -950,10 +977,10 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
                'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp',
-               'lsp-query','navigation','locations','usages','code','maven')
+               'lsp-query','navigation','locations','usages','code','maven','terminal')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
-$lastCore = Join-Path $sourceDir 'traceforge-maven.el'
+$lastCore = Join-Path $sourceDir 'traceforge-terminal.el'
 
 # 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
 function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
@@ -1194,7 +1221,7 @@ Test-LaunchCache 'Java 只載入專屬模組與共用模組，沒有安裝服務
         $state.workspace -or $state.server -or $state.node -or $state.pythonChecks.Count -or
         $state.pythonServer -or $state.pythonWorkspace -or $state.javaChecks.Count -ne 1 -or
         $state.javaProcess -or $state.javaProblem -notlike '*install-jdtls.ps1*' -or
-        $view.core.files.Count -ne 24 -or $view.core.compiled -ne 24) {
+        $view.core.files.Count -ne $coreNames.Count -or $view.core.compiled -ne $coreNames.Count) {
         throw "Java 自動檢查狀態錯誤 $state"
     }
     Assert-SamePath $state.javaChecks[0] (Join-Path $suite 'check-java-workspace.ps1')
@@ -1232,8 +1259,8 @@ Test-LaunchCache '載入 Python 及檢查腳本，不載入 Go 服務或增加�
     $state = $view.lsp
     if ($view.mode -ne 'python-mode' -or !$state.eglot -or $state.checks.Count -or
         $state.workspace -or $state.server -or $state.node -or $state.pythonChecks.Count -ne 1 -or
-        $state.pythonProblem -notlike '*TRACEFORGE_NODE*' -or $view.core.files.Count -ne 24 -or
-        $view.core.compiled -ne 24) { throw "Python 自動檢查狀態錯誤 $state" }
+        $state.pythonProblem -notlike '*TRACEFORGE_NODE*' -or $view.core.files.Count -ne $coreNames.Count -or
+        $view.core.compiled -ne $coreNames.Count) { throw "Python 自動檢查狀態錯誤 $state" }
     Assert-NoJavaService $state
     Assert-SamePath $state.pythonChecks[0] (Join-Path $suite 'check-python-workspace.ps1')
     Assert-SamePath $state.pythonServer (Join-Path $sourceDir 'traceforge-python-lsp.el')
@@ -1312,7 +1339,7 @@ Test-LaunchCache '延後載入的 Go 模組損壞時仍可編輯且只提示一�
 }
 
 # 只暫時改名本次測試建立的副本，確認兩類缺檔顯示不同結果。
-foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el','traceforge-maven.el') {
+foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el','traceforge-maven.el','traceforge-terminal.el') {
     Test-LaunchCache "缺少 $moduleName 時依模組角色回報" {
         $null = Copy-LaunchGoMode
         Set-LaunchChoice $workspace 'trusted'

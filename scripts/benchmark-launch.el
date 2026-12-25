@@ -25,6 +25,14 @@
          (eq (car (traceforge-trust-choice traceforge-project-root)) 'preview)
          (consp header) (stringp (car header)) (string-search "Safe mode" (car header)) t)))
 
+(defun traceforge-benchmark-terminal-p ()
+  "核對終端機的預設鍵位與延後載入狀態。"
+  (and (bound-and-true-p traceforge-terminal-mode)
+       (eq (key-binding (kbd "M-<f12>")) 'traceforge-terminal-toggle)
+       (not (featurep 'traceforge-terminal-session))
+       (not (featurep 'traceforge-terminal-view))
+       (not (featurep 'eat))))
+
 (defun traceforge-benchmark-go-p ()
   "確認文字檔啟動時導覽鍵位和協調器已就緒，Go 套件主檔及語言服務未載入。"
   (and (autoloadp (symbol-function 'go-mode))
@@ -53,6 +61,7 @@
            (end (concat report ".ack"))
            (summary (list :pid (emacs-pid) :gui window-system
                           :preview (traceforge-benchmark-preview-p) :go (traceforge-benchmark-go-p)
+                          :terminal (traceforge-benchmark-terminal-p)
                           :windows (length (window-list nil 'no-minibuffer))
                           :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)

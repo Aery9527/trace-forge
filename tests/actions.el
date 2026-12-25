@@ -685,6 +685,12 @@
   (should (equal (traceforge-actions-key-name "C-M-l") "Ctrl+Alt+L"))
   (should (equal (traceforge-actions-name "ReformatCode.Unknown") "ReformatCode.Unknown")))
 
+(ert-deftest tf-actions-imports-name ()
+  "整理匯入使用選單名稱和 Windows 鍵位，不影響未知的動作識別碼。"
+  (should (equal (traceforge-actions-name "OptimizeImports") "Optimize Imports"))
+  (should (equal (traceforge-actions-key-name "C-M-o") "Ctrl+Alt+O"))
+  (should (equal (traceforge-actions-name "OptimizeImports.Unknown") "OptimizeImports.Unknown")))
+
 (ert-deftest tf-actions-code-names ()
   "用法、實作和型別宣告的完整名稱與鍵位標籤。"
   (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")

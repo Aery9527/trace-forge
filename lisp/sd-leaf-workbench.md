@@ -52,7 +52,7 @@ Project 支援目錄展開和收合、上下鍵選取、Enter 和雙擊開檔。
 隱藏原生選單列，由頂欄的主選單按鈕開啟選單。保留縮放與關閉視窗的操作。若已註冊 ShowSettings，在 File 選單和頂欄的齒輪提供 Settings 入口，兩者都透過動作表開啟。專案樹本身處理 Enter 和 Escape，其他共用操作由動作表處理。
 View 的 Tool Windows 子選單依序列出已登記的 Project、Find 和 Problems，顯示目前快捷鍵，並從動作表執行。Project 不再直接列在 View 下。
 View 在最近檔案入口前依序列出已註冊的 Quick Documentation、Parameter Info 和 Error Description，顯示目前第一組快捷鍵並由動作表檢查情境。主選單在 File 與 View 之間加入 Edit，透過 Find Usages 子選單依序提供 Find Usages 和 Show Usages。Navigate 依序列出 Back、Forward、Next Highlighted Error、Previous Highlighted Error、Declaration or Usages（`GotoDeclaration`）、Implementation(s) 和 Type Declaration。兩組選單只顯示已註冊的動作，空群組不顯示。執行時由動作表檢查情境。沒有歷史時尚未灰化返回與前進。
-在 Navigate 與 Tools 之間的 Code 選單，依序列出 Code Completion → Basic（`CodeCompletion`）及 Reformat Code（`ReformatCode`）。兩者依各自的註冊狀態顯示，沿用目前鍵位與編輯區情境。兩者都未註冊時隱藏 Code。
+在 Navigate 與 Tools 之間的 Code 選單，依序列出 Code Completion → Basic（`CodeCompletion`）、Reformat Code（`ReformatCode`）及 Optimize Imports（`OptimizeImports`）。各項依註冊狀態顯示，沿用目前鍵位與編輯區情境。三項都未註冊時隱藏 Code。
 若已註冊 `RenameElement`，在 Code 之後、Tools 之前提供 Refactor → Rename…，顯示目前鍵位並由動作表檢查編輯區情境。
 在中央檔案分頁正文按右鍵，`traceforge-workbench-context-menu` 先聚焦該窗格。點在有效選區內（含起點、不含終點）保留原方向與游標；其餘位置取消選區並移到點擊處，行尾後空白對應行尾。顯示前要求重繪。取消選單保留點選後狀態，不改文字。分頁列、標頭、邊緣、狀態列、工具窗與非工作台分頁沿用原本的事件處理。
 右鍵選單依序提供已註冊的 Show Context Actions、Cut、Copy、Paste，第一項與其後的編輯動作之間有分隔線。唯讀分頁停用 Cut 和 Paste。沿用動作表的名稱、第一組快捷鍵及執行情境。沒有服務時由快速修正動作提示原因。顯示期間若窗格、分頁、游標、有效選區或文字序號改變，拒絕執行並提示。

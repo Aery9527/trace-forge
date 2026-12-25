@@ -495,6 +495,41 @@
         (traceforge-actions-restore saved))
       (should-not (assoc "Code" (tf-wb-groups))))))
 
+(ert-deftest tf-workbench-imports-menu ()
+  "整理匯入與補全依註冊狀態分別顯示，選單沿用自訂鍵位。"
+  (tf-workspace t
+    (let ((id "OptimizeImports") (basic "CodeCompletion") (format-id "ReformatCode") (labels '("Code" "Optimize Imports"))
+          (saved (traceforge-actions-snapshot)) called)
+      (should-not (assoc "Code" (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register id (lambda () (interactive) (setq called (selected-window)))
+                                         '(:context editor :keys ("C-M-o")))
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups)))) '("Optimize Imports")))
+            (should (equal (tf-wb-hint labels) "Ctrl+Alt+O"))
+            (traceforge-actions-register basic #'ignore nil)
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups))))
+                           '("Code Completion" "Optimize Imports")))
+            (traceforge-actions-register format-id #'ignore nil)
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups))))
+                           '("Code Completion" "Reformat Code" "Optimize Imports")))
+            (traceforge-actions-unregister format-id)
+            (traceforge-actions-copy "整理匯入選單")
+            (traceforge-actions-bind id '("C-k C-j"))
+            (should (equal (tf-wb-hint labels) "Ctrl+K, Ctrl+J"))
+            (traceforge-actions-bind id nil)
+            (should (equal (tf-wb-hint labels) ""))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu labels))))
+              (traceforge-workbench-menu))
+            (should (eq called (traceforge-workbench-editor-window)))
+            (traceforge-actions-unregister id)
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups)))) '("Code Completion"))))
+        (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))
+        (when (assoc format-id (traceforge-actions-catalog)) (traceforge-actions-unregister format-id))
+        (when (assoc basic (traceforge-actions-catalog)) (traceforge-actions-unregister basic))
+        (traceforge-actions-restore saved))
+      (should-not (assoc "Code" (tf-wb-groups))))))
+
 (ert-deftest tf-workbench-completion-menu ()
   "只有已註冊時提供巢狀補全入口，顯示個人方案並派發至目前編輯區。"
   (tf-workspace t

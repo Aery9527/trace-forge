@@ -847,6 +847,255 @@
     (tf-code-reply tf-code-reformat-edit)
     (should (equal (buffer-string) tf-code-text))))
 
+(defconst tf-code-imports-id "OptimizeImports" "工作台的整理匯入動作。")
+(defconst tf-code-imports-key "C-M-o" "編輯區整理匯入的預設鍵位。")
+(defconst tf-code-imports-action '(:title "整理" :kind "source.organizeImports" :data (:id 3))
+  "需要解析的整理動作。")
+
+(ert-deftest tf-code-imports-keys ()
+  "三方案均在編輯區生效，可解綁、改綁和停用。"
+  (tf-code
+    (let ((id tf-code-imports-id) (key (kbd tf-code-imports-key)))
+      (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor))
+      (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+        (traceforge-actions-select profile)
+        (should (equal (traceforge-actions-keys id) (list tf-code-imports-key)))
+        (should (eq (key-binding key) #'traceforge-code-optimize-imports)))
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind id nil)
+      (should-not (eq (key-binding key) #'traceforge-code-optimize-imports))
+      (traceforge-actions-bind id '("C-k C-j"))
+      (should-not (eq (key-binding key) #'traceforge-code-optimize-imports))
+      (should (eq (key-binding (kbd "C-k C-j")) #'traceforge-code-optimize-imports))
+      (traceforge-code-mode -1)
+      (should-not (assoc id (traceforge-actions-catalog)))
+      (should-error (traceforge-code-optimize-imports) :type 'user-error))))
+
+(ert-deftest tf-code-imports-project ()
+  "專案樹不提供編輯分頁的整理匯入動作。"
+  (tf-code
+    (should (assoc tf-code-imports-id (traceforge-actions-catalog)))
+    (traceforge-workbench-project)
+    (should-not (eq (key-binding (kbd tf-code-imports-key)) #'traceforge-code-optimize-imports))
+    (should-not (traceforge-actions-available-p tf-code-imports-id))
+    (should-error (traceforge-actions-execute tf-code-imports-id) :type 'user-error)
+    (should-not tf-code-requests)))
+
+(ert-deftest tf-code-imports-00-lazy ()
+  "啟用時不載入。Python 只載入主模組，Go 與 Java 先後補載檢查。"
+  (tf-code-formatting
+    (let* ((features '(traceforge-optimize-imports traceforge-imports-go traceforge-imports-java))
+           (files (mapcar (lambda (name) (expand-file-name (format "%s.el" name) traceforge-lsp-directory))
+                          features))
+           (paths nil)
+           (after-load-functions
+            (cons (lambda (path) (when (member path files) (push path paths))) after-load-functions)))
+      (should-not (seq-some #'featurep features))
+      (dolist (mode '(python-mode go-mode java-mode))
+        (setq-local major-mode mode)
+        (dotimes (_ 2)
+          (execute-kbd-macro (kbd tf-code-imports-key))
+          (should (eq (cadar tf-code-requests) :textDocument/codeAction))
+          (tf-code-reply []))
+        (should (equal (reverse paths)
+                       (seq-take files (pcase mode ('python-mode 1) ('go-mode 2) (_ 3)))))))))
+
+(ert-deftest tf-code-imports-deps ()
+  "已載入主模組時仍依語言要求對應檢查，不載入其他操作。"
+  (tf-code
+    (dolist (major-mode '(go-mode python-mode java-mode))
+      (let ((check (pcase major-mode
+                     ('go-mode '(traceforge-imports-go))
+                     ('java-mode '(traceforge-imports-java))))
+            loaded)
+        (cl-letf (((symbol-function 'traceforge-code--load) (lambda (name) (push name loaded)))
+                  ((symbol-function 'traceforge-optimize-imports-start) (lambda () (push 'start loaded))))
+          (traceforge-code-optimize-imports)
+          (should (equal (nreverse loaded)
+                         (append tf-code-edit-deps check '(traceforge-optimize-imports start)))))))))
+
+(ert-deftest tf-code-imports-load-error ()
+  "檢查模組無法載入，顯示原因且不保留操作。"
+  (tf-code-formatting
+    (setq-local major-mode 'java-mode)
+    (let ((load-fn (symbol-function 'traceforge-code--load)))
+      (cl-letf (((symbol-function 'traceforge-code--load)
+                 (lambda (name)
+                   (if (eq name 'traceforge-imports-java) (error "無法載入 Java 匯入檢查")
+                     (funcall load-fn name)))))
+        (let ((err (should-error (traceforge-code-optimize-imports))))
+          (should (string-search "無法載入 Java 匯入檢查" (error-message-string err))))))
+    (should-not tf-code-requests)
+    (should-not (traceforge-lsp-query-active-p))
+    (traceforge-edit-targets-release (traceforge-edit-targets-begin))))
+
+(defun tf-code-imports-search ()
+  "在動作搜尋中依名稱執行整理匯入。"
+  (traceforge-search-mode 1)
+  (execute-kbd-macro (kbd "C-S-a"))
+  (should (eq (current-buffer) traceforge-search--query))
+  (erase-buffer)
+  (insert "Optimize Imports")
+  (let ((until (+ (float-time) 5)))
+    (while (and traceforge-search--timer (< (float-time) until)) (read-event nil nil 0.02))
+    (should-not traceforge-search--timer))
+  (execute-kbd-macro [return]))
+
+(defun tf-code-imports-menu ()
+  "從 Code 主選單選取整理匯入。"
+  (cl-letf (((symbol-function 'x-popup-menu)
+             (lambda (_ menu) (tf-code-menu-path menu '("Code" "Optimize Imports")))))
+    (traceforge-workbench-menu)))
+
+(defun tf-code-imports-reply (start end text)
+  "回覆將 START 到 END 替換成 TEXT 的建議。"
+  (let* ((edit (list :range (eglot-region-range start end) :newText text))
+         (doc (list :textDocument (list :uri (eglot-path-to-uri buffer-file-name)) :edits (vector edit)))
+         (action (append tf-code-imports-action (list :edit (list :documentChanges (vector doc))))))
+    (tf-code-reply (vector action))))
+
+(defun tf-code-imports-selection (command mouse)
+  "使用 COMMAND 整理全文，保留 MOUSE 或鍵盤建立的選區方向與草稿。"
+  (setq-local major-mode 'java-mode)
+  (erase-buffer)
+  (insert "class Main { ArrayList<String> items; }\n// ")
+  (tf-code-fix-select mouse)
+  (undo-boundary)
+  (let* ((before (tf-code-fix-state)) (prefix "import java.util.ArrayList;\n\n")
+         (range (eglot-region-range 1 (point-max))) (offset (length prefix)) params)
+    (cl-letf (((symbol-function 'jsonrpc-async-request)
+               (lambda (srv method raw &rest options)
+                 (setq params raw)
+                 (apply #'tf-code-send srv method raw options))))
+      (funcall command))
+    (should (equal before (tf-code-fix-state)))
+    (should (equal (mapcar #'cadr tf-code-requests) '(:textDocument/codeAction)))
+    (should (equal range (plist-get params :range)))
+    (should (equal (plist-get (plist-get params :context) :only) ["source.organizeImports"]))
+    (tf-code-imports-reply 1 1 prefix)
+    (redisplay t)
+    (should (use-region-p))
+    (should (= (point) (+ offset (car before))))
+    (should (= (mark) (+ offset (cadr before))))
+    (should (equal (buffer-string) (concat prefix (car (last before)))))
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal (buffer-string) (car (last before))))))
+
+(ert-deftest tf-code-imports-action ()
+  "動作搜尋關閉後交付鍵盤選區。"
+  (tf-code-formatting (tf-code-imports-selection #'tf-code-imports-search nil)))
+
+(ert-deftest tf-code-imports-menu ()
+  "主選單交付滑鼠選區。"
+  (tf-code-formatting (tf-code-imports-selection #'tf-code-imports-menu t)))
+
+(ert-deftest tf-code-imports-shift ()
+  "快捷鍵交付鍵盤選區。"
+  (tf-code-formatting
+    (tf-code-imports-selection (lambda () (execute-kbd-macro (kbd tf-code-imports-key))) nil)))
+
+(ert-deftest tf-code-imports-refused ()
+  "未就緒時不載入，唯讀時不查詢，兩者都保留選區與草稿。"
+  (tf-code-formatting
+    (tf-code-fix-select nil)
+    (let ((before (tf-code-fix-state)))
+      (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing))
+                ((symbol-function 'traceforge-code--load) (lambda (_) (ert-fail "提前載入"))))
+        (should (equal (cadr (should-error (traceforge-code-optimize-imports) :type 'user-error)) tf-code-missing)))
+      (let ((buffer-read-only t))
+        (should-error (traceforge-code-optimize-imports) :type 'user-error))
+      (should-not tf-code-requests)
+      (should (equal before (tf-code-fix-state))))))
+
+(defun tf-code-imports-busy (start waiting active)
+  "在 START 的 WAITING 階段嘗試整理匯入，既有操作仍須為 ACTIVE。"
+  (tf-code-fix-select nil)
+  (let ((before (tf-code-fix-state)))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function waiting) (lambda (_) (throw 'tf-code-waiting t))))
+            (should (catch 'tf-code-waiting (funcall start) nil)))
+          (let ((requests (copy-sequence tf-code-requests)))
+            (should (funcall active))
+            (should-error (traceforge-code-optimize-imports) :type 'user-error)
+            (should (funcall active))
+            (should (equal before (tf-code-fix-state)))
+            (should (equal requests tf-code-requests))
+            (should-not tf-code-cancelled)))
+      (traceforge-code-mode -1))))
+
+(ert-deftest tf-code-imports-rename ()
+  "整理匯入不可取消正在等待的改名。"
+  (tf-code-formatting
+    (traceforge-code--prepare-edit)
+    (traceforge-code--load 'traceforge-rename)
+    (tf-code-imports-busy #'traceforge-code-rename 'traceforge-rename--wait #'traceforge-rename-active-p)))
+
+(ert-deftest tf-code-imports-fix ()
+  "整理匯入不可取消正在收集的快速修正。"
+  (tf-code-formatting
+    (traceforge-code--prepare-edit)
+    (traceforge-code--load 'traceforge-fix-recheck)
+    (traceforge-code--load 'traceforge-quick-fix)
+    (tf-code-imports-busy #'traceforge-code-quick-fix 'traceforge-quick-fix--collect
+                           #'traceforge-quick-fix-active-p)))
+
+(ert-deftest tf-code-reformat-vs-imports ()
+  "格式化與整理匯入雙向互斥，不撤銷原要求。"
+  (dolist (first '(traceforge-code-reformat traceforge-code-optimize-imports))
+    (tf-code-formatting
+      (funcall first)
+      (let ((next (if (eq first 'traceforge-code-reformat)
+                      #'traceforge-code-optimize-imports #'traceforge-code-reformat)))
+        (should-error (funcall next) :type 'user-error))
+      (should (= (length tf-code-requests) 1))
+      (should-not tf-code-cancelled)
+      (execute-kbd-macro [escape])
+      (should (equal tf-code-cancelled '(1))))))
+
+(ert-deftest tf-code-imports-escape ()
+  "查詢和解析期間優先取消整理，遲到回覆不會再發出要求。"
+  (dolist (resolve '(nil t))
+    (tf-code-formatting
+      (let ((old (key-binding [escape])) (traceforge-code--waiting-for-find t))
+        (cl-letf (((symbol-function 'eglot-server-capable) (lambda (_) '(:resolveProvider t))))
+          (execute-kbd-macro (kbd tf-code-imports-key))
+          (should-not traceforge-code--waiting-for-find)
+          (when resolve
+            (tf-code-reply (vector tf-code-imports-action))
+            (should (eq (cadar tf-code-requests) :codeAction/resolve))))
+        (let ((traceforge-code--tip-timer t))
+          (should (eq (key-binding [escape]) #'traceforge-optimize-imports-cancel))
+          (execute-kbd-macro [escape])
+          (should (equal tf-code-cancelled (list (if resolve 2 1))))
+          (should (eq (key-binding [escape]) #'traceforge-code--dismiss)))
+        (should (eq (key-binding [escape]) old))
+        (tf-code-reply (if resolve tf-code-imports-action (vector tf-code-imports-action)))
+        (should (= (length tf-code-requests) (if resolve 2 1)))
+        (should-not (traceforge-optimize-imports-active-p))
+        (should (equal (buffer-string) tf-code-text))))))
+
+(ert-deftest tf-code-imports-wait ()
+  "沒有待決查詢時也能以 Esc 或停用撤銷整理，清除計時器。"
+  (dolist (disable '(nil t))
+    (tf-code-formatting
+      (setq-local major-mode 'go-mode)
+      (erase-buffer)
+      (insert "package main\nimport \"os\"\nfunc main() {}\n")
+      (let ((before (tf-code-fix-state)))
+        (execute-kbd-macro (kbd tf-code-imports-key))
+        (should (eq (cadar tf-code-requests) :textDocument/codeAction))
+        (tf-code-imports-reply 1 (point-max) "package main\nfunc main() {}\n")
+        (should-not (traceforge-lsp-query-active-p))
+        (should (traceforge-optimize-imports-active-p))
+        (let ((timer (traceforge-oi-timer traceforge-optimize-imports--job)))
+          (should (memq timer timer-list))
+          (if disable (traceforge-code-mode -1) (execute-kbd-macro [escape]))
+          (should-not (memq timer timer-list)))
+        (should-not (traceforge-optimize-imports-active-p))
+        (should-not tf-code-cancelled)
+        (should (equal before (tf-code-fix-state)))))))
+
 (ert-deftest tf-code-menu ()
   "由頂欄點擊選單而來時仍用文件游標。"
   (tf-code

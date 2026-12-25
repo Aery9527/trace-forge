@@ -55,6 +55,9 @@
                            (featurep 'traceforge-run-view)
                            (featurep 'traceforge-run-go)
                            (featurep 'traceforge-run-java)
+                           (featurep 'traceforge-maven-paths)
+                           (featurep 'traceforge-maven-requests)
+                           (featurep 'traceforge-maven-prepare)
                            (featurep 'traceforge-run-python)))))))
 
 (defun traceforge-test-terminal ()

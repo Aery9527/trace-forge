@@ -63,6 +63,9 @@ function Initialize-LaunchFixture {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-java.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-paths.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-requests.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-prepare.el') -Destination "$temp/lisp"
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
     $probe = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'launch-probe.el') -Encoding utf8 -Raw
     [IO.File]::WriteAllText("$suite/bootstrap.el", $probe + [Environment]::NewLine + $bootstrap)

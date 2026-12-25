@@ -137,6 +137,7 @@
   ((phase :initform 'initial :documentation "尚未收到初次就緒或重新載入的通知時為非 nil。")
    (maven-sync :initform nil :documentation "本輪 Maven 更新訊號的接收進度，只供建置判斷。")
    (maven-timer :initform nil :documentation "獨立於文件歸屬核對的 Maven 同步時限。")
+   (maven-job :initform nil :documentation "已送出更新，等待同步與來源歸屬的工作。")
    (recheck :initform nil :documentation "重新載入前正在等待的工作區檢查。")
    (repairs :initform (make-hash-table :weakness 'key) :documentation "依緩衝區記錄待補送的檔名與進度。")
    (problems :initform (make-hash-table :test #'equal) :documentation "依模組或診斷路徑記錄建置問題。")
@@ -414,6 +415,9 @@
 (defvar traceforge-java-lsp--import-timeout 60 "Maven 匯入等待秒數。")
 (defvar traceforge-java-lsp--gradle-timeout 180 "Gradle 匯入等待秒數。")
 (defvar traceforge-java-lsp--settings-timeout 10 "單檔來源根查詢的等待秒數。")
+(defconst traceforge-java-lsp--source-grace 15 "等待同步後來源核對的額外秒數。")
+(defconst traceforge-java-lsp--sync-busy-text "Maven 同步中" "拒絕重複同步的提示。")
+(defconst traceforge-java-lsp--need-maven "請先載入 Maven 專案" "缺少 Maven 連線的提示。")
 (defvar traceforge-java-lsp--recheck-timeout 15 "重新核對工作區的等待秒數。")
 
 (defun traceforge-java-lsp--gradle-p (server)
@@ -914,7 +918,7 @@
     ('ambiguous "多次 Maven 同步重疊，無法確認結果，請關閉並重開工作台")
     ('expired "Maven 同步逾時，未收到完成狀態，請關閉並重開工作台")
     ('failed "Maven 更新要求失敗，請重新同步")
-    ((or 'awaiting 'updating) "Maven 同步中")))
+    ((or 'awaiting 'updating) traceforge-java-lsp--sync-busy-text)))
 
 (defun traceforge-java-lsp-maven-context ()
   "取得目前文件的 Maven 建置資料或阻擋原因，沒有相符連線時為 nil。
@@ -977,64 +981,183 @@
     (traceforge-java-lsp--notify)))
 
 (cl-defstruct traceforge-java-recheck
-  "SERVER 重新載入前由 BUFFER 發起的檢查。TIMER 是獨立的等待時限。"
-  server buffer timer)
+  "SERVER 由 BUFFER 發起的檢查，可續等 FILE 的 ROUND，並由 STATE 監聽。"
+  server buffer timer file allowed callback round state)
 
 (defvar-local traceforge-java-lsp--checking nil "目前文件發起的重新載入檢查。")
 
+(defun traceforge-java-lsp--unwatch (job cancel)
+  "移除 JOB 的文件掛鉤。CANCEL 非 nil 時另撤回工作區檢查。"
+  (when-let* ((buffer (traceforge-java-recheck-buffer job))
+              ((buffer-live-p buffer))
+              ((eq job (buffer-local-value 'traceforge-java-lsp--checking buffer))))
+    (with-current-buffer buffer
+      (remove-hook 'kill-buffer-hook #'traceforge-java-lsp--abandon t)
+      (remove-hook 'change-major-mode-hook #'traceforge-java-lsp--abandon t)
+      (remove-hook 'after-set-visited-file-name-hook #'traceforge-java-lsp--abandon t)
+      (setq traceforge-java-lsp--checking nil)
+      (when cancel (traceforge-java-lsp--cancel)))))
+
 (defun traceforge-java-lsp--release (job cancel)
-  "解除 JOB 的時限及掛鉤。CANCEL 非 nil 時另撤回路徑檢查。"
-  (let ((server (traceforge-java-recheck-server job))
-        (buffer (traceforge-java-recheck-buffer job)))
-    (oset server recheck nil)
-    (cancel-timer (traceforge-java-recheck-timer job))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (remove-hook 'kill-buffer-hook #'traceforge-java-lsp--abandon t)
-        (remove-hook 'change-major-mode-hook #'traceforge-java-lsp--abandon t)
-        (setq traceforge-java-lsp--checking nil)
-        (when cancel (traceforge-java-lsp--cancel))))))
+  "解除 JOB 的時限及掛鉤。CANCEL 非 nil 時另撤回尚在重查的工作。"
+  (let* ((server (traceforge-java-recheck-server job))
+         (checking (and server (eq job (oref server recheck)))))
+    (when checking (oset server recheck nil))
+    (when (and server (eq job (oref server maven-job))) (oset server maven-job nil))
+    (when-let* ((timer (traceforge-java-recheck-timer job)))
+      (cancel-timer timer)
+      (setf (traceforge-java-recheck-timer job) nil))
+    (when-let* ((hook (traceforge-java-recheck-state job)))
+      (remove-hook 'traceforge-java-lsp-state-hook hook)
+      (setf (traceforge-java-recheck-state job) nil))
+    (traceforge-java-lsp--unwatch job (and cancel checking))))
+
+(defun traceforge-java-lsp--deliver (job result)
+  "將建置資料或原因 RESULT 交給已解除等待的 JOB，最多一次。"
+  (when-let* ((callback (traceforge-java-recheck-callback job)))
+    (setf (traceforge-java-recheck-callback job) nil)
+    (condition-case err
+        (funcall callback (and (consp result) result) (and (stringp result) result))
+      ((error quit) (message "接收 Maven 同步結果失敗。%s" (error-message-string err))))))
 
 (defun traceforge-java-lsp--abandon ()
-  "發起文件消失或改變模式時允許其他分頁重新載入。"
-  (when traceforge-java-lsp--checking
-    (traceforge-java-lsp--release traceforge-java-lsp--checking t)))
+  "發起文件消失、改名或改變模式時解除等待。"
+  (when-let* ((job traceforge-java-lsp--checking))
+    (traceforge-java-lsp--release job t)
+    (traceforge-java-lsp--deliver job "Maven 來源文件已變更或關閉")))
 
 (defun traceforge-java-lsp--expire (job)
-  "工作區檢查未回呼時，讓 JOB 失效。"
+  "工作區檢查或同步未回呼時，讓 JOB 失效。"
   (let ((server (traceforge-java-recheck-server job)))
-    (when (eq job (oref server recheck))
+    (cond
+     ((eq job (oref server recheck))
       (traceforge-java-lsp--release job t)
-      (when (traceforge-java-lsp--active-p server)
-        (message "%s 工作區重查逾時，請重新載入" (traceforge-java-lsp--label server))))))
+      (cond ((traceforge-java-recheck-callback job)
+             (traceforge-java-lsp--deliver job "Maven 工作區重查逾時，請重新載入"))
+            ((traceforge-java-lsp--active-p server)
+             (message "%s 工作區重查逾時，請重新載入" (traceforge-java-lsp--label server)))))
+     ((eq job (oref server maven-job))
+      (traceforge-java-lsp--release job nil)
+      (traceforge-java-lsp--deliver job "等待 Maven 同步與文件核對逾時")))))
+
+(defun traceforge-java-lsp--sync-invalid (job)
+  "在原文件中核對 JOB 的服務、輪次與執行許可，失效時回傳原因。"
+  (let ((server (traceforge-java-recheck-server job))
+        (round (traceforge-java-recheck-round job)))
+    (cond
+     ((not (and (eq major-mode 'java-mode)
+                (equal buffer-file-name (traceforge-java-recheck-file job))
+                (eq server (traceforge-java-lsp--import-server))
+                (or (not round) (eq round (oref server round)))))
+      "Maven 文件、服務或同步輪次已變更")
+     ((not (and (traceforge-java-lsp--valid-p server)
+                (condition-case nil (funcall (traceforge-java-recheck-allowed job))
+                  ((error quit) nil))))
+      "Maven 服務或執行許可已失效"))))
+
+(defun traceforge-java-lsp--sync-result (server)
+  "取得 SERVER 的同步結果或原因，尚須等待時為 nil。"
+  (unless (memq (oref server maven-sync) '(awaiting updating))
+    (or (traceforge-java-lsp--sync-reason server)
+        (let ((context (traceforge-java-lsp-maven-context)))
+          (cond
+           ((consp context) context)
+           ((equal (traceforge-java-lsp--result server) (traceforge-java-lsp--loading server)) nil)
+           (t (or context "無法確認 Maven 文件歸屬")))))))
+
+(defun traceforge-java-lsp--observe (job)
+  "確認 JOB 尚有效，取得最終結果才解除等待。"
+  (when-let* ((server (traceforge-java-recheck-server job))
+              ((eq job (oref server maven-job)))
+              (buffer (traceforge-java-recheck-buffer job))
+              (result (if (buffer-live-p buffer)
+                          (with-current-buffer buffer
+                            (or (traceforge-java-lsp--sync-invalid job)
+                                (traceforge-java-lsp--sync-result server)))
+                        "Maven 文件已關閉")))
+    (traceforge-java-lsp--release job nil)
+    (traceforge-java-lsp--deliver job result)))
+
+(defun traceforge-java-lsp--send-sync (job tools)
+  "使用已核對的 TOOLS 送出 JOB，立即核對送出期間發生的狀態變更。"
+  (let ((server (traceforge-java-recheck-server job))
+        (hook (lambda () (traceforge-java-lsp--observe job))))
+    (cancel-timer (traceforge-java-recheck-timer job))
+    (setf (traceforge-java-recheck-timer job) nil)
+    (oset server recheck nil)
+    (oset server maven-job job)
+    (traceforge-java-lsp--update server tools)
+    (when (eq job (oref server maven-job))
+      (setf (traceforge-java-recheck-round job) (oref server round)
+            (traceforge-java-recheck-state job) hook
+            (traceforge-java-recheck-timer job)
+            (run-at-time (+ traceforge-java-lsp--import-timeout traceforge-java-lsp--source-grace)
+                         nil #'traceforge-java-lsp--expire job))
+      (add-hook 'traceforge-java-lsp-state-hook hook)
+      (traceforge-java-lsp--observe job))))
 
 (defun traceforge-java-lsp--checked (job tools reason)
   "依 JOB 的 TOOLS 與 REASON 決定是否送出更新。"
-  (let ((server (traceforge-java-recheck-server job)))
+  (let* ((server (traceforge-java-recheck-server job))
+         (sync (traceforge-java-recheck-callback job))
+         (issue (or reason (and sync (eq job (oref server recheck))
+                                (traceforge-java-lsp--sync-invalid job)))))
     (when (eq job (oref server recheck))
-      (traceforge-java-lsp--release job nil)
-      (cond (reason (message "%s 無法重新載入。%s" (traceforge-java-lsp--label server) reason))
-            ((and (eq server (traceforge-service-server traceforge-java-lsp--profile))
-                  (traceforge-java-lsp--active-p server))
-             (traceforge-java-lsp--update server tools))))))
+      (unless (and sync (not issue)) (traceforge-java-lsp--release job nil))
+      (cond
+       ((and sync issue) (traceforge-java-lsp--deliver job issue))
+       (sync (traceforge-java-lsp--send-sync job tools))
+       (reason (message "%s 無法重新載入。%s" (traceforge-java-lsp--label server) reason))
+       ((traceforge-java-lsp--valid-p server) (traceforge-java-lsp--update server tools))))))
 
-(defun traceforge-java-lsp--recheck (server)
-  "為 SERVER 檢查匯入選項。文件關閉、換模式、停止與逾時皆解除等待。"
-  (let ((job (make-traceforge-java-recheck :server server :buffer (current-buffer))))
+(defun traceforge-java-lsp--recheck (server &optional request)
+  "為 SERVER 檢查匯入選項。REQUEST 非 nil 時繼續等待 Maven 同步。"
+  (let ((job (or request (make-traceforge-java-recheck :server server :buffer (current-buffer)))))
     (oset server recheck job)
     (setq traceforge-java-lsp--checking job)
     (add-hook 'kill-buffer-hook #'traceforge-java-lsp--abandon nil t)
     (add-hook 'change-major-mode-hook #'traceforge-java-lsp--abandon nil t)
+    (when request (add-hook 'after-set-visited-file-name-hook #'traceforge-java-lsp--abandon nil t))
     (setf (traceforge-java-recheck-timer job)
           (run-at-time traceforge-java-lsp--recheck-timeout nil #'traceforge-java-lsp--expire job))
     (traceforge-java-lsp--check
      (lambda (tools reason) (traceforge-java-lsp--checked job tools reason)))))
 
+(defun traceforge-java-lsp--sync-busy (server)
+  "SERVER 有尚未完成的 Maven 更新或工作時拒絕重入。"
+  (when (or (oref server maven-job) (memq (oref server maven-sync) '(awaiting updating)))
+    (user-error "%s" traceforge-java-lsp--sync-busy-text)))
+
+(defun traceforge-java-lsp-maven-sync (allowed callback)
+  "重查目前 Maven 文件後同步。ALLOWED 是原文件的無參數許可函式。
+CALLBACK 可能立即收到建置資料與 nil，或 nil 與原因。回傳可取消的工作。"
+  (let* ((server (traceforge-java-lsp--import-server))
+         (job (make-traceforge-java-recheck :server server :buffer (current-buffer)
+                                           :file buffer-file-name :allowed allowed :callback callback)))
+    (condition-case err
+        (let ((context (traceforge-java-lsp-maven-context)))
+          (unless context (user-error "%s" traceforge-java-lsp--need-maven))
+          (traceforge-java-lsp--sync-busy server)
+          (when (and (stringp context)
+                     (or (oref server recheck) (not (eq 'failed (oref server maven-sync)))))
+            (user-error "%s" context))
+          (traceforge-java-lsp--recheck server job))
+      ((error quit)
+       (traceforge-java-lsp--release job t)
+       (traceforge-java-lsp--deliver job (error-message-string err))))
+    job))
+
+(defun traceforge-java-lsp-maven-cancel (job)
+  "取消 JOB，不再回呼。若更新已送出，不中止服務的同步。"
+  (when (traceforge-java-recheck-callback job)
+    (setf (traceforge-java-recheck-callback job) nil)
+    (traceforge-java-lsp--release job t)))
+
 (defun traceforge-java-lsp-maven-reload ()
   "只接受 Maven 分頁的重新載入要求。"
   (let ((server (traceforge-java-lsp--import-server)))
     (unless (and server (not (traceforge-java-lsp--gradle-p server)))
-      (user-error "請先載入 Maven 專案"))
+      (user-error "%s" traceforge-java-lsp--need-maven))
     (traceforge-java-lsp-import-reload)))
 
 (defun traceforge-java-lsp-import-reload ()
@@ -1044,6 +1167,7 @@
       (user-error "請先載入 Maven 或 Gradle 專案"))
     (when (equal (traceforge-java-lsp--result server) (traceforge-java-lsp--loading server))
       (user-error "%s" (traceforge-java-lsp--loading server)))
+    (traceforge-java-lsp--sync-busy server)
     (when (oref server recheck) (user-error "正在核對 %s 工作區" (traceforge-java-lsp--label server)))
     (traceforge-java-lsp--recheck server)))
 
@@ -1051,18 +1175,28 @@
   "對目前受信任工作台中的 Java 來源分頁要求連線。"
   (traceforge-service-start traceforge-java-lsp--profile))
 
+(defun traceforge-java-lsp--stop-import (server tools)
+  "解除 SERVER 的匯入與重查，按 TOOLS 提示背景工作，回傳待通知的工作。"
+  (when (and (oref server phase) (traceforge-gradle-option-p (nth 4 tools)))
+    (message "Gradle 工作可能仍在進行"))
+  (traceforge-java-lsp--clear-timeout server)
+  (traceforge-java-lsp--end-sync server nil)
+  (when-let* ((job (or (oref server recheck) (oref server maven-job))))
+    (traceforge-java-lsp--release job t)
+    job))
+
 (defun traceforge-java-lsp-stop ()
   "停止本工作台的 Java 檢查和服務。"
-  (when-let* ((link traceforge-java-lsp--connection)
-              (server (traceforge-link-server link)))
-    ;; 撤銷信任時已無法透過服務查詢工具，僅以原連線的種類提示。
-    (when (and (oref server phase) (traceforge-gradle-option-p (nth 4 (traceforge-link-tools link))))
-      (message "Gradle 工作可能仍在進行"))
-    (traceforge-java-lsp--clear-timeout server)
-    (traceforge-java-lsp--end-sync server nil)
-    (when-let* ((job (oref server recheck))) (traceforge-java-lsp--release job t)))
-  (setq traceforge-java-lsp--connection nil)
-  (traceforge-service-stop traceforge-java-lsp--profile))
+  (let* ((link traceforge-java-lsp--connection)
+         (server (and link (traceforge-link-server link)))
+         (job (and server (traceforge-java-lsp--stop-import server (traceforge-link-tools link))))
+         (buffer (and job (traceforge-java-recheck-buffer job)))
+         (reason (and (buffer-live-p buffer) (buffer-local-value 'traceforge-java-lsp--problem buffer))))
+    (setq traceforge-java-lsp--connection nil)
+    ;; 同步查詢的錯誤回呼可直接跳回查詢端，仍須交付已解除等待的工作。
+    (unwind-protect
+        (traceforge-service-stop traceforge-java-lsp--profile)
+      (when job (traceforge-java-lsp--deliver job (or reason "Java 服務已停止"))))))
 
 (defun traceforge-java-lsp-status ()
   "回傳目前文件的 starting、ready、錯誤說明或 nil。"

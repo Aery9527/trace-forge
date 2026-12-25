@@ -2699,6 +2699,267 @@
       (tf-jl-finish server root)
       (should (eq server (plist-get (traceforge-java-lsp-maven-context) :server))))))
 
+(defmacro tf-jl-sync (&rest body)
+  "在完成匯入的文件中執行 BODY，收集同步的回呼。"
+  (declare (indent 0))
+  `(tf-jl-maven
+     (let* ((server (tf-jl-loaded root))
+            (before (oref server round))
+            (listeners (copy-sequence traceforge-java-lsp-state-hook))
+            (allowed t) replies
+            (start (lambda ()
+                     (traceforge-java-lsp-maven-sync
+                      (lambda () (and (eq first (current-buffer)) allowed))
+                      (lambda (context reason) (push (or reason context) replies))))))
+       ,@body
+       (should-not (oref server recheck))
+       (should-not (oref server maven-job))
+       (should (equal listeners traceforge-java-lsp-state-hook))
+       (when (buffer-live-p first)
+         (with-current-buffer first
+           (should-not traceforge-java-lsp--checking)
+           (dolist (hook '(kill-buffer-hook change-major-mode-hook after-set-visited-file-name-hook))
+             (should-not (memq #'traceforge-java-lsp--abandon (symbol-value hook)))))))))
+
+(defun tf-jl-refused (replies &optional text)
+  "確認 REPLIES 只回覆一次原因，指定 TEXT 時須含該文字。"
+  (should (= (length replies) 1))
+  (should (stringp (car replies)))
+  (when text (should (string-search text (car replies)))))
+
+(ert-deftest tf-jl-sync-done ()
+  "同步重查可立即完成，但仍須等到新輪次來源歸屬。"
+  (tf-jl-sync
+    (let ((job (funcall start)))
+      (should (= 1 (length tf-jl-updates)))
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (should-not replies)
+      (with-temp-buffer (tf-jl-answer (tf-jl-sources root)))
+      (traceforge-java-lsp-maven-cancel job)
+      (traceforge-java-lsp--notify)
+      (should-not (eq before (oref server round)))
+      (should (equal replies (list (traceforge-java-lsp-maven-context))))
+      (should (eq (oref server round) (plist-get (car replies) :round))))))
+
+(ert-deftest tf-jl-sync-early ()
+  "診斷可恢復一般查詢，但不能提早放行，也不能重複同步。"
+  (tf-jl-sync
+    (funcall start)
+    (tf-jl-marker server)
+    (tf-jl-error-pom server root nil)
+    (tf-jl-answer (tf-jl-sources root))
+    (should (eq server (traceforge-java-lsp-server)))
+    (should-not replies)
+    (should (string-search tf-jl-updating
+                           (error-message-string (should-error (traceforge-java-lsp-maven-reload)
+                                                               :type 'user-error))))
+    (funcall start)
+    (tf-jl-refused replies tf-jl-updating)
+    (should (= 1 (length tf-jl-updates)))
+    (setq replies nil)
+    (tf-jl-signal server tf-jl-status)
+    (tf-jl-answer (tf-jl-sources root))
+    (should (equal replies (list (traceforge-java-lsp-maven-context))))))
+
+(ert-deftest tf-jl-sync-outside ()
+  "服務已完成，但來源未納入，立即拒絕。"
+  (tf-jl-sync
+    (funcall start)
+    (tf-jl-marker server)
+    (tf-jl-signal server tf-jl-status)
+    (should-not replies)
+    (tf-jl-answer (tf-jl-sources (expand-file-name "unrelated/" root)))
+    (tf-jl-refused replies tf-jl-outside)))
+
+(ert-deftest tf-jl-sync-recheck ()
+  "重查失敗、許可失效與拒絕重入都不送出更新。"
+  (tf-jl-sync
+    (let (deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (funcall start)
+        (funcall start)
+        (tf-jl-refused replies "核對")
+        (setq replies nil)
+        (funcall deliver nil "工具失效")
+        (tf-jl-refused replies "工具失效")
+        (setq replies nil)
+        (funcall start)
+        (setq allowed nil)
+        (funcall deliver tf-jl-check nil)
+        (funcall deliver tf-jl-check nil)
+        (tf-jl-refused replies)
+        (should-not tf-jl-updates)))))
+
+(ert-deftest tf-jl-sync-denied ()
+  "許可函式報錯不送出通知。"
+  (tf-jl-sync
+    (traceforge-java-lsp-maven-sync (lambda () (error "拒絕"))
+                                    (lambda (_ reason) (push reason replies)))
+    (tf-jl-refused replies)
+    (should-not tf-jl-updates)))
+
+(ert-deftest tf-jl-sync-discard ()
+  "重查發現舊許可失效，停止後才回呼。"
+  (tf-jl-sync
+    (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+               (lambda (callback) (setq permit nil) (funcall callback nil "匯入失效"))))
+      (traceforge-java-lsp-maven-sync
+       #'always (lambda (_ reason) (push (unless (jsonrpc-running-p server) reason) replies))))
+    (tf-jl-refused replies "匯入失效")
+    (should-not tf-jl-updates)))
+
+(ert-deftest tf-jl-sync-recheck-timeout ()
+  "重查逾時後忽略遲到的成功。"
+  (tf-jl-sync
+    (let ((traceforge-java-lsp--recheck-timeout 0.05) deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (funcall start)
+        (tf-jl-until (lambda () replies))
+        (funcall deliver tf-jl-check nil)))
+    (tf-jl-refused replies "逾時")
+    (should-not tf-jl-updates)))
+
+(ert-deftest tf-jl-sync-cancel-check ()
+  "重查取消會撤回檢查，遲到回覆不能送出更新。"
+  (tf-jl-sync
+    (let (deliver cancelled)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback)))
+                ((symbol-function 'traceforge-java-workspace-cancel)
+                 (lambda () (push (current-buffer) cancelled))))
+        (let ((job (funcall start)))
+          (traceforge-java-lsp-maven-cancel job)
+          (traceforge-java-lsp-maven-cancel job)
+          (funcall deliver tf-jl-check nil)
+          (should (equal cancelled (list first))))))
+    (should-not tf-jl-updates)
+    (should-not replies)))
+
+(ert-deftest tf-jl-sync-cancel-after ()
+  "送出後取消只解除等待，立刻重試不製造重疊。"
+  (tf-jl-sync
+    (traceforge-java-lsp-maven-cancel (funcall start))
+    (should-not replies)
+    (funcall start)
+    (tf-jl-finish server root)
+    (tf-jl-refused replies tf-jl-updating)
+    (should (eq 'done (oref server maven-sync)))
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-sync-failed ()
+  "同步送出失敗立即回呼，可重試。"
+  (tf-jl-sync
+    (cl-letf (((symbol-function 'jsonrpc-notify) (lambda (&rest _) (error "無法傳送"))))
+      (funcall start))
+    (tf-jl-refused replies "失敗")
+    (should (eq 'failed (oref server maven-sync)))
+    (setq replies nil)
+    (funcall start)
+    (tf-jl-finish server root)
+    (should (equal replies (list (traceforge-java-lsp-maven-context))))))
+
+(ert-deftest tf-jl-sync-expired ()
+  "更新逾時與無法區分的輪次皆不准再啟動。"
+  (tf-jl-sync
+    (let ((traceforge-java-lsp--import-timeout 0.1))
+      (funcall start)
+      (tf-jl-until (lambda () replies)))
+    (tf-jl-refused replies tf-jl-restart)
+    (should (eq 'expired (oref server maven-sync)))
+    (dolist (state '(expired ambiguous))
+      (oset server maven-sync state)
+      (setq replies nil)
+      (funcall start)
+      (tf-jl-refused replies tf-jl-restart))
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-sync-leave ()
+  "換模式放棄重查。"
+  (tf-jl-sync
+    (cl-letf (((symbol-function 'traceforge-java-workspace-check) #'ignore))
+      (funcall start))
+    (fundamental-mode)
+    (tf-jl-refused replies)
+    (should-not tf-jl-updates)))
+
+(ert-deftest tf-jl-sync-close ()
+  "等待中關閉文件解除等待。"
+  (tf-jl-sync
+    (funcall start)
+    (kill-buffer first)
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-rename ()
+  "等待中另存新檔立即解除等待。"
+  (tf-jl-sync
+    (funcall start)
+    (let ((source (current-buffer)))
+      (unwind-protect
+          (progn
+            (set-visited-file-name (expand-file-name "Other.java" root) t)
+            (tf-jl-refused replies))
+        (when (buffer-live-p source)
+          (with-current-buffer source (set-buffer-modified-p nil)))))))
+
+(ert-deftest tf-jl-sync-stop ()
+  "等待中停止服務只回呼一次原因。"
+  (tf-jl-sync
+    (funcall start)
+    (traceforge-java-lsp-stop)
+    (traceforge-java-lsp--notify)
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-stop-query ()
+  "等候定義期間停止服務，查詢中斷也必須交付一次同步失敗。"
+  (tf-jl-sync
+    (funcall start)
+    (let ((timer (run-at-time 0.1 nil #'traceforge-java-lsp-stop)))
+      (unwind-protect
+          (let ((err (should-error
+                      (jsonrpc-request server :textDocument/definition
+                                       '(:position (:line 1 :character 4)) :timeout tf-jl-wait)
+                      :type 'jsonrpc-error)))
+            (should (equal -1 (cdr (assq 'jsonrpc-error-code (cddr err))))))
+        (cancel-timer timer)))
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-revoke ()
+  "更新中撤回執行許可，停止等待。"
+  (tf-jl-sync
+    (funcall start)
+    (setq allowed nil)
+    (traceforge-java-lsp--notify)
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-inactive ()
+  "服務許可失效優先於等待同步訊號。"
+  (tf-jl-sync
+    (funcall start)
+    (setq permit nil)
+    (traceforge-java-lsp--notify)
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-new-round ()
+  "等待中的輪次變更不得交付新結果。"
+  (tf-jl-sync
+    (funcall start)
+    (oset server round (make-symbol "other"))
+    (traceforge-java-lsp--notify)
+    (tf-jl-refused replies)))
+
+(ert-deftest tf-jl-sync-callback ()
+  "回呼報錯不重試，也不影響服務。"
+  (tf-jl-sync
+    (traceforge-java-lsp-maven-sync
+     #'always (lambda (context _) (push context replies) (error "接收失敗")))
+    (tf-jl-finish server root)
+    (traceforge-java-lsp--notify)
+    (should (eq server (traceforge-java-lsp-server)))
+    (should (equal replies (list (traceforge-java-lsp-maven-context))))))
+
 (ert-deftest tf-jl-context-overlap ()
   "兩輪同步重疊時，收到兩組完整通知也要重開服務。"
   (tf-jl-maven
@@ -2707,7 +2968,7 @@
       (tf-jl-marker server)
       (tf-jl-error-pom server root nil)
       (tf-jl-answer (tf-jl-sources root))
-      (traceforge-java-lsp-maven-reload)
+      (traceforge-java-lsp--update server tf-jl-check)
       (dotimes (_ 2)
         (tf-jl-finish server root)
         (should (eq server (traceforge-java-lsp-server)))

@@ -111,6 +111,14 @@
              when (equal (plist-get packet :method) method) return (plist-get packet :params)
              do (forward-line 1))))
 
+(defun tf-jl-import-order (java)
+  "核對 JAVA 的匯入分組、一般與靜態萬用匯入門檻。"
+  (let ((group (plist-get (plist-get java :completion) :importOrder))
+        (rules (plist-get (plist-get java :sources) :organizeImports)))
+    (should (equal group ["" "javax" "java" "#"]))
+    (should (equal 5 (plist-get rules :starThreshold)))
+    (should (equal 3 (plist-get rules :staticStarThreshold)))))
+
 (defun tf-jl-options (java)
   "核對實際 JSON 中的 JAVA 設定，不把空陣列或 false 當成 null。"
   (let ((imports (plist-get java :import)))
@@ -120,6 +128,7 @@
         (should (eq (plist-get (plist-get opts :offline) :enabled) t))))
     (should (eq (plist-get (plist-get (plist-get imports :gradle) :wrapper) :enabled) :false)))
   (should (equal (plist-get (plist-get java :project) :referencedLibraries) []))
+  (tf-jl-import-order java)
   (should (eq (plist-get (plist-get java :signatureHelp) :enabled) t))
   (should (equal (plist-get (plist-get java :search) :scope) "projectOnly"))
   (should (eq (plist-get (plist-get java :telemetry) :enabled) :false)))
@@ -826,6 +835,7 @@
                      (vector (eglot-path-to-uri (expand-file-name tf-jl-pom root)))))
       (should (equal (plist-get opts :triggerFiles) (vector (eglot-path-to-uri buffer-file-name))))
       (should (eq (plist-get (plist-get opts :extendedClientCapabilities) :classFileContentsSupport) t))
+      (tf-jl-import-order settings)
       (should (eq (plist-get (plist-get settings :signatureHelp) :enabled) t))
       (should (equal "projectOnly" (plist-get (plist-get settings :search) :scope)))
       (should (equal [] (plist-get (plist-get settings :project) :referencedLibraries)))
@@ -855,6 +865,7 @@
       (should (equal (expand-file-name tf-jl-global cache) (plist-get paths :globalSettings)))
       (dolist (key '(:updateSnapshots :downloadSources))
         (should (eq :false (plist-get (plist-get settings :maven) key))))
+      (tf-jl-import-order settings)
       (should (equal (vector settings)
                      (json-parse-string (jsonrpc--json-encode reply) :object-type 'plist))))))
 
@@ -2029,6 +2040,7 @@
                      (vector (eglot-path-to-uri (expand-file-name tf-jl-g-build root)))))
       (should (equal (plist-get opts :triggerFiles) (vector (eglot-path-to-uri buffer-file-name))))
       (should (eq (plist-get (plist-get opts :extendedClientCapabilities) :classFileContentsSupport) t))
+      (tf-jl-import-order settings)
       (should (eq (plist-get (plist-get settings :signatureHelp) :enabled) t))
       (should (equal "projectOnly" (plist-get (plist-get settings :search) :scope)))
       (should (equal [] (plist-get (plist-get settings :project) :referencedLibraries)))
@@ -2065,6 +2077,7 @@
       (should (equal "disabled" (plist-get (plist-get settings :configuration) :updateBuildConfiguration)))
       (dolist (key '(:updateSnapshots :downloadSources))
         (should (eq :false (plist-get (plist-get settings :maven) key))))
+      (tf-jl-import-order settings)
       (should (equal (vector settings)
                      (json-parse-string (jsonrpc--json-encode reply) :object-type 'plist))))))
 

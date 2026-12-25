@@ -147,6 +147,8 @@
              :maven (:enabled :json-false :offline (:enabled t)))
     :search (:scope "projectOnly")
     :signatureHelp (:enabled t)
+    :completion (:importOrder ["" "javax" "java" "#"])
+    :sources (:organizeImports (:starThreshold 5 :staticStarThreshold 3))
     :project (:referencedLibraries []) :telemetry (:enabled :json-false))
   "只使用純 Java 來源，不匯入建置專案或額外的函式庫。")
 

@@ -571,6 +571,8 @@ pwsh -NoProfile -File .\scripts\install-jdtls.ps1
 **更新後會沿用既有的專案信任選擇。** 在已信任的專案開啟 `.java` 檔，工作台會使用內建的 `java-mode`，純 Java 通過檢查後啟動 [Java 服務](lisp/sd-leaf-java-lsp.md)。Maven 與 Gradle 另需確認載入。只想編輯時可執行 `.\scripts\start.ps1 -Project . -File Main.java -NoLsp`。請只信任了解其內容的專案，服務未在沙箱內執行。
 
 - 例如在 `Helper.hello(4)` 的 `hello` 上按 `Ctrl+B` 跳到定義，按 `Ctrl+Alt+←` 返回。用 `Ctrl+Q` 查看說明，在括號內按 `Ctrl+P` 查看參數。若已安裝[基本補全套件](#基本補全)，可在 `Helper.he` 後要求補全，選擇 `hello` 再按 Enter。
+- 補全和快速修正新增匯入時，由 JDT LS 決定插入位置。分組順序為其他一般匯入、`javax`、`java`、靜態匯入。一般匯入同一套件達 5 項、靜態匯入同一類別達 3 項時，服務可合併為 `*`。與本機 IDEA 預設相比，`javax` 和 `java` 之間多一個空行，未套用 `java.awt` 和 `javax.swing` 的萬用匯入例外。
+- 純 Java 已實測補全 `ArrayList` 和快速修正 `List`，各按一次 `Ctrl+Z` 可復原。合併門檻以服務回傳的整理建議驗證。Maven 與 Gradle 僅驗證送出的匯入設定。工作台尚未提供 `Ctrl+Alt+O` 整理匯入。
 - 在 `String` 上按 `Ctrl+B` 可開啟唯讀的 `String.java`。`Ctrl+Alt+←` 回到原處，`Ctrl+Alt+→` 再次前往。用 JDK 21.0.13.1 實測，有 `src.zip` 時開啟原始碼，缺少時顯示 JDT LS 提供的 FernFlower 反編譯內容。首次反編譯較慢，等候時可按 `Esc` 取消。
 - 用 `F2` 跳到下一個問題，`Alt+6` 顯示目前檔案的 Problems。`Alt+F7` 在 Find 列出用法，`Ctrl+Alt+F7` 在游標旁列出。兩種用法查詢都只搜尋專案原始碼，不含類別庫。
 - **用法可能漏列其他來源目錄，畫面不會提示。** 例如只開過 `src/main/java` 的檔案時，實測未列出 `src/test/java` 的呼叫。請在每個來源目錄各開一份 Java 檔案，等候服務就緒後重新查詢。實測重用快取重新啟動兩次，兩次都需要重做。

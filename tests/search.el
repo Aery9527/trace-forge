@@ -512,6 +512,27 @@
             (should (eq called file)))
         (traceforge-actions-unregister tf-search-plugin)))))
 
+(ert-deftest tf-search-local-keys ()
+  "工具窗自行處理快捷鍵，仍可搜尋並執行全域動作。"
+  (tf-search
+    (traceforge-workbench-project)
+    (let ((origin (current-buffer)) called)
+      (traceforge-actions-register tf-search-plugin (lambda () (interactive) (setq called (current-buffer))) nil)
+      (unwind-protect
+          (progn
+            (traceforge-actions-suspend 'keys)
+            (traceforge-actions-execute "GotoAction")
+            (tf-search-write tf-search-plugin)
+            (should (string-search tf-search-plugin (tf-search-screen)))
+            (should-not (string-search "Disabled" (tf-search-screen)))
+            (tf-search-key tf-search-enter)
+            (should (eq called origin))
+            (should (eq origin (current-buffer)))
+            (should-not (traceforge-actions-available-p "EditorDuplicate")))
+        (when (buffer-live-p origin)
+          (with-current-buffer origin (traceforge-actions-suspend nil)))
+        (traceforge-actions-unregister tf-search-plugin)))))
+
 (ert-deftest tf-search-action-plugin ()
   "動作搜尋可經外掛識別碼找出命令並在來源執行。"
   (tf-search

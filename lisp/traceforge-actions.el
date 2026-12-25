@@ -23,9 +23,9 @@
 (defvar traceforge-actions--copies nil "本工作階段內建立的方案。")
 (defvar traceforge-actions--registry nil "已註冊動作的識別碼、命令、情境及預設鍵。")
 (defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
-(defvar-local traceforge-actions--paused nil "目前緩衝區是否暫停快捷鍵。")
+(defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
-(defvar-local traceforge-actions--global nil "目前緩衝區是否適用全域動作。")
+(defvar-local traceforge-actions--global nil "目前緩衝區是否套用全域動作鍵位。")
 
 (defun traceforge-actions--name (name)
   "檢查識別碼或方案 NAME。"
@@ -188,9 +188,11 @@
 
 (defun traceforge-actions--allowed-p (action)
   "依目前緩衝區的情境判斷已註冊的 ACTION 是否可用。"
-  (and traceforge-actions--global
-       (or (eq (nth 2 action) 'global) traceforge-actions--editor)
-       t))
+  (if (eq traceforge-actions--paused 'keys)
+      (and (not (minibufferp)) (eq (nth 2 action) 'global))
+    (and traceforge-actions--global
+         (or (eq (nth 2 action) 'global) traceforge-actions--editor)
+         t)))
 
 (defun traceforge-actions-available-p (id)
   "判斷目前緩衝區能否執行動作 ID，不呼叫命令。未註冊時提示錯誤。"
@@ -404,8 +406,9 @@
           traceforge-actions--registry))
 
 (defun traceforge-actions-suspend (paused)
-  "PAUSED 為 t 時暫停目前緩衝區的動作，nil 恢復。請在設定主模式後使用。"
-  (unless (booleanp paused) (user-error "暫停狀態須為 t 或 nil"))
+  "依 PAUSED 暫停目前緩衝區的動作。請在設定主模式後使用。
+t 停用動作與鍵位，keys 讓出鍵位但仍可按識別碼執行全域動作，nil 恢復。"
+  (unless (memq paused '(nil t keys)) (user-error "暫停狀態須為 t、keys 或 nil"))
   (setq traceforge-actions--paused paused)
   (traceforge-actions--context))
 

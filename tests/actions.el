@@ -497,6 +497,74 @@
     (traceforge-actions-suspend nil)
     (should (eq t (traceforge-actions-available-p tf-action-complete)))))
 
+(ert-deftest tf-actions-keys-state ()
+  "讓出鍵位時，只有全域動作可按識別碼查詢與執行。"
+  (tf-with-actions
+    (let ((calls 0))
+      (traceforge-actions-select tf-action-base)
+      (use-local-map (make-sparse-keymap))
+      (local-set-key (kbd "C-d") #'forward-char)
+      (local-set-key (kbd "C-SPC") #'backward-char)
+      (tf-register-completion)
+      (traceforge-actions-register tf-action-check (lambda () (interactive) (cl-incf calls)) '(:keys ("C-d")))
+      (dolist (state '(keys t keys nil t nil keys))
+        (traceforge-actions-suspend state)
+        (should (eq (traceforge-actions-available-p tf-action-check) (not (eq state t))))
+        (should (eq (traceforge-actions-available-p tf-action-complete) (null state)))
+        (should (eq (key-binding (kbd "C-SPC")) (if state #'backward-char #'completion-at-point)))
+        (if state
+            (should (eq (key-binding (kbd "C-d")) #'forward-char))
+          (should-not (eq (key-binding (kbd "C-d")) #'forward-char))))
+      (should (zerop calls))
+      (traceforge-actions-execute tf-action-check)
+      (should (= 1 calls))
+      (should-error (traceforge-actions-execute tf-action-complete) :type 'user-error))))
+
+(ert-deftest tf-actions-keys-invalid ()
+  "拒絕無效值且保留目前狀態。"
+  (tf-with-actions
+    (tf-register-completion)
+    (traceforge-actions-register tf-action-check #'ignore '(:keys ("C-d")))
+    (traceforge-actions-suspend 'keys)
+    (dolist (bad '(1 "keys" editor (keys)))
+      (should-error (traceforge-actions-suspend bad) :type 'user-error)
+      (should (traceforge-actions-available-p tf-action-check))
+      (should-not (traceforge-actions-available-p tf-action-complete))
+      (should-not (eq (key-binding (kbd "C-d")) #'ignore)))))
+
+(ert-deftest tf-actions-keys-restart ()
+  "重新啟用快捷鍵模式仍讓出此緩衝區的鍵位，其他緩衝區不受影響。"
+  (tf-with-actions
+    (let ((source (current-buffer)))
+      (traceforge-actions-register tf-action-check #'ignore '(:keys ("C-d")))
+      (traceforge-actions-suspend 'keys)
+      (with-temp-buffer
+        (traceforge-actions-mode -1)
+        (traceforge-actions-mode 1)
+        (should (eq (key-binding (kbd "C-d")) #'ignore)))
+      (should (eq source (current-buffer)))
+      (should-not (eq (key-binding (kbd "C-d")) #'ignore))
+      (should (traceforge-actions-available-p tf-action-check)))))
+
+(ert-deftest tf-actions-keys-close ()
+  "讓出一般動作鍵不影響 Windows 關窗鍵。"
+  (tf-with-actions
+    (special-mode)
+    (traceforge-actions-suspend 'keys)
+    (should (eq (key-binding (kbd "M-<f4>")) #'traceforge-actions-close-window))))
+
+(ert-deftest tf-actions-keys-mini ()
+  "小緩衝區即使讓出鍵位也不能用識別碼執行動作。"
+  (tf-with-actions
+    (traceforge-actions-register tf-action-check #'ignore nil)
+    (with-current-buffer (window-buffer (minibuffer-window))
+      (unwind-protect
+          (progn
+            (traceforge-actions-suspend 'keys)
+            (should-not (traceforge-actions-available-p tf-action-check))
+            (should-error (traceforge-actions-execute tf-action-check) :type 'user-error))
+        (traceforge-actions-suspend nil)))))
+
 (ert-deftest tf-actions-available-mini ()
   "小緩衝區不開放編輯及全域動作。"
   (tf-with-actions

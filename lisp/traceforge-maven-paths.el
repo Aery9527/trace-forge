@@ -125,7 +125,10 @@
       (user-error "Maven 模組或執行清單缺少主輸出 %s" output))
     (unless (= (length modules) (1+ (plist-get index :modules)))
       (user-error "Maven 執行清單的模組數與相依設定不符"))
-    (list :modules (nreverse modules) :classpath (nreverse classpath)
+    (setq classpath (nreverse classpath))
+    (unless (string-equal-ignore-case output (car classpath))
+      (user-error "Maven 執行路徑的第一項必須是主模組輸出 %s" output))
+    (list :modules (nreverse modules) :classpath classpath
           :source (plist-get index :source) :output output)))
 
 (defun traceforge-maven-paths--vector (object key)
@@ -156,8 +159,8 @@
                  (string-equal-ignore-case (concat main traceforge-maven-paths--output) output))
       (user-error "Maven 主模組、來源或輸出位置不符 %s %s" file output))
     (let ((index (traceforge-maven-paths--entries entries file output)))
-      (unless (traceforge-maven-paths--under main (plist-get index :source))
-        (user-error "Maven 來源目錄不在主模組內 %s" (plist-get index :source)))
+      (unless (string-equal-ignore-case (concat main "/src/main/java") (plist-get index :source))
+        (user-error "不支援 Maven 來源位置 %s，請使用主模組的 src/main/java" (plist-get index :source)))
       (traceforge-maven-paths--runtime
        paths (append index (list :output output :outputs (traceforge-maven-paths--projects root projects)))
        repo))))

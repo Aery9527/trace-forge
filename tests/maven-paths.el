@@ -96,12 +96,16 @@
       (should (equal (nth 1 (plist-get actual :classpath)) (downcase tf-mp-io))))))
 
 (ert-deftest tf-mp-depth ()
-  "取最深的主要來源目錄，重複最深目錄則拒絕。"
-  (let ((model (tf-mp-model)) (nested (concat tf-mp-source "/demo")))
-    (tf-mp-add model (tf-mp-source-entry nested))
-    (should (equal nested (plist-get (tf-mp-check model) :source)))
-    (tf-mp-add model (tf-mp-source-entry nested))
-    (should-error (tf-mp-check model) :type 'user-error)))
+  "不論主要來源順序，均取最深的目錄，重複最深者則拒絕。"
+  (dolist (first '(nil t))
+    (let* ((model (tf-mp-model))
+           (entries (plist-get (plist-get model :settings) tf-mp-entries))
+           (shallow (tf-mp-source-entry (concat tf-mp-app "/src"))))
+      (when first (aset entries 0 shallow))
+      (tf-mp-add model (if first (tf-mp-source-entry tf-mp-source) shallow))
+      (should (equal tf-mp-source (plist-get (tf-mp-check model) :source)))
+      (tf-mp-add model (tf-mp-source-entry tf-mp-source))
+      (should-error (tf-mp-check model) :type 'user-error))))
 
 (ert-deftest tf-mp-sources ()
   "不允許測試、相似前綴、其他模組或越界的來源。"
@@ -234,9 +238,10 @@
 
 (ert-deftest tf-mp-optional-attributes ()
   "來源有主輸出且未附屬性時可用。"
-  (let ((nested (concat tf-mp-source "/demo")) (model (tf-mp-model)))
-    (tf-mp-add model (list :kind 3 :path nested :output tf-mp-main))
-    (should (equal nested (plist-get (tf-mp-check model) :source)))))
+  (let* ((model (tf-mp-model))
+         (entries (plist-get (plist-get model :settings) tf-mp-entries)))
+    (aset entries 0 (list :kind 3 :path tf-mp-source :output tf-mp-main))
+    (should (equal tf-mp-source (plist-get (tf-mp-check model) :source)))))
 
 (ert-deftest tf-mp-trailing ()
   "JAR 與來源檔不可帶有目錄結尾。"
@@ -245,6 +250,38 @@
       (aset (tf-mp-paths model) 1 (concat tf-mp-io slash))
       (should-error (tf-mp-check model) :type 'user-error))
     (should-error (tf-mp-check (tf-mp-model) (tf-mp-target (concat tf-mp-file slash))) :type 'user-error)))
+
+(defun tf-mp-rejected (model file part)
+  "由 MODEL 核對 FILE，拒絕原因須包含 PART。"
+  (let ((reason (should-error (tf-mp-check model (tf-mp-target file)) :type 'user-error)))
+    (should (string-search part (error-message-string reason)))))
+
+(ert-deftest tf-mp-standard ()
+  "標準主要來源不分大小寫，以服務提供的拼法交付。"
+  (let* ((model (tf-mp-model))
+         (entries (plist-get (plist-get model :settings) tf-mp-entries)))
+    (aset entries 0 (tf-mp-source-entry (upcase tf-mp-source)))
+    (should (equal (upcase tf-mp-source) (plist-get (tf-mp-check model) :source)))))
+
+(ert-deftest tf-mp-resources ()
+  "即使資源目錄和主要來源共用輸出，也不可用同名資源檔啟動。"
+  (let ((file (concat tf-mp-app "/src/main/resources/demo/Main.java")))
+    (tf-mp-rejected (tf-mp-model) file "來源位置")))
+
+(ert-deftest tf-mp-custom ()
+  "已回報的自訂來源和看似標準位置的同前綴目錄也不支援。"
+  (dolist (folder '("/source" "/src/main/java2" "/src/main/java/demo"))
+    (let ((model (tf-mp-model)) (path (concat tf-mp-app folder)))
+      (tf-mp-add model (tf-mp-source-entry path))
+      (tf-mp-rejected model (concat path "/Main.java") "來源位置"))))
+
+(ert-deftest tf-mp-precedence ()
+  "執行清單不得讓其他模組或 JAR 排在主輸出之前。"
+  (dolist (index '(1 4))
+    (let* ((model (tf-mp-model)) (paths (tf-mp-paths model)))
+      (aset paths 0 (aref paths index))
+      (aset paths index tf-mp-main)
+      (tf-mp-rejected model tf-mp-file "第一項"))))
 
 (defun tf-mp-run ()
   "在 Windows 原生視窗執行 Maven 執行路徑測試。"

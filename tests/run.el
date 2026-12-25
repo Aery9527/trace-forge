@@ -1676,6 +1676,397 @@
     (funcall done config nil)
     (tf-rx-visible tf-rx-second)))
 
+(defconst tf-rx-g-java "C:/JDK/bin/java.exe")
+(defconst tf-rx-g-settings "settings.gradle")
+(defconst tf-rx-g-build "build.gradle.kts")
+(defconst tf-rx-g-wait "建置探針\n")
+(defconst tf-rx-g-key "Gradle 建置中")
+(defconst tf-rx-g-args "引數檔無效")
+(defconst tf-rx-g-error "無法啟動 Gradle 程式")
+(defconst tf-rx-g-load "Load Gradle Project")
+(defconst tf-rx-g-sync "正在同步 Gradle")
+(defconst tf-rx-g-units '(traceforge-run-java traceforge-run-gradle))
+(defvar tf-rx-g-events nil "執行設定、主控台與令牌替身的事件，最新的在前。")
+(defvar tf-rx-g-held nil "唯一的建置令牌。")
+(defvar tf-rx-g-fault nil "本例模擬的錯誤或等待條件。")
+
+(defun tf-rx-g-context (item)
+  "以 ITEM 產生新的建置資料，模擬同一工作區重新連線。"
+  (list :root tf-rx-root :option item :java tf-rx-g-java :cache tf-rx-lab))
+
+(defun tf-rx-g-acquire (ctx)
+  "拒絕重入，只在來源分頁核對 CTX 並交付令牌。"
+  (push 'acquire tf-rx-g-events)
+  (when (or tf-rx-g-held (eq tf-rx-g-fault 'acquire)
+            (not (equal ctx (traceforge-java-lsp-gradle-context))))
+    (user-error "未取得 Gradle 令牌"))
+  (setq tf-rx-g-held (make-symbol "lease")))
+
+(defun tf-rx-g-release (token)
+  "只釋放本次 TOKEN。"
+  (when (and token (eq token tf-rx-g-held))
+    (push 'release tf-rx-g-events)
+    (setq tf-rx-g-held nil)))
+
+(defun tf-rx-g-config (ctx file check)
+  "使用 CTX、FILE 和 CHECK 交付兩階段 Python 探針。"
+  (push 'config tf-rx-g-events)
+  (when (eq tf-rx-g-fault 'config) (user-error "Gradle 設定失敗"))
+  (let* ((exe (getenv "TF_PYTHON"))
+         (issue tf-rx-g-fault)
+         (script (expand-file-name "build.py" tf-rx-root)))
+    (should (equal (plist-get ctx :root) tf-rx-root))
+    (should (file-regular-p file))
+    (with-temp-file script
+      (insert "import pathlib, time, sys\nprint('建置探針', flush=True)\n")
+      (when (eq issue 'wait)
+        (insert "end = time.monotonic()+12\nwhile not pathlib.Path('resume').exists():\n"
+                "    if time.monotonic()>end: sys.exit(99)\n    time.sleep(.02)\n"))
+      (when (eq issue 'build) (insert "sys.exit(1)\n")))
+    (list :name tf-rx-java-name :program exe :directory tf-rx-root
+          :arguments (list "-u" tf-rx-b)
+          :before (list :program exe :directory tf-rx-root
+                        :arguments (list "-X" "utf8" (if (eq issue 'packet) (make-string 67000 ?x) script)))
+          :check-main (lambda () (if (eq issue 'args) tf-rx-g-args (funcall check)))
+          :cleanup (lambda () (push 'clean tf-rx-g-events)))))
+
+(defmacro tf-rx-g-console (&rest body)
+  "保留原生主控台，記錄封包、停止舊程序與啟動的順序。"
+  (declare (indent 0))
+  `(let ((loader (symbol-function 'traceforge-run--load))
+         (prepare (symbol-function 'traceforge-run-console-prepare))
+         (stop (symbol-function 'traceforge-run-console-stop))
+         (start (symbol-function 'traceforge-run-console-start)))
+     (cl-letf (((symbol-function 'traceforge-run--load)
+                (lambda (unit entry)
+                  (when (memq unit tf-rx-g-units) (push unit loaded))
+                  (unless (eq unit 'traceforge-run-gradle) (funcall loader unit entry))))
+               ((symbol-function 'traceforge-run-console-prepare)
+                (lambda (cfg dir) (push 'packet tf-rx-g-events) (funcall prepare cfg dir)))
+               ((symbol-function 'traceforge-run-console-stop)
+                (lambda () (push 'stop tf-rx-g-events) (funcall stop)))
+               ((symbol-function 'traceforge-run-console-start)
+                (lambda (req cb)
+                  (push 'start tf-rx-g-events)
+                  (when (eq tf-rx-g-fault 'start) (user-error "探針啟動失敗"))
+                  (funcall start req cb))))
+       ,@body)))
+
+(defmacro tf-rx-gradle (&rest body)
+  "在已開啟的 Java 分頁模擬匯入與許可，執行 BODY。"
+  (declare (indent 0))
+  `(tf-rx-with 'trusted
+     (require 'traceforge-run-console)
+     (require 'traceforge-run-view)
+     (require 'traceforge-run-java)
+     (cl-progv '(features) (list (append '(traceforge-java-lsp traceforge-java-workspace traceforge-maven) features))
+       (let* ((file (tf-rx-java-project "demo"))
+              (source (find-file-noselect file))
+              (settings (expand-file-name tf-rx-g-settings tf-rx-root))
+              (item (list (traceforge-trust-ui-session)))
+              (connected t) (allowed t) (asks 0) (withdrawn 0)
+              (tf-rx-g-events nil) (tf-rx-g-held nil) (tf-rx-g-fault nil)
+              (original (symbol-function 'message))
+              prompt loaded notes immediate
+              (go (lambda () (traceforge-workbench-open file) (execute-kbd-macro tf-rx-current)))
+              (accept (lambda () (funcall go) (tf-rx-prompt tf-rx-title tf-rx-java-name)
+                        (execute-kbd-macro [left return]))))
+         (with-temp-file settings)
+         (cl-letf (((symbol-function 'traceforge-java-lsp-maven-context) #'ignore)
+                   ((symbol-function 'traceforge-java-lsp-gradle-context)
+                    (lambda ()
+                      (when (and connected (eq source (current-buffer)))
+                        (cond (tf-rx-g-held tf-rx-g-key) ((stringp connected) connected)
+                              (t (tf-rx-g-context item))))))
+                   ((symbol-function 'traceforge-java-workspace-option) (lambda () item))
+                   ((symbol-function 'traceforge-java-workspace-allowed-p) (lambda (opt) (and allowed (eq item opt))))
+                   ((symbol-function 'traceforge-java-lsp-gradle-acquire) #'tf-rx-g-acquire)
+                   ((symbol-function 'traceforge-java-lsp-gradle-release) #'tf-rx-g-release)
+                   ((symbol-function 'traceforge-java-lsp-gradle-held-p) (lambda (key) (and key (eq key tf-rx-g-held))))
+                   ((symbol-function 'traceforge-run-gradle-configuration) #'tf-rx-g-config)
+                   ((symbol-function 'traceforge-maven-confirm-run)
+                    (lambda (info reply)
+                      (should (eq source (current-buffer)))
+                      (should (eq item (plist-get info :gradle)))
+                      (should (equal tf-rx-root (plist-get info :root)))
+                      (should (equal tf-rx-g-java (plist-get info :java)))
+                      (cl-incf asks)
+                      (setq prompt reply)
+                      (when immediate (funcall immediate reply))
+                      (lambda () (cl-incf withdrawn))))
+                   ((symbol-function 'message)
+                    (lambda (&rest args)
+                      (when (car args) (push (apply #'format args) notes))
+                      (apply original args))))
+           (tf-rx-g-console
+             (unwind-protect (progn ,@body) (traceforge-run-mode -1)))
+           (should-not tf-rx-g-held))))))
+
+(defun tf-rx-g-resume ()
+  "讓建置成功交接。"
+  (with-temp-file (expand-file-name "resume" tf-rx-root)))
+
+(ert-deftest tf-rx-gradle-start ()
+  "許可、封包、令牌與替換依序完成，兩階段輸出在同一分頁。"
+  (tf-rx-gradle
+    (let ((old (tf-rx-start)))
+      (setq tf-rx-g-events nil)
+      (funcall accept)
+      (tf-rx-preserved old)
+      (should (= 1 asks))
+      (funcall prompt t)
+      (let ((result (tf-rx-visible tf-rx-second)))
+        (should-not (buffer-live-p old))
+        (should (string-search tf-rx-g-wait (tf-rx-text result)))
+        (should (equal (reverse loaded) tf-rx-g-units))
+        (should (equal (reverse tf-rx-g-events) '(config packet acquire stop start release)))
+        (should-not tf-rx-g-held)
+        (should (equal file traceforge-run--last))
+        (execute-kbd-macro tf-rx-stop)
+        (should (eq 'clean (car tf-rx-g-events)))))))
+
+(ert-deftest tf-rx-gradle-rerun ()
+  "背景分頁重跑沿用許可，清理舊設定不得釋放新令牌。"
+  (tf-rx-gradle
+    (funcall go)
+    (funcall prompt t)
+    (let ((old (tf-rx-visible tf-rx-second)))
+      (traceforge-workbench-open tf-rx-a)
+      (setq tf-rx-g-fault 'wait tf-rx-g-events nil)
+      (execute-kbd-macro tf-rx-rerun)
+      (should-not (buffer-live-p old))
+      (tf-rx-visible tf-rx-g-wait)
+      (should tf-rx-g-held)
+      (should (equal (reverse tf-rx-g-events) '(config packet acquire stop clean start)))
+      (tf-rx-g-resume)
+      (tf-rx-visible tf-rx-second)
+      (should-not tf-rx-g-held)
+      (should (= 1 asks)))))
+
+(ert-deftest tf-rx-gradle-reask ()
+  "換成同值的不同物件、停用再啟用或重新信任，都要重新詢問。"
+  (tf-rx-gradle
+    (dolist (event '(initial option mode trust))
+      (pcase event
+        ('option (setq item (copy-sequence item)))
+        ('mode (traceforge-run-mode -1) (traceforge-run-mode 1))
+        ('trust (tf-rx-trust 'preview) (tf-rx-trust 'trusted)
+                (setq item (list (traceforge-trust-ui-session)))))
+      (setq prompt nil)
+      (funcall go)
+      (should prompt)
+      (funcall prompt t)
+      (tf-rx-visible tf-rx-second)
+      (execute-kbd-macro tf-rx-stop))
+    (should (= 4 asks))))
+
+(ert-deftest tf-rx-gradle-cancel ()
+  "取消、撤回與過期回呼不影響既有程序和許可。"
+  (tf-rx-gradle
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (funcall prompt nil)
+      (tf-rx-preserved old)
+      (funcall accept)
+      (traceforge-run-stop)
+      (should (= 1 withdrawn))
+      (funcall prompt t)
+      (should-not traceforge-run--preparing)
+      (tf-rx-preserved old)
+      (funcall accept)
+      (should (= 3 asks))
+      (funcall prompt nil))))
+
+(ert-deftest tf-rx-gradle-immediate ()
+  "開窗失敗或同步答覆時不得遺留要求。"
+  (tf-rx-gradle
+    (let ((old (tf-rx-start)))
+      (setq immediate (lambda (_) (user-error "開窗失敗")))
+      (funcall accept)
+      (should-not traceforge-run--preparing)
+      (tf-rx-preserved old)
+      (setq immediate (lambda (reply) (funcall reply t)))
+      (funcall accept)
+      (tf-rx-visible tf-rx-second)
+      (should (= 2 asks))
+      (should-not traceforge-run--preparing))))
+
+(ert-deftest tf-rx-gradle-stale ()
+  "詢問期間來源異動或選項換人，保留舊程序且不保存許可。"
+  (dolist (change '(close edit option))
+    (tf-rx-gradle
+      (let ((old (tf-rx-start)))
+        (funcall accept)
+        (pcase change
+          ('close (kill-buffer source))
+          ('edit (with-current-buffer source (goto-char (point-max)) (insert "// changed")))
+          ('option (setq item (copy-sequence item))))
+        (funcall prompt t)
+        (should-not traceforge-run--preparing)
+        (should (seq-some (lambda (note) (string-search tf-rx-g-error note)) notes))
+        (tf-rx-preserved old)
+        (unless (eq change 'close)
+          (funcall accept)
+          (should (= 2 asks))
+          (funcall prompt nil))))))
+
+(ert-deftest tf-rx-gradle-kept ()
+  "取得令牌前失敗不得停止舊程序或遺留設定。"
+  (dolist (issue '(config packet acquire))
+    (tf-rx-gradle
+      (let ((old (tf-rx-start)))
+        (funcall accept)
+        (setq tf-rx-g-events nil tf-rx-g-fault issue)
+        (funcall prompt t)
+        (should (seq-some (lambda (note) (string-search tf-rx-g-error note)) notes))
+        (should-not tf-rx-g-held)
+        (should (equal (reverse tf-rx-g-events)
+                       (pcase issue ('config '(config)) ('packet '(config packet clean))
+                              ('acquire '(config packet acquire clean)))))
+        (tf-rx-preserved old)))))
+
+(ert-deftest tf-rx-gradle-start-error ()
+  "啟動主控台失敗時釋放令牌並清理。"
+  (tf-rx-gradle
+    (funcall go)
+    (setq tf-rx-g-fault 'start)
+    (funcall prompt t)
+    (should (equal (reverse tf-rx-g-events) '(config packet acquire start release clean)))
+    (should-not traceforge-run--last)
+    (should-not traceforge-run--preparing)))
+
+(ert-deftest tf-rx-gradle-failure ()
+  "建置出錯或引數檔無效時保留診斷，重跑不再確認。"
+  (dolist (issue '(build args))
+    (tf-rx-gradle
+      (setq tf-rx-g-fault issue)
+      (funcall go)
+      (funcall prompt t)
+      (let ((buf (tf-rx-visible (if (eq issue 'build) tf-rx-go-failed tf-rx-g-args))))
+        (should-not tf-rx-g-held)
+        (should-not (string-search tf-rx-second (tf-rx-text buf)))
+        (should (equal (last (reverse tf-rx-g-events) 2) '(release clean)))
+        (setq tf-rx-g-fault nil)
+        (execute-kbd-macro tf-rx-rerun)
+        (tf-rx-visible tf-rx-second)
+        (should (= 1 asks))))))
+
+(defmacro tf-rx-g-waiting (&rest body)
+  "在令牌仍有效且尚未交接時執行 BODY。"
+  (declare (indent 0))
+  `(tf-rx-gradle
+     (setq tf-rx-g-fault 'wait)
+     (funcall go)
+     (funcall prompt t)
+     (let ((building (tf-rx-visible tf-rx-g-wait)))
+       (should tf-rx-g-held)
+       ,@body)))
+
+(ert-deftest tf-rx-gradle-detach ()
+  "取得令牌後來源關閉或服務停止都不阻斷交接。"
+  (tf-rx-g-waiting
+    (setq connected nil)
+    (kill-buffer source)
+    (tf-rx-g-resume)
+    (should (eq building (tf-rx-visible tf-rx-second)))
+    (should-not tf-rx-g-held)))
+
+(ert-deftest tf-rx-gradle-deny ()
+  "交接時核對令牌、匯入許可、選項與外部信任異動。"
+  (dolist (issue '(lease import option external))
+    (tf-rx-g-waiting
+      (pcase issue
+        ('lease (setq tf-rx-g-held nil))
+        ('import (setq allowed nil))
+        ('option (setq item (copy-sequence item)))
+        ('external (let ((traceforge-trust-changed-hook nil)) (tf-rx-trust 'preview))))
+      (tf-rx-g-resume)
+      (tf-rx-wait (lambda () (memq 'clean tf-rx-g-events)))
+      (should-not tf-rx-g-held)
+      (should (string-search "Gradle" (tf-rx-text building)))
+      (should-not (string-search tf-rx-second (tf-rx-text building))))))
+
+(ert-deftest tf-rx-gradle-external-restore ()
+  "交接時發現外部撤權，即使信任期間未更新，恢復後仍須重新詢問。"
+  (tf-rx-g-waiting
+    (let ((session (traceforge-trust-ui-session)) (traceforge-trust-changed-hook nil))
+      (tf-rx-trust 'preview)
+      (tf-rx-g-resume)
+      (tf-rx-wait (lambda () (memq 'clean tf-rx-g-events)))
+      (should-not tf-rx-g-held)
+      (should (string-search "Gradle" (tf-rx-text building)))
+      (should-not (string-search tf-rx-second (tf-rx-text building)))
+      (should-not traceforge-run--gradle-permit)
+      (tf-rx-trust 'trusted)
+      (should (eq session (traceforge-trust-ui-session)))
+      (let ((output (tf-rx-text building)))
+        (execute-kbd-macro tf-rx-rerun)
+        (should (= asks 2))
+        (should-not tf-rx-g-held)
+        (should (eq traceforge-run--buffer building))
+        (should (equal output (tf-rx-text building)))
+        (funcall prompt nil)))))
+
+(ert-deftest tf-rx-gradle-busy ()
+  "建置中不能再次取得令牌，先停止才可重跑。"
+  (tf-rx-g-waiting
+    (let ((err (should-error (traceforge-run-rerun) :type 'user-error)))
+      (should (string-search "請先停止" (error-message-string err))))
+    (should tf-rx-g-held)
+    (should (process-live-p (get-buffer-process building)))
+    (execute-kbd-macro tf-rx-stop)
+    (tf-rx-visible tf-rx-go-stop)
+    (should-not tf-rx-g-held)
+    (setq tf-rx-g-fault nil)
+    (execute-kbd-macro tf-rx-rerun)
+    (tf-rx-visible tf-rx-second)
+    (should (= 1 asks))))
+
+(ert-deftest tf-rx-gradle-end ()
+  "關閉、撤權、停用、工作台停止及退出都先釋放令牌再清理設定。"
+  (dolist (event '(close revoke disable shutdown exit))
+    (tf-rx-g-waiting
+      (pcase event
+        ('close (execute-kbd-macro tf-rx-toggle) (execute-kbd-macro tf-rx-close)
+                (execute-kbd-macro [return]))
+        ('revoke (tf-rx-trust 'preview))
+        ('disable (traceforge-run-mode -1))
+        ('shutdown (traceforge-workbench-stop))
+        ('exit (run-hooks 'kill-emacs-hook)))
+      (should-not (buffer-live-p building))
+      (should-not tf-rx-g-held)
+      (should (equal (last (reverse tf-rx-g-events) 2) '(release clean))))))
+
+(ert-deftest tf-rx-gradle-save-change ()
+  "儲存後不能改用新的設定或不同的建置方式。"
+  (dolist (change '(pure option maven))
+    (tf-rx-gradle
+      (traceforge-workbench-open file)
+      (cl-letf (((symbol-function 'traceforge-editing-save-all)
+                 (lambda ()
+                   (pcase change
+                     ('pure (delete-file settings) (setq connected nil))
+                     ('option (setq item (copy-sequence item)))
+                     ('maven (setq connected nil)))))
+                ((symbol-function 'traceforge-java-lsp-maven-context)
+                 (lambda () (and (eq change 'maven) (not connected) (list :server t)))))
+        (let ((err (should-error (traceforge-run-current) :type 'user-error)))
+          (should (string-search "變更" (error-message-string err))))
+        (should-not prompt)))))
+
+(ert-deftest tf-rx-gradle-reasons ()
+  "未匯入、缺少設定檔與同步中各有不同提示。"
+  (tf-rx-gradle
+    (traceforge-workbench-open file)
+    (dolist (reason (list tf-rx-g-sync tf-rx-g-load tf-rx-g-settings))
+      (setq connected (and (equal reason tf-rx-g-sync) tf-rx-g-sync))
+      (when (equal reason tf-rx-g-settings)
+        (delete-file settings)
+        (with-temp-file (expand-file-name tf-rx-g-build tf-rx-root)))
+      (let ((err (should-error (traceforge-run-current) :type 'user-error)))
+        (should (string-search reason (error-message-string err))))
+      (should-not prompt))))
+
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"
   (and (zerop (ert-stats-completed-unexpected stats))

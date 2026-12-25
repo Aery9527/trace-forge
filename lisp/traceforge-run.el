@@ -23,16 +23,24 @@
 (declare-function traceforge-run-view-refresh "traceforge-run-view" ())
 
 (declare-function traceforge-java-lsp-maven-context "traceforge-java-lsp" ())
+(declare-function traceforge-java-lsp-gradle-context "traceforge-java-lsp" ())
+(declare-function traceforge-java-lsp-gradle-acquire "traceforge-java-lsp" (context))
+(declare-function traceforge-java-lsp-gradle-held-p "traceforge-java-lsp" (token))
+(declare-function traceforge-java-lsp-gradle-release "traceforge-java-lsp" (token))
+(declare-function traceforge-java-workspace-option "traceforge-java-workspace" ())
+(declare-function traceforge-java-workspace-allowed-p "traceforge-java-workspace" (option))
+(declare-function traceforge-run-gradle-configuration "traceforge-run-gradle" (context file check))
 (declare-function traceforge-maven-confirm-run "traceforge-maven" (info reply))
 (declare-function traceforge-maven-prepare-start "traceforge-maven-prepare" (ask callback))
 (declare-function traceforge-maven-prepare-cancel "traceforge-maven-prepare" (job))
 (declare-function traceforge-maven-prepare-reset "traceforge-maven-prepare" ())
 
 (cl-defstruct (traceforge-run-plan (:constructor traceforge-run--plan))
-  "一次執行要求。MAVEN 是預檢時的來源分頁與服務，純 Java 等其他設定為 nil。"
-  root token file maven job timer remove-progress)
+  "一次執行要求。MAVEN 保存來源分頁與服務，GRADLE 保存來源分頁與核准的選項。"
+  root token file maven gradle job timer remove-progress)
 
-(defvar traceforge-run--preparing nil "尚在準備或等待顯示的 Maven 執行要求。")
+(defvar traceforge-run--preparing nil "準備中的 Maven 執行要求或等待確認的 Gradle 執行要求。")
+(defvar traceforge-run--gradle-permit nil "本次信任期間允許執行的 Gradle 選項。")
 (defconst traceforge-run--wait 0.2 "其他視窗仍在操作時重查的間隔秒數。")
 (defconst traceforge-run--stop-id "Stop" "停止程序或取消準備的動作。")
 (defconst traceforge-run--preparation "正在準備 Maven 執行" "準備期間的固定提示。")
@@ -77,15 +85,17 @@
     t))
 
 (defun traceforge-run--withdraw ()
-  "先解除目前的 Maven 要求，再撤回在途工作，保留舊程序。"
+  "先解除目前的建置要求，再撤回在途工作，保留舊程序。"
   (when-let* ((plan traceforge-run--preparing))
     (traceforge-run--finish-plan plan)
     (when-let* ((timer (traceforge-run-plan-timer plan))) (cancel-timer timer))
     (when-let* ((job (traceforge-run-plan-job plan)))
-      (save-current-buffer (traceforge-maven-prepare-cancel job)))))
+      (save-current-buffer
+        (if (traceforge-run-plan-gradle plan) (funcall job) (traceforge-maven-prepare-cancel job))))))
 
 (defun traceforge-run--reset-permit ()
-  "清除本次信任期間的許可，不因此載入 Maven。"
+  "清除本次信任期間的許可，不因此載入建置模組。"
+  (setq traceforge-run--gradle-permit nil)
   (when (featurep 'traceforge-maven-prepare) (traceforge-maven-prepare-reset)))
 
 (defun traceforge-run--owns-p (token)
@@ -249,10 +259,10 @@
   "只撤回 PLAN，不得停止目前程序或其他工作。"
   (when (eq plan traceforge-run--preparing)
     (traceforge-run--withdraw)
-    (message "已取消 Maven 執行準備")))
+    (message "%s" (if (traceforge-run-plan-gradle plan) "已取消 Gradle 執行確認" "已取消 Maven 執行準備"))))
 
 (defun traceforge-run-stop ()
-  "取消準備中的 Maven 執行，沒有準備工作時停止目前程序。"
+  "取消準備中的執行，沒有準備工作時停止目前程序。"
   (interactive)
   (if traceforge-run--preparing
       (traceforge-run--cancel-plan traceforge-run--preparing)
@@ -335,15 +345,38 @@
        ((or context (file-exists-p (expand-file-name "pom.xml" root)))
         (user-error "專案含 pom.xml，請先開啟 Java 檔案並執行 Load Maven Project，載入完成後再執行。"))))))
 
+(defun traceforge-run--gradle (root file)
+  "檢查 ROOT 中 FILE 的 Gradle 連線。沒有載入時依根目錄標記提示下一步。"
+  (when (and (stringp file) (string-suffix-p ".java" file))
+    (let* ((source (and (featurep 'traceforge-java-lsp) (traceforge-run--source file)))
+           (ctx (and source (fboundp 'traceforge-java-lsp-gradle-context)
+                     (with-current-buffer source (traceforge-java-lsp-gradle-context)))))
+      (cond
+       ((equal ctx "Gradle 建置中") (user-error "%s，請先停止目前的執行，再重新執行" ctx))
+       ((stringp ctx) (user-error "%s" ctx))
+       ((and ctx (featurep 'traceforge-maven)) (cons source (plist-get ctx :option)))
+       ((or ctx (file-exists-p (expand-file-name "settings.gradle" root))
+            (file-exists-p (expand-file-name "settings.gradle.kts" root)))
+        (user-error "請先開啟 Java 檔案並執行 Load Gradle Project，載入完成後再執行"))
+       ((or (file-exists-p (expand-file-name "build.gradle" root))
+            (file-exists-p (expand-file-name "build.gradle.kts" root)))
+        (user-error "請先在專案根建立 settings.gradle，再載入 Gradle 專案"))))))
+
+(defun traceforge-run--same-p (previous current)
+  "檢查 PREVIOUS 與 CURRENT 的分頁和建置依據是否仍為原物件。"
+  (and (eq (car previous) (car current)) (eq (cdr previous) (cdr current))))
+
 (defun traceforge-run--save (plan)
   "按 PLAN 的信任期間儲存全部文件，再確認原預檢結果仍然適用。"
   (let ((root (traceforge-run-plan-root plan)) (token (traceforge-run-plan-token plan))
-        (previous (traceforge-run-plan-maven plan)))
+        (file (traceforge-run-plan-file plan)))
     (traceforge-run--authorize root token)
     (traceforge-editing-save-all)
     (traceforge-run--authorize root token)
-    (let ((current (traceforge-run--maven root (traceforge-run-plan-file plan))))
-      (unless (and (eq (car previous) (car current)) (eq (cdr previous) (cdr current)))
+    (let ((maven (traceforge-run--maven root file)))
+      (unless (and (traceforge-run--same-p (traceforge-run-plan-maven plan) maven)
+                   (or maven (traceforge-run--same-p (traceforge-run-plan-gradle plan)
+                                                     (traceforge-run--gradle root file))))
         (user-error "%s" traceforge-run--changed)))))
 
 (defun traceforge-run--console (plan config)
@@ -482,15 +515,111 @@
        (job (setf (traceforge-run-plan-job plan) job))
        (t (traceforge-run--finish-plan plan))))))
 
+(defun traceforge-run--gradle-context (plan)
+  "確認 PLAN 來源未被替換，取得同一份選項的最新建置資料。"
+  (pcase-let* ((`(,source . ,option) (traceforge-run-plan-gradle plan))
+               (file (traceforge-run-plan-file plan)))
+    (traceforge-run--authorize (traceforge-run-plan-root plan) (traceforge-run-plan-token plan))
+    (unless (eq source (traceforge-run--source file)) (user-error "%s" traceforge-run--changed))
+    (with-current-buffer source
+      (when (buffer-modified-p) (user-error "請先儲存 Java 文件"))
+      (let ((ctx (traceforge-java-lsp-gradle-context)))
+        (when (stringp ctx) (user-error "%s" ctx))
+        (unless (and (eq option (plist-get ctx :option))
+                     (eq option (traceforge-java-workspace-option))
+                     (traceforge-java-workspace-allowed-p option))
+          (user-error "%s" traceforge-run--changed))
+        ctx))))
+
+(defun traceforge-run--gradle-check (plan lease)
+  "在建置與主程式之間核對 PLAN 和 LEASE，失效只交回原因，不中止其他程序。"
+  (let ((root (traceforge-run-plan-root plan)) (option (cdr (traceforge-run-plan-gradle plan))))
+    (if (and traceforge-run-mode (equal root (traceforge-workbench-root))
+             (eq (traceforge-run-plan-token plan) (traceforge-trust-ui-session))
+             (eq 'trusted (car (traceforge-trust-choice root)))
+             (eq option traceforge-run--gradle-permit)
+             (eq option (traceforge-java-workspace-option))
+             (traceforge-java-workspace-allowed-p option)
+             (traceforge-java-lsp-gradle-held-p lease))
+        (progn (traceforge-java-lsp-gradle-release lease) t)
+      "Gradle 執行許可或建置令牌已失效，請重新執行")))
+
+(defun traceforge-run--gradle-start (plan ctx)
+  "為 PLAN 準備 CTX 的兩階段執行，封包與令牌均取得後才能替換原程序。"
+  (let* ((origin (selected-window))
+         (lease nil) (denied nil)
+         (check (lambda ()
+                  (setq denied t)
+                  (let ((result (traceforge-run--gradle-check plan lease)))
+                    (when (eq result t) (setq denied nil))
+                    result)))
+         (config (traceforge-run-gradle-configuration ctx (traceforge-run-plan-file plan) check))
+         (clean (plist-get config :cleanup)))
+    (plist-put config :cleanup
+               (lambda ()
+                 (when lease (traceforge-java-lsp-gradle-release lease))
+                 (when (and denied (eq traceforge-run--gradle-permit (plist-get ctx :option)))
+                   (setq traceforge-run--gradle-permit nil))
+                 (funcall clean)))
+    (let ((request (traceforge-run--console plan config)))
+      (unwind-protect
+          (setq lease (with-current-buffer (car (traceforge-run-plan-gradle plan))
+                        (traceforge-java-lsp-gradle-acquire ctx)))
+        (unless lease (traceforge-run--release request)))
+      (unless lease (user-error "無法取得 Gradle 建置令牌"))
+      (traceforge-run--replace plan request origin))))
+
+(defun traceforge-run--gradle-error (err)
+  "在執行確認的呼叫端回報 ERR。"
+  (message "無法啟動 Gradle 程式。%s" (error-message-string err)))
+
+(defun traceforge-run--gradle-answer (plan accepted)
+  "只在 PLAN 仍等待答覆時依 ACCEPTED 決定是否建置。"
+  (when (and (traceforge-run--finish-plan plan) accepted)
+    (let ((traceforge-run--busy t))
+      (condition-case err
+          (let ((ctx (traceforge-run--gradle-context plan)))
+            (setq traceforge-run--gradle-permit (plist-get ctx :option))
+            (traceforge-run--gradle-start plan ctx))
+        ((error quit) (traceforge-run--gradle-error err))))))
+
+(defun traceforge-run--gradle-ask (plan ctx)
+  "顯示 CTX 的執行範圍，開窗失敗或同步答覆不得遺留 PLAN。"
+  (let ((info (list :root (plist-get ctx :root) :java (plist-get ctx :java)
+                    :gradle (plist-get ctx :option))))
+    (setq traceforge-run--preparing plan)
+    (condition-case err
+        (let ((close (with-current-buffer (car (traceforge-run-plan-gradle plan))
+                       (traceforge-maven-confirm-run
+                        info (lambda (accepted) (traceforge-run--gradle-answer plan accepted))))))
+          (if (eq plan traceforge-run--preparing)
+              (setf (traceforge-run-plan-job plan) close)
+            (funcall close)))
+      ((error quit)
+       (traceforge-run--finish-plan plan)
+       (traceforge-run--gradle-error err)))))
+
+(defun traceforge-run--gradle-build (plan)
+  "為 PLAN 核對執行模組和選項，只有同一份許可可直接使用。"
+  (traceforge-run--load 'traceforge-run-java 'traceforge-run-java-configuration)
+  (traceforge-run--load 'traceforge-run-gradle 'traceforge-run-gradle-configuration)
+  (let ((ctx (traceforge-run--gradle-context plan)))
+    (if (eq (plist-get ctx :option) traceforge-run--gradle-permit)
+        (traceforge-run--gradle-start plan ctx)
+      (setq traceforge-run--gradle-permit nil)
+      (traceforge-run--gradle-ask plan ctx))))
+
 (defun traceforge-run--launch (plan)
-  "儲存後執行 PLAN，只有 Maven 使用非同步準備。"
+  "儲存後依 PLAN 的建置方式準備執行。"
   (let ((traceforge-run--busy t) (origin (selected-window)))
     (traceforge-run--save plan)
-    (if (traceforge-run-plan-maven plan)
-        (traceforge-run--build plan)
+    (cond
+     ((traceforge-run-plan-maven plan) (traceforge-run--build plan))
+     ((traceforge-run-plan-gradle plan) (traceforge-run--gradle-build plan))
+     (t
       (let ((config (traceforge-run--configuration (traceforge-run-plan-root plan)
                                                    (traceforge-run-plan-file plan))))
-        (traceforge-run--replace plan (traceforge-run--console plan config) origin)))))
+        (traceforge-run--replace plan (traceforge-run--console plan config) origin))))))
 
 (defun traceforge-run--select (file rerun)
   "預檢 FILE，RERUN 可略過停止舊程序的詢問。"
@@ -498,8 +627,9 @@
          (root (traceforge-workbench-root)) (token (traceforge-trust-ui-session)))
     (traceforge-run--authorize root token)
     (let* ((maven (traceforge-run--maven root file))
-           (plan (traceforge-run--plan :root root :token token :file file :maven maven))
-           (target (if maven (cons file (file-name-base file)) (traceforge-run--target root file)))
+           (gradle (unless maven (traceforge-run--gradle root file)))
+           (plan (traceforge-run--plan :root root :token token :file file :maven maven :gradle gradle))
+           (target (if (or maven gradle) (cons file (file-name-base file)) (traceforge-run--target root file)))
            (launch (lambda () (traceforge-run--launch plan))))
       (if (and (not rerun) (traceforge-run--running))
           (let ((same (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
@@ -510,7 +640,9 @@
 (defun traceforge-run--request (file rerun)
   "執行 FILE。RERUN 表示重用目前分頁，可直接替換。"
   (cond
-   (traceforge-run--preparing (traceforge-run--progress traceforge-run--preparation))
+   (traceforge-run--preparing
+    (traceforge-run--progress (if (traceforge-run-plan-gradle traceforge-run--preparing)
+                                  "正在確認 Gradle 執行許可" traceforge-run--preparation)))
    ((not (or traceforge-run--busy traceforge-run--pending traceforge-run--timer))
     (traceforge-run--select file rerun))))
 

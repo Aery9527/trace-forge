@@ -1,5 +1,6 @@
 ;;; traceforge-run.el --- Run 工具窗與執行控制 -*- lexical-binding: t; -*-
 
+(require 'cl-lib)
 (require 'traceforge-actions)
 (require 'traceforge-editing)
 (require 'traceforge-popup)
@@ -20,6 +21,23 @@
 (declare-function traceforge-run-view-empty "traceforge-run-view" (notify))
 (declare-function traceforge-run-view-attach "traceforge-run-view" (name notify))
 (declare-function traceforge-run-view-refresh "traceforge-run-view" ())
+
+(declare-function traceforge-java-lsp-maven-context "traceforge-java-lsp" ())
+(declare-function traceforge-maven-confirm-run "traceforge-maven" (info reply))
+(declare-function traceforge-maven-prepare-start "traceforge-maven-prepare" (ask callback))
+(declare-function traceforge-maven-prepare-cancel "traceforge-maven-prepare" (job))
+(declare-function traceforge-maven-prepare-reset "traceforge-maven-prepare" ())
+
+(cl-defstruct (traceforge-run-plan (:constructor traceforge-run--plan))
+  "一次執行要求。MAVEN 是預檢時的來源分頁與服務，純 Java 等其他設定為 nil。"
+  root token file maven job timer)
+
+(defvar traceforge-run--preparing nil "尚在準備或等待顯示的 Maven 執行要求。")
+(defconst traceforge-run--wait 0.2 "其他視窗仍在操作時重查的間隔秒數。")
+(defconst traceforge-run--stop-id "Stop" "停止程序或取消準備的動作。")
+(defconst traceforge-run--building "正在同步並建置 Maven" "等待同步與建置的提示。")
+(defconst traceforge-run--changed "Java 分頁或服務已變更，請重新執行" "預檢後可能已變更專案。")
+
 
 (defconst traceforge-run--id "ActivateRunToolWindow" "下方工具窗識別碼。")
 (defvar traceforge-run--registered nil "本模式已登記的動作，最後登記者在前。")
@@ -50,6 +68,24 @@
   (and traceforge-run--file (buffer-live-p traceforge-run--buffer)
        (with-current-buffer traceforge-run--buffer (traceforge-run-console-live-p))))
 
+(defun traceforge-run--withdraw ()
+  "先解除目前的 Maven 要求，再撤回在途工作，保留舊程序。"
+  (when-let* ((plan traceforge-run--preparing))
+    (setq traceforge-run--preparing nil)
+    (when-let* ((timer (traceforge-run-plan-timer plan))) (cancel-timer timer))
+    (when-let* ((job (traceforge-run-plan-job plan)))
+      (save-current-buffer (traceforge-maven-prepare-cancel job)))))
+
+(defun traceforge-run--reset-permit ()
+  "清除本次信任期間的許可，不因此載入 Maven。"
+  (when (featurep 'traceforge-maven-prepare) (traceforge-maven-prepare-reset)))
+
+(defun traceforge-run--owns-p (token)
+  "判斷 TOKEN 是否屬於目前或準備中的執行工作。"
+  (and token (or (eq token traceforge-run--token)
+                 (and traceforge-run--preparing (eq token (traceforge-run-plan-token traceforge-run--preparing))))))
+
+
 (defun traceforge-run--cancel ()
   "先清除待辦操作，避免關窗時把撤回當成使用者回應。"
   (let ((frame traceforge-run--frame))
@@ -63,10 +99,12 @@
   "外部刪除分頁時撤回確認，不遺失上次執行的記憶。"
   (when (eq traceforge-run--buffer (current-buffer))
     (setq traceforge-run--buffer nil traceforge-run--file nil)
+    (traceforge-run--withdraw)
     (traceforge-run--cancel)))
 
 (defun traceforge-run--close ()
   "關閉本工具的內容，保留最後成功啟動的檔案。"
+  (traceforge-run--withdraw)
   (traceforge-run--cancel)
   (let ((old traceforge-run--buffer))
     (setq traceforge-run--buffer nil traceforge-run--file nil)
@@ -76,13 +114,20 @@
 
 (defun traceforge-run--clear ()
   "撤銷本次信任期間所有執行內容。"
+  (traceforge-run--withdraw)
+  (traceforge-run--reset-permit)
   (setq traceforge-run--last nil traceforge-run--token nil)
   (traceforge-run--close))
 
 (defun traceforge-run--recheck ()
-  "工作台切換信任期間時立即清理。"
-  (when (and traceforge-run--token (not (eq traceforge-run--token (traceforge-trust-ui-session))))
-    (traceforge-run--clear)))
+  "工作台切換信任期間時立即清理，包含尚未啟動的工作。"
+  (let ((current (traceforge-trust-ui-session))
+        (pending (and traceforge-run--preparing (traceforge-run-plan-token traceforge-run--preparing))))
+    (cond
+     ((or (and traceforge-run--token (not (eq current traceforge-run--token)))
+          (and pending (not (eq current pending))))
+      (traceforge-run--clear))
+     ((not (or pending traceforge-run--token)) (traceforge-run--reset-permit)))))
 
 (defun traceforge-run--authorize (root token)
   "只允許操作開始時的專案 ROOT 和信任期間 TOKEN。"
@@ -90,7 +135,7 @@
                (equal root (traceforge-workbench-root))
                (eq token (traceforge-trust-ui-session))
                (eq 'trusted (car (traceforge-trust-choice root))))
-    (when (and token (eq token traceforge-run--token)) (traceforge-run--clear))
+    (when (traceforge-run--owns-p token) (traceforge-run--clear))
     (user-error "請先信任目前專案再執行程式")))
 
 (defun traceforge-run--continue (owner action)
@@ -180,9 +225,8 @@
             (traceforge-popup-close frame)))
       (unless frame (setq traceforge-run--pending nil)))))
 
-(defun traceforge-run-stop ()
+(defun traceforge-run--stop-process ()
   "停止目前程序，保留分頁。"
-  (interactive)
   (when (traceforge-run--running)
     (traceforge-run--cancel)
     (with-current-buffer traceforge-run--buffer
@@ -190,15 +234,23 @@
       (traceforge-run--clean)
       (traceforge-run-view-refresh))))
 
+(defun traceforge-run-stop ()
+  "取消準備中的 Maven 執行，沒有準備工作時停止目前程序。"
+  (interactive)
+  (if traceforge-run--preparing
+      (progn (traceforge-run--withdraw) (message "已取消 Maven 執行準備"))
+    (traceforge-run--stop-process)))
+
 (defun traceforge-run--notify (event)
   "只處理目前分頁的 EVENT。"
   (when (eq (current-buffer) traceforge-run--buffer)
     (pcase event
       ('focus (traceforge-workbench-focus))
       ('hide (traceforge-workbench-hide-bottom traceforge-run--id))
-      ('stop (traceforge-run-stop))
+      ('stop (traceforge-run--stop-process))
       ('rerun (traceforge-run-rerun))
-      ('close (if (traceforge-run--running)
+      ('close (traceforge-run--withdraw)
+              (if (traceforge-run--running)
                   (traceforge-run--ask 'close nil #'traceforge-run--close)
                 (traceforge-run--close))))))
 
@@ -247,18 +299,45 @@
         (cons file (plist-get config :name))
       (traceforge-run--release config))))
 
-(defun traceforge-run--prepare (root token file)
-  "儲存全部檔案，確認 ROOT、TOKEN 仍有效後為 FILE 準備啟動資料。"
-  (traceforge-run--authorize root token)
-  (traceforge-editing-save-all)
-  (traceforge-run--authorize root token)
-  (let ((config (traceforge-run--configuration root file)) request)
+(defun traceforge-run--source (file)
+  "尋找 FILE 仍開啟的 Java 分頁，允許背景分頁與不同的路徑大小寫。"
+  (seq-find (lambda (buffer)
+              (with-current-buffer buffer
+                (and (eq major-mode 'java-mode) buffer-file-name
+                     (string-equal-ignore-case buffer-file-name file))))
+            (traceforge-workbench-tabs)))
+
+(defun traceforge-run--maven (root file)
+  "只對 ROOT 內已載入的 Maven 文件 FILE 取得來源及服務，不自動匯入。"
+  (when (and (stringp file) (string-suffix-p ".java" file))
+    (let* ((source (and (featurep 'traceforge-java-lsp) (traceforge-run--source file)))
+           (context (and source (with-current-buffer source (traceforge-java-lsp-maven-context)))))
+      (cond
+       ((stringp context) (user-error "%s" context))
+       ((and context (featurep 'traceforge-maven)) (cons source (plist-get context :server)))
+       ((or context (file-exists-p (expand-file-name "pom.xml" root)))
+        (user-error "專案含 pom.xml，請先開啟 Java 檔案並執行 Load Maven Project，載入完成後再執行。"))))))
+
+(defun traceforge-run--save (plan)
+  "按 PLAN 的信任期間儲存全部文件，再確認原預檢結果仍然適用。"
+  (let ((root (traceforge-run-plan-root plan)) (token (traceforge-run-plan-token plan))
+        (previous (traceforge-run-plan-maven plan)))
+    (traceforge-run--authorize root token)
+    (traceforge-editing-save-all)
+    (traceforge-run--authorize root token)
+    (let ((current (traceforge-run--maven root (traceforge-run-plan-file plan))))
+      (unless (and (eq (car previous) (car current)) (eq (cdr previous) (cdr current)))
+        (user-error "%s" traceforge-run--changed)))))
+
+(defun traceforge-run--console (plan config)
+  "準備 PLAN 的主控台，未能交付時直接釋放 CONFIG。"
+  (let (request)
     (unwind-protect
         (progn
           (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p)
           (traceforge-run--load 'traceforge-run-view 'traceforge-run-view-empty)
           (let ((console (traceforge-run-console-prepare config traceforge-run-directory)))
-            (traceforge-run--authorize root token)
+            (traceforge-run--authorize (traceforge-run-plan-root plan) (traceforge-run-plan-token plan))
             (setq request (list :console console :name (plist-get config :name)
                                 :cleanup (plist-get config :cleanup)))))
       (unless request (traceforge-run--release config)))))
@@ -295,16 +374,14 @@
     (unless (buffer-live-p traceforge-run--buffer) (traceforge-run--empty))
     (traceforge-workbench-show-bottom traceforge-run--id traceforge-run--buffer)))
 
-(defun traceforge-run--launch (root token file)
-  "在 ROOT 和 TOKEN 仍有效時執行 FILE，保留原窗格的焦點。"
-  (let* ((traceforge-run--busy t)
-         (origin (selected-window))
-         (request (traceforge-run--prepare root token file)))
+(defun traceforge-run--replace (plan request origin)
+  "啟動 PLAN 的 REQUEST，失敗時還原結果。儘量保留 ORIGIN 的焦點。"
+  (let ((token (traceforge-run-plan-token plan)))
     (unwind-protect
         (condition-case err
             (progn
-              (traceforge-run-stop)
-              (traceforge-run--open request file token))
+              (traceforge-run--stop-process)
+              (traceforge-run--open request (traceforge-run-plan-file plan) token))
           ((error quit)
            (traceforge-run--restore token)
            (signal (car err) (cdr err))))
@@ -313,19 +390,110 @@
           (select-window origin)
         (when (traceforge-workbench-editor-window) (traceforge-workbench-focus))))))
 
+(defun traceforge-run--progress (text)
+  "在準備提示 TEXT 之後列出當前的取消鍵或動作。"
+  (if-let* ((key (car (traceforge-actions-keys traceforge-run--stop-id))))
+      (message "%s，按 %s 取消" text (traceforge-actions-key-name key))
+    (message "%s，可執行 Stop 取消" text)))
+
+(defun traceforge-run--permission (plan info reply)
+  "為 PLAN 顯示 INFO，只有仍在準備同一項目時才答覆 REPLY。"
+  (when (eq plan traceforge-run--preparing)
+    (traceforge-maven-confirm-run
+     info (lambda (accepted)
+            (when (eq plan traceforge-run--preparing)
+              (when accepted (traceforge-run--progress traceforge-run--building))
+              (funcall reply accepted))))))
+
+(defun traceforge-run--ready (plan config)
+  "核對 PLAN 的授權、CONFIG 的封包及啟動條件後，才可停止舊程序。"
+  (let ((traceforge-run--busy t) (origin (selected-window)))
+    (traceforge-run--authorize (traceforge-run-plan-root plan) (traceforge-run-plan-token plan))
+    (let ((request (traceforge-run--console plan config)))
+      (unless (funcall (plist-get config :validate)) (user-error "Maven 啟動檢查失敗"))
+      (when (eq plan traceforge-run--preparing)
+        (setq traceforge-run--preparing nil)
+        (traceforge-run--replace plan request origin)))))
+
+(defun traceforge-run--resume (plan config)
+  "在通知外啟動 PLAN 的 CONFIG，使用者仍在操作彈窗時再等候。"
+  (when (eq plan traceforge-run--preparing)
+    (setf (traceforge-run-plan-timer plan) nil)
+    (condition-case err
+        (if (or (active-minibuffer-window)
+                (not (eq (selected-frame) (window-frame (traceforge-workbench-editor-window)))))
+            (setf (traceforge-run-plan-timer plan)
+                  (run-at-time traceforge-run--wait nil #'traceforge-run--resume plan config))
+          (traceforge-run--ready plan config))
+      ((error quit)
+       (when (eq plan traceforge-run--preparing) (setq traceforge-run--preparing nil))
+       (message "無法啟動 Maven 程式。%s" (error-message-string err))))))
+
+(defun traceforge-run--prepared (plan config reason)
+  "只接收目前 PLAN 的 CONFIG 或失敗原因 REASON。"
+  (when (eq plan traceforge-run--preparing)
+    (setf (traceforge-run-plan-job plan) nil)
+    (if reason
+        (progn (setq traceforge-run--preparing nil) (message "%s" reason))
+      (setf (traceforge-run-plan-timer plan)
+            (run-at-time 0 nil #'traceforge-run--resume plan config)))))
+
+(defun traceforge-run--build (plan)
+  "在 PLAN 原分頁發起 Maven 準備。同步答覆與撤回都不得遺留工作。"
+  (traceforge-run--load 'traceforge-run-java 'traceforge-run-java-configuration)
+  (traceforge-run--load 'traceforge-maven-paths 'traceforge-maven-paths-resolve)
+  (traceforge-run--load 'traceforge-maven-requests 'traceforge-maven-requests-read)
+  (traceforge-run--load 'traceforge-maven-prepare 'traceforge-maven-prepare-start)
+  (traceforge-run--authorize (traceforge-run-plan-root plan) (traceforge-run-plan-token plan))
+  (traceforge-run--progress traceforge-run--building)
+  (setq traceforge-run--preparing plan)
+  (let (answered job)
+    (unwind-protect
+        (with-current-buffer (car (traceforge-run-plan-maven plan))
+          (setq job
+                (traceforge-maven-prepare-start
+                 (lambda (info reply) (traceforge-run--permission plan info reply))
+                 (lambda (config reason)
+                   (unless answered
+                     (setq answered t)
+                     (traceforge-run--prepared plan config reason))))))
+      (cond
+       (answered nil)
+       ((not (eq plan traceforge-run--preparing)) (when job (traceforge-maven-prepare-cancel job)))
+       (job (setf (traceforge-run-plan-job plan) job))
+       (t (setq traceforge-run--preparing nil))))))
+
+(defun traceforge-run--launch (plan)
+  "儲存後執行 PLAN，只有 Maven 使用非同步準備。"
+  (let ((traceforge-run--busy t) (origin (selected-window)))
+    (traceforge-run--save plan)
+    (if (traceforge-run-plan-maven plan)
+        (traceforge-run--build plan)
+      (let ((config (traceforge-run--configuration (traceforge-run-plan-root plan)
+                                                   (traceforge-run-plan-file plan))))
+        (traceforge-run--replace plan (traceforge-run--console plan config) origin)))))
+
+(defun traceforge-run--select (file rerun)
+  "預檢 FILE，RERUN 可略過停止舊程序的詢問。"
+  (let* ((traceforge-run--busy t)
+         (root (traceforge-workbench-root)) (token (traceforge-trust-ui-session)))
+    (traceforge-run--authorize root token)
+    (let* ((maven (traceforge-run--maven root file))
+           (plan (traceforge-run--plan :root root :token token :file file :maven maven))
+           (target (if maven (cons file (file-name-base file)) (traceforge-run--target root file)))
+           (launch (lambda () (traceforge-run--launch plan))))
+      (if (and (not rerun) (traceforge-run--running))
+          (let ((same (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
+                                                (traceforge-run--item file))))
+            (traceforge-run--ask (if same 'same 'replace) target launch))
+        (funcall launch)))))
+
 (defun traceforge-run--request (file rerun)
   "執行 FILE。RERUN 表示重用目前分頁，可直接替換。"
-  (unless (or traceforge-run--busy traceforge-run--pending traceforge-run--timer)
-    (let* ((traceforge-run--busy t)
-           (root (traceforge-workbench-root)) (token (traceforge-trust-ui-session))
-           (launch (lambda () (traceforge-run--launch root token file))))
-      (traceforge-run--authorize root token)
-      (let ((target (traceforge-run--target root file)))
-        (if (and (not rerun) (traceforge-run--running))
-            (let ((same (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
-                                                  (traceforge-run--item file))))
-              (traceforge-run--ask (if same 'same 'replace) target launch))
-          (funcall launch))))))
+  (cond
+   (traceforge-run--preparing (traceforge-run--progress "正在準備 Maven 執行"))
+   ((not (or traceforge-run--busy traceforge-run--pending traceforge-run--timer))
+    (traceforge-run--select file rerun))))
 
 (defun traceforge-run--current ()
   "取得中央編輯區的檔案名稱，無檔案時為 nil。"
@@ -347,14 +515,14 @@
   (interactive)
   (unless (and (fboundp 'traceforge-find-window-rerun-here)
                (traceforge-find-window-rerun-here))
-    (unless traceforge-run--file (user-error "目前沒有可重跑的分頁"))
+    (unless (or traceforge-run--file traceforge-run--preparing) (user-error "目前沒有可重跑的分頁"))
     (traceforge-run--request traceforge-run--file t)))
 
 (defconst traceforge-run--actions
   `(("Run" traceforge-run-start "S-<f10>" global)
     ("RunClass" traceforge-run-current "C-S-<f10>" editor)
     ("Rerun" traceforge-run-rerun "C-<f5>" global)
-    ("Stop" traceforge-run-stop "C-<f2>" global)
+    (,traceforge-run--stop-id traceforge-run-stop "C-<f2>" global)
     (,traceforge-run--id traceforge-run-toggle "M-4" global))
   "執行動作、命令、預設鍵位及情境。")
 

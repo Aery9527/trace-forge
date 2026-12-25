@@ -1094,6 +1094,391 @@
             (should (equal tf-rx-java-file traceforge-run--last))))
         (execute-kbd-macro tf-rx-stop)))))
 
+(defconst tf-rx-maven-units
+  '(traceforge-run-java traceforge-maven-paths traceforge-maven-requests traceforge-maven-prepare)
+  "Maven 呼叫端負責核對的四份模組。")
+(defconst tf-rx-maven-sync "正在準備 Maven 執行" "拒絕重複準備的原因。")
+(defconst tf-rx-maven-failure "測試建置失敗" "拒絕交付的原因。")
+
+(defmacro tf-rx-maven (&rest body)
+  "在真實工具窗與程序上執行 BODY，只替換 Maven 連線、準備及其模組來源。"
+  (declare (indent 0))
+  `(tf-rx-with 'trusted
+     (require 'traceforge-run-console)
+     (require 'traceforge-run-view)
+     (require 'traceforge-run-python)
+     (require 'traceforge-run-java)
+     ;; Emacs 31.1 的 features 不是特殊變數，詞法 let 無法改變 featurep 的結果。
+     (cl-progv '(features) (list (append '(traceforge-java-lsp traceforge-maven traceforge-maven-prepare) features))
+       (let* ((file (tf-rx-java-project "demo"))
+              (pom (expand-file-name "pom.xml" tf-rx-root))
+              (source (find-file-noselect file))
+              (context (list :server (make-symbol "server") :round (make-symbol "round")))
+              (load-unit (symbol-function 'traceforge-run--load))
+              (original-message (symbol-function 'message))
+              (checks 0) (started 0) (reset 0) (saved nil) (valid t)
+              prompt done immediate cancelled loaded notes origin
+              (config (list :name "Main" :program (getenv "TF_PYTHON") :directory tf-rx-root
+                            :arguments (list "-u" tf-rx-b)
+                            :validate (lambda () (cl-incf checks)
+                                        (unless valid (user-error "啟動檢查失敗")) t)))
+              (go (lambda () (traceforge-workbench-open file) (execute-kbd-macro tf-rx-current)))
+              (accept (lambda () (funcall go) (tf-rx-prompt tf-rx-title "Main")
+                        (execute-kbd-macro [left return]))))
+         (with-temp-file pom (insert "<project/>"))
+         (cl-letf (((symbol-function 'traceforge-run--load)
+                    (lambda (unit entry)
+                      (when (memq unit tf-rx-maven-units) (push unit loaded))
+                      (unless (memq unit (cdr tf-rx-maven-units)) (funcall load-unit unit entry))))
+                   ((symbol-function 'traceforge-java-lsp-maven-context)
+                    (lambda () (and (eq source (current-buffer)) context)))
+                   ((symbol-function 'traceforge-maven-confirm-run)
+                    (lambda (_info reply) (setq prompt reply) #'ignore))
+                   ((symbol-function 'traceforge-maven-prepare-start)
+                    (lambda (ask callback)
+                      (setq origin (current-buffer) done callback saved (not (buffer-modified-p source)))
+                      (cl-incf started)
+                      (when immediate (funcall immediate ask callback))
+                      started))
+                   ((symbol-function 'traceforge-maven-prepare-cancel) (lambda (job) (push job cancelled)))
+                   ((symbol-function 'traceforge-maven-prepare-reset) (lambda () (cl-incf reset)))
+                   ((symbol-function 'message)
+                    (lambda (&rest args)
+                      (when (car args) (push (apply #'format args) notes))
+                      (apply original-message args))))
+           (unwind-protect (progn ,@body) (traceforge-run-mode -1)))))))
+
+(defun tf-rx-maven-yield ()
+  "讓一次啟動或再次等候視窗的計時器有機會送達。"
+  (let ((end (+ (float-time) 0.32)))
+    (while (< (float-time) end) (accept-process-output nil 0.02))))
+
+(ert-deftest tf-rx-maven-start ()
+  "儲存、核對來源、完成回呼與啟動分開，Ctrl+F5 可在 Run 分頁重跑。"
+  (tf-rx-maven
+    (traceforge-workbench-open file)
+    (goto-char (point-max))
+    (insert "// save\n")
+    (let ((editor (selected-window)))
+      (execute-kbd-macro tf-rx-run)
+      (should (and saved (eq origin source)))
+      (should (equal (reverse loaded) tf-rx-maven-units))
+      (should-not traceforge-run--last)
+      (should-not traceforge-run--buffer)
+      (with-temp-buffer (funcall done config nil))
+      (should (zerop checks))
+      (let ((old (tf-rx-visible tf-rx-second)))
+        (should (eq editor (selected-window)))
+        (should (= checks 1))
+        (should (equal traceforge-run--last file))
+        (execute-kbd-macro tf-rx-toggle)
+        (execute-kbd-macro tf-rx-rerun)
+        (should (eq source origin))
+        (should-not traceforge-popup--frame)
+        (funcall done config nil)
+        (tf-rx-wait (lambda () (not (buffer-live-p old))))
+        (should (eq (tf-rx-visible tf-rx-second) (window-buffer)))
+        (should (= started checks 2))
+        (should-not cancelled)))))
+
+(ert-deftest tf-rx-maven-background ()
+  "上次檔名大小寫不同時仍可從另一份分頁執行。"
+  (tf-rx-maven
+    (traceforge-workbench-open file)
+    (traceforge-workbench-open tf-rx-a)
+    (setq traceforge-run--last (concat (file-name-directory file) "MAIN.java"))
+    (execute-kbd-macro tf-rx-run)
+    (should (eq origin source))
+    (funcall done config nil)
+    (tf-rx-visible tf-rx-second)
+    (should (eq (window-buffer (traceforge-workbench-editor-window)) (get-file-buffer tf-rx-a)))))
+
+(ert-deftest tf-rx-maven-stop ()
+  "準備期間忽略重複要求，第一次停止只撤回準備，第二次才停止原程序。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (dolist (key (list tf-rx-run tf-rx-current tf-rx-rerun))
+        (execute-kbd-macro key)
+        (should (seq-some (lambda (note) (string-search tf-rx-maven-sync note)) notes)))
+      (should (= 1 started))
+      (should-not traceforge-popup--frame)
+      (execute-kbd-macro tf-rx-stop)
+      (should (equal cancelled '(1)))
+      (funcall done config nil)
+      (tf-rx-maven-yield)
+      (tf-rx-preserved old)
+      (execute-kbd-macro tf-rx-stop)
+      (should-not (get-buffer-process old))
+      (should (zerop checks)))))
+
+(ert-deftest tf-rx-maven-button ()
+  "舊分頁的紅色停止按鈕只停止該程序，準備可繼續。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (with-current-buffer old (traceforge-run--notify 'stop))
+      (should-not (get-buffer-process old))
+      (should-not cancelled)
+      (funcall done config nil)
+      (tf-rx-visible tf-rx-second)
+      (should (equal traceforge-run--last file)))))
+
+(ert-deftest tf-rx-maven-replace ()
+  "重驗之後才停止舊程序，啟動不取消自己。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (tf-rx-preserved old)
+      (setq config (plist-put config :validate (lambda () (tf-rx-preserved old) (cl-incf checks))))
+      (funcall done config nil)
+      (tf-rx-visible tf-rx-second)
+      (should (= 1 checks))
+      (should-not (buffer-live-p old))
+      (should-not cancelled))))
+
+(ert-deftest tf-rx-maven-kept ()
+  "準備、封包或啟動前核對失敗都不停止程序，輸入和輸出保持原樣。"
+  (tf-rx-maven
+    (let* ((old (tf-rx-start)) (process (get-buffer-process old)) text)
+      (with-current-buffer old (goto-char (point-max)) (insert "待送文字"))
+      (setq text (tf-rx-text old))
+      (dolist (problem '(build packet validate))
+        (funcall accept)
+        (setq valid (not (eq problem 'validate)))
+        (pcase problem
+          ('build (funcall done nil tf-rx-maven-failure))
+          ('packet (funcall done (plist-put (copy-sequence config) :arguments
+                                            (list (make-string 67000 ?x))) nil))
+          ('validate (funcall done config nil)))
+        (tf-rx-maven-yield)
+        (tf-rx-preserved old)
+        (should (eq process (get-buffer-process old)))
+        (should (equal text (tf-rx-text old))))
+      (should (= 3 started))
+      (should (= 1 checks)))))
+
+(ert-deftest tf-rx-maven-cancel-ready ()
+  "成功回呼後尚未執行計時器時可取消，遲到的回覆不能再啟動。"
+  (tf-rx-maven
+    (funcall go)
+    (funcall done config nil)
+    (traceforge-run-stop)
+    (funcall done config nil)
+    (tf-rx-maven-yield)
+    (should-not traceforge-run--buffer)
+    (should (zerop checks))
+    (funcall go)
+    (should (= 2 started))))
+
+(ert-deftest tf-rx-maven-immediate ()
+  "立即失敗只提示一次，可再立即成功，回傳後可取消尚未啟動的工作。"
+  (tf-rx-maven
+    (setq immediate (lambda (_ callback) (funcall callback nil tf-rx-maven-failure)))
+    (funcall go)
+    (should (= 1 (seq-count (lambda (s) (string-search tf-rx-maven-failure s)) notes)))
+    (setq immediate (lambda (_ callback) (funcall callback config nil)))
+    (traceforge-run-current)
+    (should (zerop checks))
+    (traceforge-run-stop)
+    (tf-rx-maven-yield)
+    (should (zerop checks))
+    (traceforge-run-current)
+    (tf-rx-visible tf-rx-second)
+    (should (= 3 started))))
+
+(ert-deftest tf-rx-maven-early-cancel ()
+  "準備入口還沒回傳就被取消，必須撤回後來取得的工作。"
+  (tf-rx-maven
+    (setq immediate (lambda (_ _done) (traceforge-run-stop)))
+    (funcall go)
+    (should (equal cancelled '(1)))
+    (funcall done config nil)
+    (tf-rx-maven-yield)
+    (should-not traceforge-run--buffer)))
+
+(ert-deftest tf-rx-maven-switch ()
+  "替換確認期間換服務，或儲存時換成純 Java，要求重新執行。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall go)
+      (tf-rx-prompt tf-rx-title)
+      (setq context (list :server (make-symbol "new") :round 'r))
+      (let ((err (should-error (execute-kbd-macro [left return]) :type 'user-error)))
+        (should (string-search "重新執行" (error-message-string err))))
+      (tf-rx-preserved old)
+      (funcall go)
+      (cl-letf (((symbol-function 'traceforge-editing-save-all)
+                 (lambda () (setq context nil) (delete-file pom))))
+        (should-error (execute-kbd-macro [left return]) :type 'user-error))
+      (tf-rx-preserved old)
+      (should (zerop started)))))
+
+(ert-deftest tf-rx-maven-round ()
+  "替換確認前後同一服務的輪次不同仍可開始準備。"
+  (tf-rx-maven
+    (tf-rx-start)
+    (funcall go)
+    (setq context (plist-put (copy-sequence context) :round 'new))
+    (execute-kbd-macro [left return])
+    (should (= 1 started))))
+
+(ert-deftest tf-rx-maven-closed ()
+  "未接管及關閉後重跑都提示先載入，不退回純 Java。"
+  (tf-rx-maven
+    (traceforge-workbench-open file)
+    (let ((old context))
+      (setq context "正在匯入 Maven")
+      (should (string-search context (error-message-string (should-error (traceforge-run-current)))))
+      (setq context nil)
+      (should (string-search "Load Maven Project" (error-message-string (should-error (traceforge-run-current)))))
+      (setq context old))
+    (traceforge-workbench-close source)
+    (setq traceforge-run--last file)
+    (should (string-search "Load Maven Project" (error-message-string (should-error (traceforge-run-start)))))
+    (should (zerop started))))
+
+(ert-deftest tf-rx-maven-popup ()
+  "準備完成時有其他彈窗，先保留焦點及舊程序，關閉後才啟動。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (let ((frame (traceforge-popup-create "等待確認" #'ignore #'ignore)))
+        (unwind-protect
+            (progn
+              (traceforge-popup-size frame '(240 . 100))
+              (traceforge-popup-show frame)
+              (funcall done config nil)
+              (tf-rx-maven-yield)
+              (should (eq frame (selected-frame)))
+              (should (zerop checks))
+              (tf-rx-preserved old))
+          (traceforge-popup-close frame)))
+      (tf-rx-visible tf-rx-second)
+      (should (= checks 1)))))
+
+(ert-deftest tf-rx-maven-minibuffer ()
+  "等候小緩衝區期間可取消，或因 POM 改變而拒絕啟動。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (dolist (event '(cancel invalidate ready))
+        (funcall accept)
+        (cl-letf (((symbol-function 'active-minibuffer-window) #'selected-window))
+          (funcall done config nil)
+          (tf-rx-maven-yield)
+          (tf-rx-preserved old)
+          (pcase event
+            ('cancel (traceforge-run-stop))
+            ('invalidate (setq valid nil))
+            ('ready (setq valid t))))
+        (tf-rx-maven-yield)
+        (unless (eq event 'ready) (tf-rx-preserved old)))
+      (tf-rx-visible tf-rx-second)
+      (should (= 2 checks)))))
+
+(ert-deftest tf-rx-maven-revoked ()
+  "首次執行還沒有舊分頁時撤權，準備工作與待啟動計時器都必須失效。"
+  (dolist (ready '(nil t))
+    (tf-rx-maven
+      (funcall go)
+      (when ready (funcall done config nil))
+      (tf-rx-trust 'preview)
+      (should (> reset 0))
+      (unless ready (should (equal cancelled '(1))))
+      (tf-rx-trust 'trusted)
+      (funcall done config nil)
+      (tf-rx-maven-yield)
+      (should-not traceforge-run--buffer)
+      (should-not traceforge-run--last)
+      (should (zerop checks)))))
+
+(ert-deftest tf-rx-maven-close ()
+  "關閉舊分頁即撤回準備，即使後續取消停止確認也不恢復。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (execute-kbd-macro tf-rx-toggle)
+      (execute-kbd-macro tf-rx-close)
+      (tf-rx-prompt tf-rx-title "Terminate")
+      (execute-kbd-macro [escape])
+      (should (equal cancelled '(1)))
+      (funcall done config nil)
+      (tf-rx-maven-yield)
+      (tf-rx-preserved old))))
+
+(ert-deftest tf-rx-maven-kill ()
+  "直接刪除執行緩衝區時保留記憶並撤回工作。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (kill-buffer old)
+      (should (equal cancelled '(1)))
+      (funcall done config nil)
+      (tf-rx-maven-yield)
+      (should-not traceforge-run--buffer)
+      (should (equal traceforge-run--last tf-rx-a)))))
+
+(ert-deftest tf-rx-maven-ended ()
+  "舊程序自行結束不取消準備。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (tf-rx-end-input old)
+      (tf-rx-visible tf-rx-end)
+      (should-not cancelled)
+      (funcall done config nil)
+      (tf-rx-visible tf-rx-second))))
+
+(ert-deftest tf-rx-maven-dismiss ()
+  "停用或退出時取消準備及撤銷許可。"
+  (dolist (event '(disable exit))
+    (tf-rx-maven
+      (funcall go)
+      (if (eq event 'disable) (traceforge-run-mode -1) (run-hooks 'kill-emacs-hook))
+      (should (equal cancelled '(1)))
+      (should (> reset 0))
+      (funcall done config nil)
+      (tf-rx-maven-yield)
+      (should-not traceforge-run--buffer))))
+
+(ert-deftest tf-rx-maven-progress ()
+  "初次操作與許可答覆時提示 Stop 的目前綁定，不蓋掉回覆錯誤。"
+  (tf-rx-maven
+    (traceforge-actions-copy "執行測試")
+    (setq immediate (lambda (ask finish)
+                      (funcall ask '(:changed t) (lambda (_) (funcall finish nil tf-rx-maven-failure)))))
+    (dolist (keys '(("M-9") nil))
+      (traceforge-actions-bind "Stop" keys)
+      (funcall go)
+      (let ((key (if keys (traceforge-actions-key-name (car keys)) "Stop")))
+        (should (seq-some (lambda (line) (string-search key line)) notes))
+        (setq notes nil)
+        (funcall prompt t)
+        (should (string-search tf-rx-maven-failure (car notes)))
+        (should (seq-some (lambda (line) (string-search key line)) notes))))))
+
+(ert-deftest tf-rx-maven-preview ()
+  "失去信任後不要求載入執行模組。"
+  (tf-rx-maven
+    (traceforge-workbench-open file)
+    (tf-rx-trust 'preview)
+    (should-error (traceforge-run-current) :type 'user-error)
+    (should-not loaded)
+    (should (zerop started))))
+
+(ert-deftest tf-rx-maven-plain ()
+  "Java 服務已載入，沒有 Maven 模型與 POM 仍交給純 Java。"
+  (tf-rx-maven
+    (delete-file pom)
+    (setq context nil)
+    (cl-letf (((symbol-function 'traceforge-run-java-configuration)
+               (lambda (_root _file) (list :program (getenv "TF_PYTHON") :directory tf-rx-root
+                                           :arguments (list "-u" tf-rx-b) :name "Main"))))
+      (funcall go)
+      (tf-rx-visible tf-rx-second))
+    (should (zerop started))
+    (should (equal loaded '(traceforge-run-java traceforge-run-java)))))
+
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"
   (and (zerop (ert-stats-completed-unexpected stats))

@@ -27,8 +27,6 @@
     (unless (and (string-prefix-p root path t) (string-suffix-p ".go" name)
                  (not (string-match-p "\\`[._]" name)) (file-regular-p path))
       (user-error "請選擇專案內現有且不以點或底線開頭的 .go 檔案 %s" file))
-    (when (string-suffix-p "_test.go" name)
-      (user-error "目前無法直接執行 _test.go 檔案 %s" file))
     path))
 
 (defun traceforge-run-go--insert-header (file)
@@ -162,6 +160,21 @@
                                    traceforge-run-go--directory)))
     path))
 
+(defun traceforge-run-go--tools (root folder)
+  "確認 ROOT 內的 FOLDER 可使用模組，再取得本機工具與離線環境。"
+  (traceforge-run-go--module root folder)
+  (let* ((program (traceforge-run-go--program))
+         (sdk (traceforge-run-go--sdk root program)))
+    (list :program program :directory folder :environment (traceforge-run-go--environment sdk))))
+
+(defun traceforge-run-go-context (root file)
+  "取得 ROOT 中 FILE 的 Go 工具、套件目錄與建置環境，不讀取檔頭或配發產物。"
+  (condition-case err
+      (let* ((base (file-name-as-directory (traceforge-run-go--path root "專案")))
+             (source (traceforge-run-go--source base file)))
+        (traceforge-run-go--tools base (file-name-directory source)))
+    (file-error (user-error "無法取得 Go 工具環境，%s" (error-message-string err)))))
+
 (defun traceforge-run-go-configuration (root file)
   "為 ROOT 下的 FILE 建立套件建置與執行設定。
 - 由呼叫端確認專案信任，儲存後重新取得設定。
@@ -170,14 +183,14 @@
       (let* ((base (file-name-as-directory (traceforge-run-go--path root "專案")))
              (source (traceforge-run-go--source base file))
              (folder (file-name-directory source)))
+        (when (string-suffix-p "_test.go" source)
+          (user-error "目前無法直接執行 _test.go 檔案 %s" file))
         (traceforge-run-go--main source)
-        (traceforge-run-go--module base folder)
-        (let* ((program (traceforge-run-go--program))
-               (env (traceforge-run-go--environment (traceforge-run-go--sdk base program)))
+        (let* ((tools (traceforge-run-go--tools base folder))
                (output (traceforge-run-go--output)))
           (list :name (concat "go build " (file-name-nondirectory (directory-file-name folder)))
-                :before (list :program program :directory folder :environment env
-                              :arguments (list "build" "-o" (subst-char-in-string ?/ ?\\ output) "."))
+                :before (plist-put tools :arguments
+                                   (list "build" "-o" (subst-char-in-string ?/ ?\\ output) "."))
                 :program output :directory base
                 :cleanup (lambda () (traceforge-run-go--remove output)))))
     (file-error (user-error "無法建立 Go 執行設定，%s" (error-message-string err)))))

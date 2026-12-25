@@ -87,6 +87,7 @@
 
 (ert-deftest tf-rg-root ()
   (tf-rg
+    (ignore file) ; 改用專案根目錄的主程式。
     (let* ((src (tf-rg-write (expand-file-name "main.go" root) tf-rg-main))
            (cfg (traceforge-run-go-configuration (file-name-as-directory root) src)))
       (should (equal (plist-get cfg :name) "go build 專案 [A]"))
@@ -161,6 +162,75 @@
          (should (string-search ,reason (error-message-string err)))
          (should (equal before (directory-files base)))
          (should-not kill-emacs-hook)))))
+
+(defconst tf-rg-test-name "m_test.go")
+
+(ert-deftest tf-rg-context ()
+  (tf-rg
+    (let* ((test (tf-rg-write (expand-file-name tf-rg-test-name folder) "package lib_test"))
+           (before (directory-files base))
+           (env (copy-sequence process-environment))
+           (pending (expand-file-name "busy.exe" base))
+           (traceforge-run-go--pending (list pending))
+           (read (lambda (&rest _) (ert-fail "不應讀取檔頭")))
+           (ctx (cl-letf (((symbol-function 'insert-file-contents) read))
+                  (traceforge-run-go-context (tf-rg-win root) (tf-rg-win test)))))
+      (should (equal before (directory-files base)))
+      (should (equal env process-environment))
+      (should-not kill-emacs-hook)
+      (should-not traceforge-run-go--directory)
+      (should (equal traceforge-run-go--pending (list pending)))
+      (should (= (length ctx) 6))
+      (should (equal (plist-get ctx :program) go))
+      (should (equal (plist-get ctx :directory) folder))
+      (should (equal (plist-get ctx :environment)
+                     (plist-get (tf-rg-build root file) :environment))))))
+
+(ert-deftest tf-rg-context-fresh ()
+  (tf-rg
+    (tf-rg-write file "package lib")
+    (let* ((one (traceforge-run-go-context root file))
+           (two (traceforge-run-go-context root file)))
+      (should (equal one two))
+      (should-not (eq one two))
+      (should-not (eq (plist-get one :environment) (plist-get two :environment)))
+      (setenv tf-rg-env (tf-rg-sdk (expand-file-name tf-rg-program base)))
+      (should (equal (plist-get (traceforge-run-go-context root file) :program)
+                     (getenv tf-rg-env))))))
+
+(defmacro tf-rg-context-reject (name reason &rest body)
+  "定義 NAME，確認 BODY 使工具環境因 REASON 被拒絕。"
+  (declare (indent 2))
+  `(ert-deftest ,name ()
+     (tf-rg
+       ,@body
+       (let ((err (should-error (traceforge-run-go-context root file) :type 'user-error)))
+         (should (string-search ,reason (error-message-string err)))))))
+
+(tf-rg-context-reject tf-rg-context-outside tf-rg-project
+  (setq file (tf-rg-write (expand-file-name tf-rg-test-name base))))
+(tf-rg-context-reject tf-rg-context-hidden tf-rg-source
+  (setq file (tf-rg-write (expand-file-name "_m_test.go" folder))))
+(tf-rg-context-reject tf-rg-context-missing tf-rg-source
+  (setq file (expand-file-name tf-rg-test-name folder)))
+(tf-rg-context-reject tf-rg-context-work tf-rg-work
+  (tf-rg-write (expand-file-name tf-rg-work root)))
+(tf-rg-context-reject tf-rg-context-module tf-rg-mod
+  (setq root folder)
+  (setenv tf-rg-env "go.exe"))
+(tf-rg-context-reject tf-rg-context-tool tf-rg-env
+  (setenv tf-rg-env "go.exe"))
+
+(tf-rg-reject tf-rg-order-source "現有"
+  (setq file (expand-file-name tf-rg-test-name folder)))
+(tf-rg-reject tf-rg-order-test "無法直接執行"
+  (setq file (tf-rg-write (expand-file-name tf-rg-test-name folder) "package lib")))
+(tf-rg-reject tf-rg-order-main tf-rg-package
+  (setq root folder)
+  (tf-rg-write file "package lib"))
+(tf-rg-reject tf-rg-order-module tf-rg-mod
+  (setq root folder)
+  (setenv tf-rg-env "go.exe"))
 
 (tf-rg-reject tf-rg-unc tf-rg-path (setq root "//localhost/unused"))
 (tf-rg-reject tf-rg-remote tf-rg-path (setq file "/ssh:localhost:/unused.go"))

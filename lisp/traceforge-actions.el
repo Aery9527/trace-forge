@@ -22,6 +22,7 @@
   "目前鍵位方案名稱。")
 (defvar traceforge-actions--copies nil "本工作階段內建立的方案。")
 (defvar traceforge-actions--registry nil "已註冊動作的識別碼、命令、情境及預設鍵。")
+(defvar traceforge-actions-keymap-hook nil "動作鍵位表更新後執行的無參數函式。")
 (defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
 (defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
@@ -206,6 +207,13 @@
       (user-error "目前無法使用動作 %s" id))
     (call-interactively (cadr action))))
 
+(defun traceforge-actions--notify-keymap (receiver)
+  "通知 RECEIVER，個別錯誤或中斷不影響其他監聽。"
+  (condition-case failure
+      (funcall receiver)
+    ((error quit) (message "通知動作鍵位變更失敗：%s" (error-message-string failure))))
+  nil)
+
 (defun traceforge-actions--install (registry copies profile)
   "先檢查候選 REGISTRY、COPIES 和 PROFILE，再一次更新。"
   (let ((maps (let ((traceforge-actions--registry registry)
@@ -214,7 +222,8 @@
     (setq traceforge-actions--registry registry
           traceforge-actions--copies copies
           traceforge-actions--profile profile
-          traceforge-actions--maps maps)))
+          traceforge-actions--maps maps)
+    (run-hook-wrapped 'traceforge-actions-keymap-hook #'traceforge-actions--notify-keymap)))
 
 (defun traceforge-actions-register (id command properties)
   "註冊動作 ID 與 COMMAND。PROPERTIES 接受 :keys 與 :context。"
@@ -239,7 +248,8 @@
   "切換至方案 NAME。"
   (interactive (list (completing-read "鍵位方案 " (traceforge-actions-profiles) nil t)))
   (setq traceforge-actions--maps (traceforge-actions--build (car (traceforge-actions--scheme name)))
-        traceforge-actions--profile (copy-sequence name)))
+        traceforge-actions--profile (copy-sequence name))
+  (run-hook-wrapped 'traceforge-actions-keymap-hook #'traceforge-actions--notify-keymap))
 
 (defun traceforge-actions-copy (name)
   "以新名稱 NAME 複製目前的覆寫，並切換至複製品。"

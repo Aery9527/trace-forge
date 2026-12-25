@@ -1,6 +1,7 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-terminal.md -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'traceforge-terminal)
+(require 'traceforge-settings)
 
 (defconst tf-tt-id "ActivateTerminalToolWindow")
 (defconst tf-tt-lab (file-name-directory (getenv "TF_ERT_LOG")))
@@ -276,6 +277,62 @@
       (should (string-search "來源" (error-message-string (should-error (traceforge-terminal-toggle)))))
       (should-not tf-ts-child)
       (tf-tt-no-window))))
+
+(ert-deftest tf-tt-live-keymap ()
+  (tf-tt-with 'wire
+    (let ((buffer (tf-tt-open))
+          (baseline (traceforge-actions-snapshot)))
+      (traceforge-actions-copy "使用中")
+      (traceforge-actions-bind tf-tt-id '("C-k C-t"))
+      (execute-kbd-macro [M-f12])
+      (should (eq buffer (current-buffer)))
+      (should (equal "\e[24;3~" (tf-ts-input)))
+      (execute-kbd-macro (kbd "C-k C-t"))
+      (should-not (get-buffer-window buffer))
+      (traceforge-actions-bind tf-tt-id '("C-<f12>"))
+      (execute-kbd-macro [C-f12])
+      (should (eq buffer (current-buffer)))
+      (traceforge-actions-select "IntelliJ (Windows)")
+      (execute-kbd-macro [M-f12])
+      (should-not (get-buffer-window buffer))
+      (should (eq buffer (tf-tt-open)))
+      (traceforge-actions-select "使用中")
+      (traceforge-actions-restore baseline)
+      (execute-kbd-macro [M-f12])
+      (should-not (get-buffer-window buffer))
+      (traceforge-terminal-mode -1)
+      (should-not (memq #'traceforge-terminal--refresh traceforge-actions-keymap-hook)))))
+
+(defun tf-tt-sizes ()
+  "回傳由新到舊的調整尺寸封包。"
+  (cl-loop for packet in tf-ts-sends when (= ?R (aref packet 0))
+           collect (cons (+ (aref packet 5) (ash (aref packet 6) 8))
+                         (+ (aref packet 7) (ash (aref packet 8) 8)))))
+
+(defun tf-tt-size (window)
+  "取得 WINDOW 的目前可用欄列。"
+  (cons (window-max-chars-per-line window) (window-body-height window)))
+
+(ert-deftest tf-tt-settings-size ()
+  (tf-tt-with 'wire
+    (tf-tt-open)
+    (redisplay t)
+    (let* ((window (selected-window)) (old (tf-tt-size window))
+           (frame-inhibit-implied-resize t) next)
+      (unwind-protect
+          (progn
+            (traceforge-settings-open)
+            (redisplay t)
+            (setq tf-ts-sends nil)
+            (traceforge-appearance-preview '(:size 14))
+            (redisplay t)
+            (setq next (tf-tt-size window))
+            (should-not (equal old next))
+            (should (equal (list next) (tf-tt-sizes))))
+        (traceforge-settings-cancel))
+      (redisplay t)
+      (should (equal old (tf-tt-size window)))
+      (should (equal (list old next) (tf-tt-sizes))))))
 
 (ert-deftest tf-tt-real ()
   (tf-tt-with 'real

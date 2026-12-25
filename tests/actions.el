@@ -809,6 +809,24 @@
   (dolist (key '(nil 9 "" " " "C-S-M-j"))
     (should-error (traceforge-actions-key-name key) :type 'user-error)))
 
+(defvar traceforge-actions-keymap-hook)
+
+(ert-deftest tf-actions-keymap-hook ()
+  "成功後才通知，個別監聽出錯或中斷不影響後續監聽。"
+  (tf-with-actions
+    (tf-register-completion)
+    (let* (seen
+           (traceforge-actions-keymap-hook
+            (list (lambda () (error "測試失敗"))
+                  (lambda () (signal 'quit nil))
+                  (lambda () (push (traceforge-actions-keys tf-action-complete) seen)))))
+      (traceforge-actions-select tf-action-base)
+      (traceforge-actions-copy tf-action-copy)
+      (traceforge-actions-bind tf-action-complete '("C-j"))
+      (should-error (traceforge-actions-bind tf-action-complete '("C-j" "C-j")))
+      (should-error (traceforge-actions-select "不存在"))
+      (should (equal seen (list '("C-j") tf-action-standard))))))
+
 (ert-deftest tf-actions-toggle ()
   "重複啟停可還原原生快捷鍵，按名稱執行會呼叫命令。"
   (tf-with-actions

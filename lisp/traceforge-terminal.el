@@ -92,12 +92,18 @@
       (when (traceforge-workbench-toggle-bottom traceforge-terminal--id traceforge-terminal--buffer)
         (with-current-buffer traceforge-terminal--buffer (traceforge-terminal-view-refresh))))))
 
+(defun traceforge-terminal--refresh ()
+  "鍵位變更時同步現有終端。"
+  (when (buffer-live-p traceforge-terminal--buffer)
+    (with-current-buffer traceforge-terminal--buffer (traceforge-terminal-view-refresh))))
+
 (defun traceforge-terminal--stop ()
   "跟隨工作台停用終端機模式。"
   (traceforge-terminal-mode -1))
 
 (defun traceforge-terminal--disable ()
   "撤回本模式的監聽、終端及入口。"
+  (remove-hook 'traceforge-actions-keymap-hook #'traceforge-terminal--refresh)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-terminal--stop)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-terminal--recheck)
   (remove-hook 'kill-emacs-hook #'traceforge-terminal--close)
@@ -115,6 +121,7 @@
           (traceforge-actions-register traceforge-terminal--id #'traceforge-terminal-toggle '(:keys ("M-<f12>")))
           (setq traceforge-terminal--registered t)
           (traceforge-workbench-register-bottom traceforge-terminal--id "Terminal" "\ue756")
+          (add-hook 'traceforge-actions-keymap-hook #'traceforge-terminal--refresh)
           (add-hook 'traceforge-workbench-stop-hook #'traceforge-terminal--stop)
           (add-hook 'traceforge-trust-ui-session-hook #'traceforge-terminal--recheck)
           (add-hook 'kill-emacs-hook #'traceforge-terminal--close)

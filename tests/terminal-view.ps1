@@ -18,7 +18,7 @@ $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
 $suite = if ($ToolWindow) { 'terminal' } else { 'terminal-view' }
 $source = "traceforge-$suite.el"
 $units = @('actions','popup','appearance','terminal-session')
-if ($ToolWindow) { $units += 'plugins','workbench','trust','trust-ui','terminal-view' }
+if ($ToolWindow) { $units += 'plugins','workbench','trust','trust-ui','terminal-view','editing','settings' }
 foreach ($unit in $units) {
     [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
 }

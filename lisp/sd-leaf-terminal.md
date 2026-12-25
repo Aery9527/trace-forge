@@ -34,6 +34,7 @@ flowchart LR
 - `traceforge-terminal-directory` 指定工作台提供的 Lisp 原始碼目錄。啟用 `traceforge-terminal-mode` 時登記全域動作 `ActivateTerminalToolWindow`，名稱 Terminal，預設 Alt+F12。可由左側入口、View → Tool Windows、動作搜尋或目前方案的快捷鍵叫用 `traceforge-terminal-toggle`。停用時移除入口和動作，保留個人方案。
 - 每次要求開啟時，工作台與專案根必須有效，`traceforge-trust-ui-session` 須有識別子，`traceforge-trust-choice` 須仍為 `trusted`。不符合時提示原因，不載入操作介面。重新核對信任遭拒時，若已有終端，須立即清理，不可留下背景 shell。只從指定的原始碼目錄按需載入工作階段及操作介面。
 - 在底部單欄顯示專用緩衝區。Alt+F12 在已聚焦時收合，顯示但未聚焦時切回終端。點擊已顯示的左側入口一律收合。Shift+Esc 收合，其他工具窗可取代此窗格，保留背景工作階段及畫面。再次開啟時使用同一個工作階段。
+- 動作鍵位表重建後立即更新終端內的按鍵，不要求切換窗格。收合時改鍵，重新開啟後也使用目前方案。
 - 只處理目前緩衝區的通知。啟動失敗時收合新窗格、清理緩衝區並顯示原始診斷。結束時關閉該終端，其他工具目前顯示時不收合其他工具。信任識別子變更、停用、停止工作台與退出 Emacs 時清理終端，不另詢問。
 
 ## 限制

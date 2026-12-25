@@ -1157,6 +1157,156 @@
     (should-not tf-lq-received)
     (tf-lq-clear)))
 
+(defvar tf-lq-lost nil "本次收到的失效通知。")
+
+(defun tf-lq-lose ()
+  "記錄失效通知發生時是否已有其他查詢。"
+  (push (traceforge-lsp-query-active-p) tf-lq-lost))
+
+(defun tf-lq-watch ()
+  "要求查詢並觀察交付資格，回傳這次的專用取消函式。"
+  (should (tf-lq-ask))
+  (let ((cancel (traceforge-lsp-query-watch #'tf-lq-receiver #'tf-lq-lose)))
+    (should (functionp cancel))
+    cancel))
+
+(defun tf-lq-drain ()
+  "允許下一次事件通知失效。"
+  (sleep-for 0.05))
+
+(ert-deftest tf-lq-watch-functions ()
+  "觀察者與結果接收者都必須是函式。"
+  (should-error (traceforge-lsp-query-watch nil #'tf-lq-lose) :type 'wrong-type-argument)
+  (should-error (traceforge-lsp-query-watch #'tf-lq-receiver nil) :type 'wrong-type-argument))
+
+(ert-deftest tf-lq-watch-inactive ()
+  "不存在或已交付的查詢都無法登記。"
+  (tf-lq
+    (should-not (traceforge-lsp-query-watch #'tf-lq-receiver #'tf-lq-lose))
+    (tf-lq-ask)
+    (tf-lq-complete)
+    (should-not (traceforge-lsp-query-watch #'tf-lq-receiver #'tf-lq-lose))))
+
+(ert-deftest tf-lq-watch-identity ()
+  "只接受原接收者本人，不能對包裝過的函式登記。"
+  (tf-lq
+    (let ((receive (lambda (&rest args) (apply #'tf-lq-receiver args))))
+      (tf-lq-ask receive)
+      (should-not (traceforge-lsp-query-watch #'tf-lq-receiver #'tf-lq-lose))
+      (should (functionp (traceforge-lsp-query-watch receive #'tf-lq-lose)))
+      (tf-lq-complete))))
+
+(ert-deftest tf-lq-watch-duplicate ()
+  "第二次登記無效，第一位觀察者仍可收到通知。"
+  (tf-lq
+    (let (tf-lq-lost)
+      (tf-lq-watch)
+      (should-not (traceforge-lsp-query-watch #'tf-lq-receiver #'ignore))
+      (traceforge-lsp-query-cancel)
+      (tf-lq-drain)
+      (should (equal tf-lq-lost '(nil))))))
+
+(defmacro tf-lq-delivered (name description &rest body)
+  "以 NAME 和 DESCRIPTION 確認 BODY 已交付結果，不再通知失效。"
+  (declare (indent 2))
+  `(ert-deftest ,name ()
+     ,description
+     (tf-lq
+       (let (tf-lq-lost (cancel (tf-lq-watch)))
+         ,@body
+         (tf-lq-drain)
+         (should (length= tf-lq-received 1))
+         (should-not tf-lq-lost)
+         (should-not (funcall cancel))
+         (tf-lq-clear)))))
+
+(tf-lq-delivered tf-lq-watch-success "已交付成功結果。" (tf-lq-complete))
+(tf-lq-delivered tf-lq-watch-error "已交付服務錯誤。"
+  (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error))
+(tf-lq-delivered tf-lq-watch-timeout "已交付逾時原因。"
+  (tf-lq-call (car tf-lq-sent) :timeout-fn))
+
+(defmacro tf-lq-dropped (name description &rest body)
+  "以 NAME 和 DESCRIPTION 確認 BODY 撤銷交付後只通知失效一次。"
+  (declare (indent 2))
+  `(ert-deftest ,name ()
+     ,description
+     (tf-lq
+       (let (tf-lq-lost)
+         (tf-lq-watch)
+         ,@body
+         (should-not tf-lq-lost)
+         (tf-lq-complete)
+         (tf-lq-call (car tf-lq-sent) :timeout-fn)
+         (tf-lq-drain)
+         (should (equal tf-lq-lost '(nil)))
+         (should-not tf-lq-received)
+         (tf-lq-clear)))))
+
+(tf-lq-dropped tf-lq-watch-global "全域取消後通知。" (traceforge-lsp-query-cancel))
+(tf-lq-dropped tf-lq-watch-command "命令後發現游標已移動。"
+  (forward-char) (run-hooks 'post-command-hook))
+(tf-lq-dropped tf-lq-watch-invalid "直到收到回覆才發現服務已更換。"
+  (setq tf-lq-now 'another) (tf-lq-complete))
+(tf-lq-dropped tf-lq-watch-expired "直到逾時才發現服務已中斷。"
+  (setq tf-lq-live nil) (tf-lq-call (car tf-lq-sent) :timeout-fn))
+
+(ert-deftest tf-lq-watch-replaced ()
+  "新查詢沿用同一接收者也不會被舊取消函式撤銷。"
+  (tf-lq
+    (let (tf-lq-lost (cancel (tf-lq-watch)))
+      (tf-lq-ask)
+      (should-not tf-lq-lost)
+      (tf-lq-drain)
+      (should (equal tf-lq-lost '(t)))
+      (should-not (funcall cancel))
+      (tf-lq-call (cadr tf-lq-sent) :success-fn tf-lq-result)
+      (should (traceforge-lsp-query-active-p))
+      (tf-lq-complete)
+      (should (length= tf-lq-received 1))
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-watch-own ()
+  "自行取消只通知伺服器一次，不通知結果或失效。"
+  (tf-lq
+    (let (tf-lq-lost (cancel (tf-lq-watch)))
+      (should (eq t (funcall cancel)))
+      (should-not (funcall cancel))
+      (tf-lq-complete)
+      (tf-lq-drain)
+      (should (equal tf-lq-notes (list (list tf-lq-server tf-lq-cancel '(:id 1)))))
+      (should-not tf-lq-lost)
+      (should-not tf-lq-received)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-watch-queued ()
+  "專用取消可阻止排入的通知，不能取消後來的查詢。"
+  (tf-lq
+    (let (tf-lq-lost (cancel (tf-lq-watch)))
+      (tf-lq-ask)
+      (should-not (funcall cancel))
+      (tf-lq-drain)
+      (should-not tf-lq-lost)
+      (should (traceforge-lsp-query-active-p))
+      (tf-lq-complete)
+      (should (length= tf-lq-received 1)))))
+
+(ert-deftest tf-lq-watch-broken ()
+  "失效通知報錯時顯示原因，不中斷新查詢。"
+  (tf-lq
+    (let (reported)
+      (tf-lq-ask)
+      (should (traceforge-lsp-query-watch #'tf-lq-receiver (lambda () (error "%s" tf-lq-broken))))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (when (and fmt (string-search tf-lq-broken (apply #'format fmt args)))
+                     (setq reported t)))))
+        (tf-lq-ask)
+        (tf-lq-drain))
+      (should reported)
+      (tf-lq-complete)
+      (should (length= tf-lq-received 1)))))
+
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"
   (prefer-coding-system 'utf-8)

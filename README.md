@@ -1003,7 +1003,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [專案用法](lisp/sd-leaf-usages.md) 將語言服務回覆分批轉為 Find 結果。[用法測試](tests/usages.el) 核對去重、範圍、截斷、預覽與跳轉。
 - [程式開發](lisp/sd-leaf-code.md) 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進。[程式導覽測試](tests/code.el) 核對動作、選單、按鍵、取消和提示。
 - [Problems 工具窗](lisp/sd-leaf-problems.md) 利用 Flymake 現有的診斷列出目前分頁的問題。[問題清單測試](tests/problems.el) 核對更新、複製、定位和收合。
-- [語言服務查詢](lisp/sd-leaf-lsp-query.md) 發送非同步查詢並略過過期回覆。[查詢測試](tests/lsp-query.el) 核對服務狀態、位置編碼、路徑格式與取消。已在 Windows Emacs 31.1 以 Go、Python、純 Java 範例查詢改名範圍與跨檔修改建議。另以 JDT LS 查詢 Java 來源目錄。這些查詢均未改動已開分頁的文字與修改狀態。
+- [語言服務查詢](lisp/sd-leaf-lsp-query.md) 發送非同步查詢並略過過期回覆。呼叫端可觀察查詢是否失效，也能只取消自己的查詢。已通過 [104 項查詢測試](tests/lsp-query.el)，涵蓋服務狀態、位置編碼、路徑格式、取消與失效通知。已在 Windows Emacs 31.1 以 Go、Python、純 Java 範例查詢改名範圍與跨檔修改建議。另以 JDT LS 查詢 Java 來源目錄。這些查詢均未改動已開分頁的文字與修改狀態。
 - [文件跳轉](lisp/sd-leaf-navigation.md) 管理導覽紀錄與分頁定位。[導覽測試](tests/navigation.el) 核對游標、選取、捲動和唯讀狀態。
 - [文件符號](lisp/sd-leaf-symbols.md) 讀取已開啟檔案的 imenu 索引。[符號測試](tests/symbols.el) 核對位置與快取。
 - [文字搜尋](lisp/sd-leaf-text-search.md) 使用 ripgrep 非同步搜尋磁碟檔案。支援單行查詢、完整單字、Rust 正規式與 ASCII 檔名篩選。查詢可限制保留的原文與完整路徑總容量，放不下整列時停止並回報截斷。[文字搜尋測試](tests/text-search.el) 核對路徑、命中範圍、取消、截斷與錯誤回報。

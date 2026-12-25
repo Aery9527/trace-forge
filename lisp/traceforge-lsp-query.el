@@ -18,7 +18,10 @@
 
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
-  buffer window file mode tick point session resolve server coding callback id spec)
+  buffer window file mode tick point session resolve server coding callback id spec
+  receiver                               ; 呼叫端原本交付的函式，供登記時比對。
+  lost                                   ; 尚未失效或取消的觀察者。
+  timer)                                 ; 等候下一輪事件處理的失效通知。
 
 (defvar traceforge-lsp-query--pending nil "目前唯一可交付的查詢。")
 (defconst traceforge-lsp-query--timeout 30 "語言服務查詢的逾時秒數。")
@@ -73,10 +76,45 @@
   "仍有等待交付的查詢時回傳 t。"
   (and traceforge-lsp-query--pending t))
 
+(defun traceforge-lsp-query--unwatch (job)
+  "停止觀察 JOB，包含已排入但尚未送出的通知。"
+  (setf (traceforge-query-lost job) nil)
+  (when-let* ((timer (traceforge-query-timer job)))
+    (cancel-timer timer)
+    (setf (traceforge-query-timer job) nil)))
+
+(defun traceforge-lsp-query--lost (job)
+  "在撤銷 JOB 的流程之外僅通知一次。"
+  (when-let* ((lost (traceforge-query-lost job)))
+    (setf (traceforge-query-lost job) nil (traceforge-query-timer job) nil)
+    (condition-case err
+        (funcall lost)
+      ((error quit) (message "查詢失效通知失敗。%s" (error-message-string err))))))
+
+(defun traceforge-lsp-query--defer (job)
+  "JOB 無法交付時，排程通知仍在等待的觀察者。"
+  (when (traceforge-query-lost job)
+    (setf (traceforge-query-timer job) (run-at-time 0 nil #'traceforge-lsp-query--lost job))))
+
+(defun traceforge-lsp-query-watch (receiver lost)
+  "為原接收者 RECEIVER 登記失效通知 LOST，成功時回傳專用的取消函式。
+送出查詢後立即登記。若已結束、已有觀察者或接收者不同，回傳 nil。"
+  (cl-check-type receiver function)
+  (cl-check-type lost function)
+  (when-let* ((job traceforge-lsp-query--pending)
+              ((eq receiver (traceforge-query-receiver job)))
+              ((not (traceforge-query-lost job))))
+    (setf (traceforge-query-lost job) lost)
+    (lambda ()
+      (traceforge-lsp-query--unwatch job)
+      (when (eq job traceforge-lsp-query--pending)
+        (traceforge-lsp-query-cancel)))))
+
 (defun traceforge-lsp-query-cancel ()
   "撤銷目前工作台的查詢。有查詢時回傳 t。"
   (when-let* ((job traceforge-lsp-query--pending))
     (traceforge-lsp-query--release)
+    (traceforge-lsp-query--defer job)
     (traceforge-lsp-query--notify job)
     t))
 
@@ -104,10 +142,12 @@
   "若 JOB 仍有效，在來源分頁交付 RAW 或 REASON。"
   (let ((valid (and (eq job traceforge-lsp-query--pending)
                     (traceforge-lsp-query--valid-p job))))
-    (when (and (traceforge-lsp-query--take job) valid)
-      (with-current-buffer (traceforge-query-buffer job)
-        (funcall (traceforge-query-callback job) raw
-                 (unless reason (traceforge-query-coding job)) reason)))))
+    (when (traceforge-lsp-query--take job)
+      (if (not valid) (traceforge-lsp-query--defer job)
+        (traceforge-lsp-query--unwatch job)
+        (with-current-buffer (traceforge-query-buffer job)
+          (funcall (traceforge-query-callback job) raw
+                   (unless reason (traceforge-query-coding job)) reason))))))
 
 (defun traceforge-lsp-query--expired (job)
   "在 JOB 逾時後結束要求，並通知服務。"
@@ -193,6 +233,7 @@
         (progn
           (setq job (traceforge-lsp-query--prepare spec resolve receive)
                 traceforge-lsp-query--pending job)
+          (setf (traceforge-query-receiver job) callback)
           (add-hook 'post-command-hook #'traceforge-lsp-query--check)
           (or (traceforge-lsp-query--send job)
               (progn (traceforge-lsp-query--take job) nil)))

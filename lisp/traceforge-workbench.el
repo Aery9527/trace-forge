@@ -1111,7 +1111,8 @@
    "View" (list (traceforge-workbench--action-menu
                  "Tool Windows" '(("ActivateProjectToolWindow" . "Project")
                                   ("ActivateFindToolWindow" . "Find")
-                                  ("ActivateProblemsViewToolWindow" . "Problems")))
+                                  ("ActivateProblemsViewToolWindow" . "Problems")
+                                  ("ActivateTerminalToolWindow" . "Terminal")))
                 (when (traceforge-workbench--search-available-p)
                   (traceforge-workbench--menu-item traceforge-workbench--search-label #'traceforge-workbench--search
                                                    traceforge-workbench--search-id))

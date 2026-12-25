@@ -4,6 +4,7 @@
 param(
     [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
+    [switch]$ToolWindow,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
@@ -14,8 +15,11 @@ $project = [IO.Directory]::CreateDirectory("$lab/專案 [A] 😀").FullName
 $init = [IO.Directory]::CreateDirectory("$lab/init").FullName
 $lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
 $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
-$source = 'traceforge-terminal-view.el'
-foreach ($unit in 'actions','popup','appearance','terminal-session') {
+$suite = if ($ToolWindow) { 'terminal' } else { 'terminal-view' }
+$source = "traceforge-$suite.el"
+$units = @('actions','popup','appearance','terminal-session')
+if ($ToolWindow) { $units += 'plugins','workbench','trust','trust-ui','terminal-view' }
+foreach ($unit in $units) {
     [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
 }
 $digest = [IO.File]::ReadAllText("$root/native/conpty.sha256").Trim()
@@ -86,7 +90,7 @@ if ($Compile) {
     if ($compiler.ExitCode -or ![IO.File]::Exists("$lib/${source}c")) { throw "編譯失敗 $($log.Result)" }
 }
 $info = New-TestEmacs
-foreach ($arg in '-l',"$PSScriptRoot/terminal-view.el") { $info.ArgumentList.Add($arg) }
+foreach ($arg in '-l',"$PSScriptRoot/$suite.el") { $info.ArgumentList.Add($arg) }
 $gui = [Diagnostics.Process]::Start($info)
 if (!$gui.WaitForExit(180000)) { throw "測試逾時 Emacs PID $($gui.Id)" }
 if (($before -join '|') -cne (@(Get-HistoryStamp) -join '|')) { throw '個人歷史檔資訊變動' }

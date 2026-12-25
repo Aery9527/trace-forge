@@ -3545,6 +3545,27 @@
     (traceforge-workbench-stop)
     (should-not (memq #'traceforge-workbench-update-indent traceforge-editing-after-replay-hook))))
 
+(ert-deftest tf-workbench-terminal-menu ()
+  "只在終端動作已登記時顯示入口，改鍵後沿用目前方案。"
+  (tf-workspace t
+    (let* ((id "ActivateTerminalToolWindow") (path '("View" "Tool Windows" "Terminal"))
+           (state (traceforge-actions-snapshot)) called)
+      (unwind-protect
+          (progn
+            (traceforge-actions-register id (lambda () (interactive) (setq called t)) '(:keys ("M-<f12>")))
+            (should (equal "Alt+F12" (tf-wb-hint path)))
+            (traceforge-actions-copy "終端選單")
+            (traceforge-actions-bind id '("C-<f12>"))
+            (should (equal "Ctrl+F12" (tf-wb-hint path)))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu path))))
+              (traceforge-workbench-menu))
+            (should called)
+            (traceforge-actions-unregister id)
+            (let ((view (cdr (assoc "View" (tf-wb-groups)))))
+              (should-not (assoc "Terminal" (cdr (assoc "Tool Windows" view))))))
+        (traceforge-actions-restore state)
+        (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

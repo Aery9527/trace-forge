@@ -370,6 +370,22 @@
         (should-not (buffer-live-p body))
         (should (eq source (window-buffer)))))))
 
+(ert-deftest tf-lv-mixed-row ()
+  "游標與高字同列時，位置清單上緣對齊下一列。"
+  (tf-lv
+    (let ((home (selected-frame)) (origin (selected-window)) (r (tf-lv-many root)))
+      (goto-char (point-min))
+      (insert (propertize "A" 'face '(:height 2.0)) " bc\nNext\n")
+      (goto-char 3)
+      (redisplay t)
+      (let* ((xy (window-absolute-body-pixel-edges origin))
+             (edges (frame-edges home 'native-edges))
+             (next (posn-at-point 6 origin))
+             (bottom (+ (- (cadr xy) (cadr edges)) (cdr (posn-x-y next))))
+             (child (tf-lv-open r)))
+        (should (> (cdr (posn-x-y next)) (frame-char-height home)))
+        (should (= (cdr (frame-position child)) bottom))))))
+
 (ert-deftest tf-lv-anchor ()
   "清單放在編輯游標下方，包含分頁列和水平捲動的位移。"
   (tf-lv

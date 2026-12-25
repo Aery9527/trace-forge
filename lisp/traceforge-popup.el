@@ -102,6 +102,24 @@
       (set-frame-position frame (/ (- width w) 2) (/ (- height h) 2))
       (cons (max 1 (- w border)) (max 1 (- h border))))))
 
+(defun traceforge-popup-anchor (window)
+  "取得 WINDOW 游標相對於主視窗內容區的實體像素錨點，無法定位時回傳 nil。"
+  (when-let* ((pos (posn-at-point (window-point window) window))
+              (xy (posn-x-y pos)))
+    (let* ((parent (window-frame window))
+           (body (window-inside-pixel-edges window))
+           (x (+ (car body) (car xy)))
+           (y (+ (cadr body) (cdr xy)))
+           ;; 顯示列的座標包含分頁列及標頭，游標字形的座標從文字區開始。
+           (row (window-line-height nil window))
+           (top (and row (+ (cadr (window-pixel-edges window)) (nth 2 row))))
+           (bottom (and row (+ top (car row) (nth 3 row)))))
+      (if (and row (<= top y) (< y bottom))
+          (list x top bottom)
+        ;; 未重繪時可能沒有列資料，Windows 的字形高度也可能為零。
+        (let ((height (max (frame-char-height parent) (or (cdr (posn-object-width-height pos)) 0))))
+          (list x y (+ y height)))))))
+
 (defun traceforge-popup-place (frame anchor)
   "將 FRAME 放在主視窗內的 ANCHOR 旁，優先下方。
 ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"

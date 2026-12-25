@@ -285,25 +285,8 @@
     (define-key map "\r" #'traceforge-locations--accept)
     map))
 
-(defun traceforge-locations--anchor (window)
-  "取得 WINDOW 的游標相對於主視窗內容區的座標，無法定位時回傳 nil。"
-  (when-let* ((pos (posn-at-point (window-point window) window))
-              (xy (posn-x-y pos)))
-    (let* ((parent (window-frame window)) (edges (frame-edges parent 'native-edges))
-           (body (window-absolute-body-pixel-edges window))
-           (x (+ (- (car body) (car edges)) (car xy)))
-           (y (+ (- (cadr body) (cadr edges)) (cdr xy)))
-           ;; Windows 上一般文字的 posn-object-width-height 可能是 (0 . 0)。
-           (h (with-current-buffer (window-buffer window)
-                (save-excursion
-                  (goto-char (window-point window))
-                  (max (frame-char-height parent)
-                       (cdr (window-text-pixel-size window (line-beginning-position)
-                                                    (line-end-position) (window-body-width window t))))))))
-      (list x y (+ y h)))))
-
-(defun traceforge-locations--layout (view)
-  "依可用高度決定 VIEW 的列數，先置中再依可見的游標定位。"
+(defun traceforge-locations--layout (view anchor)
+  "依可用高度決定 VIEW 的列數，有 ANCHOR 時以它定位，否則置中。"
   (let* ((frame (traceforge-locations--frame view)) (origin (traceforge-popup-origin frame))
          (extra (1+ (length (traceforge-locations--headers-list view))))
          (available (- (frame-pixel-height (window-frame origin)) (* 2 (traceforge-popup-px 1))))
@@ -314,8 +297,7 @@
     (let* ((height (+ 2 (* traceforge-locations--height (+ extra count))))
            (size (traceforge-popup-size frame (cons traceforge-locations--width height))))
       (setf (traceforge-locations--available view) (- (car size) (traceforge-popup-px 24))))
-    (when-let* ((anchor (traceforge-locations--anchor origin)))
-      (traceforge-popup-place frame anchor))
+    (when anchor (traceforge-popup-place frame anchor))
     (traceforge-locations--reveal view)
     (traceforge-locations--draw view)))
 
@@ -323,7 +305,8 @@
   "主視窗變更時重排 VIEW，若已無法顯示則清理。"
   (when (eq view traceforge-locations--current)
     (condition-case err
-        (traceforge-locations--layout view)
+        (let ((origin (traceforge-popup-origin (traceforge-locations--frame view))))
+          (traceforge-locations--layout view (traceforge-popup-anchor origin)))
       (error
        (traceforge-popup-close (traceforge-locations--frame view))
        (message "%s" (error-message-string err))))))
@@ -388,6 +371,8 @@ RESULT 須為整理後的非空結果。確認時先關窗，再以選定的位�
                 :items items :cache (make-vector (length items) nil) :choose choose
                 :session (traceforge-trust-ui-session) :root (traceforge-workbench-root)
                 :headers-list (traceforge-locations--headers result title)))
+         ;; 建立子視窗會使原窗格的顯示列高度失效。
+         (anchor (traceforge-popup-anchor (selected-window)))
          (frame (traceforge-popup-create
                  (substring-no-properties title)
                  (lambda () (traceforge-locations--cleanup view))
@@ -400,7 +385,7 @@ RESULT 須為整理後的非空結果。確認時先關窗，再以選定的位�
           (add-hook 'traceforge-trust-ui-session-hook #'traceforge-locations-close)
           (add-hook 'traceforge-workbench-stop-hook #'traceforge-locations-close)
           (traceforge-locations--prepare view)
-          (traceforge-locations--layout view)
+          (traceforge-locations--layout view anchor)
           (traceforge-popup-show frame)
           (setq ready frame))
       (unless ready (traceforge-popup-close frame)))))

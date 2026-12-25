@@ -217,6 +217,90 @@
     (should (<= (abs (- (+ y bottom) (+ b d))) 8))))
 
 (defconst tf-popup-card '(275 . 150) "游標旁的彈窗邏輯尺寸。")
+(defmacro tf-popup-text (&rest body)
+  "在主視窗內建立可捲動的文字，執行 BODY 後還原窗格。"
+  (declare (indent 0))
+  `(tf-popup
+     (with-temp-buffer
+       (switch-to-buffer (current-buffer))
+       (setq-local truncate-lines t)
+       (dotimes (_ 120) (insert (make-string 240 ?x) "\n"))
+       (goto-char 5)
+       (redisplay t)
+       ,@body)))
+
+(defun tf-popup-check-anchor (window)
+  "依 WINDOW 的實際游標和下一行座標核對錨點與讀取前後的狀態。"
+  (let* ((text (window-buffer window)) (pos (window-point window))
+         (body (window-absolute-body-pixel-edges window))
+         (native (frame-edges (window-frame window) 'native-edges))
+         (xy (posn-x-y (posn-at-point pos window)))
+         (start (with-current-buffer text
+                  (save-excursion (goto-char pos) (line-beginning-position))))
+         (first (or (posn-at-point start window) (posn-at-point pos window)))
+         (next (with-current-buffer text
+                 (save-excursion
+                   (goto-char pos)
+                   (forward-line)
+                   (posn-at-point (+ (point) (- pos start)) window))))
+         (y (- (cadr body) (cadr native)))
+         (x (+ (- (car body) (car native)) (car xy)))
+         (state (list (current-buffer) (selected-window) (point) (mark t) mark-active
+                      (window-start window) (window-hscroll window))))
+    (should (equal (traceforge-popup-anchor window)
+                   (list x (+ y (cdr (posn-x-y first))) (+ y (cdr (posn-x-y next))))))
+    (should (= pos (window-point window)))
+    (should (equal state (list (current-buffer) (selected-window) (point) (mark t) mark-active
+                               (window-start window) (window-hscroll window))))))
+
+(ert-deftest tf-popup-caret-normal ()
+  "未開彈窗即可換算一般文字列，不改變選區。"
+  (tf-popup-text
+    (push-mark 2 t t)
+    (tf-popup-check-anchor origin)))
+
+(ert-deftest tf-popup-caret-tall ()
+  "游標同列的高字會增加錨點高度。"
+  (tf-popup-text
+    (put-text-property 1 3 'face '(:height 2.0))
+    (redisplay t)
+    (tf-popup-check-anchor origin)
+    (pcase-let ((`(,_ ,top ,bottom) (traceforge-popup-anchor origin)))
+      (should (> (- bottom top) (frame-char-height home))))))
+
+(ert-deftest tf-popup-caret-split ()
+  "非選取的右窗格已有水平捲動。"
+  (tf-popup-text
+    (let ((right (split-window-right)))
+      (set-window-point right 48)
+      (set-window-hscroll right 20)
+      (redisplay t)
+      (tf-popup-check-anchor right))))
+
+(ert-deftest tf-popup-caret-hidden ()
+  "未顯示的游標不提供錨點。"
+  (tf-popup-text
+    (let ((right (split-window-right)))
+      (redisplay t)
+      (set-window-point right (point-max))
+      (should-not (traceforge-popup-anchor right)))))
+
+(ert-deftest tf-popup-caret-moved ()
+  "游標移到下一列後不等重繪，仍以新位置計算。"
+  (tf-popup-text
+    (forward-line)
+    (tf-popup-check-anchor origin)))
+
+(ert-deftest tf-popup-caret-bars ()
+  "有分頁和標頭時不重複計入高度。"
+  (tf-popup-text
+    (setq-local tab-line-format "Tab" header-line-format "Header")
+    (forward-line)
+    (redisplay t)
+    (should (> (window-tab-line-height origin) 0))
+    (should (> (window-header-line-height origin) 0))
+    (tf-popup-check-anchor origin)))
+
 (defconst tf-popup-anchor '(75 81 101) "內容區內的一段游標行。")
 (defconst tf-popup-away 100000 "明顯超出測試主視窗的座標。")
 

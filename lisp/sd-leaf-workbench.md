@@ -50,12 +50,14 @@ flowchart LR
 Project 支援目錄展開和收合、上下鍵選取、Enter 和雙擊開檔。Alt+1 在編輯區將焦點切至專案樹，在專案樹內則收合並返回編輯區。
 分頁清單依分頁列由左至右排列。一般開檔的新分頁插在中央編輯區目前分頁的右邊，沒有對應分頁時加在最右邊。重開既有檔案只切換分頁，不重新排列。關閉目前分頁後切換到左鄰，沒有左鄰才選右鄰，最後一頁關閉後顯示歡迎頁。關閉背景分頁不切換目前分頁。關閉分頁須保留未儲存檔案的確認和取消流程。切換主題同步更新工具區。Alt+左右鍵巡覽分頁，Ctrl+F4 關閉使用中的分頁，Shift+Escape 收合目前工具視窗，Escape 將焦點移回編輯區。
 隱藏原生選單列，由頂欄的主選單按鈕開啟選單。保留縮放與關閉視窗的操作。若已註冊 ShowSettings，在 File 選單和頂欄的齒輪提供 Settings 入口，兩者都透過動作表開啟。專案樹本身處理 Enter 和 Escape，其他共用操作由動作表處理。
-View 的 Tool Windows 子選單依序列出已登記的 Project、Find、Problems 和 Terminal，顯示目前快捷鍵，並從動作表執行。Project 不再直接列在 View 下。
+View 的 Tool Windows 子選單依序列出已登記的 Project、Find、Run、Problems 和 Terminal，顯示目前快捷鍵，並從動作表執行。Project 不再直接列在 View 下。
 View 在最近檔案入口前依序列出已註冊的 Quick Documentation、Parameter Info 和 Error Description，顯示目前第一組快捷鍵並由動作表檢查情境。主選單在 File 與 View 之間加入 Edit，透過 Find Usages 子選單依序提供 Find Usages 和 Show Usages。Navigate 依序列出 Back、Forward、Next Highlighted Error、Previous Highlighted Error、Declaration or Usages（`GotoDeclaration`）、Implementation(s) 和 Type Declaration。兩組選單只顯示已註冊的動作，空群組不顯示。執行時由動作表檢查情境。沒有歷史時尚未灰化返回與前進。
 在 Navigate 與 Tools 之間的 Code 選單，依序列出 Code Completion → Basic（`CodeCompletion`）、Reformat Code（`ReformatCode`）及 Optimize Imports（`OptimizeImports`）。各項依註冊狀態顯示，沿用目前鍵位與編輯區情境。三項都未註冊時隱藏 Code。
 若已註冊 `RenameElement`，在 Code 之後、Tools 之前提供 Refactor → Rename…，顯示目前鍵位並由動作表檢查編輯區情境。
+
+Run 群組位於 Refactor 之後、Tools 之前，依序提供已註冊的 Run 和 Stop。兩個動作都沒註冊時省略整組。沒有程序時 Stop 仍可選取，執行後沒有作用。Rerun 由工具窗或動作表提供。
 在中央檔案分頁正文按右鍵，`traceforge-workbench-context-menu` 先聚焦該窗格。點在有效選區內（含起點、不含終點）保留原方向與游標；其餘位置取消選區並移到點擊處，行尾後空白對應行尾。顯示前要求重繪。取消選單保留點選後狀態，不改文字。分頁列、標頭、邊緣、狀態列、工具窗與非工作台分頁沿用原本的事件處理。
-右鍵選單依序提供已註冊的 Show Context Actions、Cut、Copy、Paste，第一項與其後的編輯動作之間有分隔線。唯讀分頁停用 Cut 和 Paste。沿用動作表的名稱、第一組快捷鍵及執行情境。沒有服務時由快速修正動作提示原因。顯示期間若窗格、分頁、游標、有效選區或文字序號改變，拒絕執行並提示。
+右鍵選單依序提供已註冊的 Show Context Actions、剪貼動作（Cut、Copy、Paste）及 RunClass。只在非空群組間加分隔線。唯讀分頁停用 Cut 和 Paste。只在中央檔案副檔名為 `.py`（不分大小寫）時提供 RunClass，顯示為 `Run '名稱'`。名稱取自不含副檔名的檔名，超過 40 欄時縮短。執行前的儲存、信任與設定檢查由動作負責。其他項目沿用動作表的名稱。所有項目顯示第一組快捷鍵並遵循執行情境。沒有服務時由快速修正動作提示原因。顯示期間若窗格、分頁、游標、有效選區或文字序號改變，拒絕執行並提示。
 右鍵繫結隨分頁建立與清理，切換主模式、重新讀檔及背景開檔後也適用。使用者在鍵位方案中另綁右鍵時，優先執行其動作。一般彈窗在主視窗點擊時先關閉；需要保留輸入或強制回應的彈窗仍攔截背景點擊。
 開啟時依目前方案建立原生按鍵映射選單，動作右側顯示第一組快捷鍵的 Windows 名稱。沒有鍵位或沒有對應動作時留白。各項使用獨立事件，依完整路徑執行，取消或收到無效路徑時不執行命令。
 已啟用擴充的選單加入主選單 Tools，工具窗入口依登記位置顯示在左右側欄。點擊入口與快捷鍵執行同一動作。提供公開函式，依已登記的工具窗名稱顯示指定的有效緩衝區。在窗格頂端顯示工具名稱並隱藏原生底列，保留緩衝區的設定及自訂欄名。最多顯示一個擴充工具窗，開啟另一個時取代。左側與 Project 共用位置，Alt+1 可切回 Project。右側工具不影響 Project。已顯示的工具再次點擊側欄入口便收合，未顯示才執行動作。擴充可用 `show-tool` 顯示或更新內容，重複顯示只聚焦。以 `toggle-tool` 實現 IDE 式切換快捷鍵，已聚焦同一工具及緩衝區時才收合。收合及停用工作台保留擴充的緩衝區。Shift+Escape 收合工具並返回編輯區。入口不存在或內容無效時保留原畫面並提示原因。

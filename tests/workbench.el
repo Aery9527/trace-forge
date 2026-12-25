@@ -3566,6 +3566,90 @@
         (traceforge-actions-restore state)
         (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))))))
 
+(defconst tf-wb-run-class "RunClass")
+(defconst tf-wb-run-id "ActivateRunToolWindow")
+(defconst tf-wb-run-label "Run 'a&b'c'")
+(defconst tf-wb-run-key "Ctrl+Shift+F10")
+
+(ert-deftest tf-workbench-run-menu ()
+  "登記後才出現 Run 群組，項目順序、快捷鍵、執行及移除都跟隨動作表。"
+  (tf-workspace t
+    (let* ((state (traceforge-actions-snapshot)) (run '("Run" "Run"))
+           (tool '("View" "Tool Windows" "Run")) calls
+           (actions `(("RenameElement" "S-<f6>") ("Run" "S-<f10>") ("Stop" "C-<f2>")
+                      ("Rerun" "C-<f5>") (,tf-wb-run-id "M-4"))))
+      (should-not (assoc "Run" (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (dolist (pair actions)
+              (let ((id (car pair)))
+                (traceforge-actions-register id (lambda () (interactive) (push id calls))
+                                             (list :keys (cdr pair)))))
+            (should (equal "Run" (cadr (member "Refactor" (mapcar #'car (tf-wb-groups))))))
+            (should (equal (mapcar #'car (cdr (assoc "Run" (tf-wb-groups)))) '("Run" "Stop")))
+            (should (equal "Shift+F10" (tf-wb-hint run)))
+            (should (equal "Ctrl+F2" (tf-wb-hint '("Run" "Stop"))))
+            (should (equal "Alt+4" (tf-wb-hint tool)))
+            (traceforge-actions-copy "執行選單")
+            (traceforge-actions-bind "Run" '("C-<f9>"))
+            (should (equal "Ctrl+F9" (tf-wb-hint run)))
+            (dolist (path (list run '("Run" "Stop") tool))
+              (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu path))))
+                (traceforge-workbench-menu)))
+            (should (equal calls (list tf-wb-run-id "Stop" "Run"))))
+        (traceforge-actions-restore state)
+        (dolist (pair actions)
+          (when (assoc (car pair) (traceforge-actions-catalog)) (traceforge-actions-unregister (car pair)))))
+      (should-not (assoc "Run" (tf-wb-groups))))))
+
+(defmacro tf-wb-run-context (&rest body)
+  "在已登記執行動作的編輯區驗證 BODY。"
+  (declare (indent 0))
+  `(tf-wb-ctx
+     (let ((buffer-file-name (expand-file-name "a&b'c.PY" root)) called)
+       (tf-wb-ctx-click 4)
+       (should-not (member tf-wb-run-label (mapcar #'cadr (tf-wb-ctx-items))))
+       (unwind-protect
+           (progn
+             (traceforge-actions-register tf-wb-run-class (lambda () (interactive) (setq called (point)))
+                                          '(:context editor :keys ("C-S-<f10>")))
+             ,@body)
+         (traceforge-actions-unregister tf-wb-run-class)))))
+
+(ert-deftest tf-workbench-run-context ()
+  "只在 Python 腳本提供執行，標籤保留檔名字元，選取後使用點擊位置。"
+  (tf-wb-run-context
+    (dolist (suffix '(".txt" ".pyi"))
+      (let ((buffer-file-name (expand-file-name (concat "a&b'c" suffix) root)))
+        (tf-wb-ctx-click 4)
+        (should (equal "Paste" (cadr (car (last (tf-wb-ctx-items))))))))
+    (setq tf-wb-ctx-choice tf-wb-run-label)
+    (tf-wb-ctx-click 5)
+    (should (= called 5))
+    (should (equal (mapcar #'cadr (last (tf-wb-ctx-items) 3)) (list "Paste" "--" tf-wb-run-label)))
+    (should (equal tf-wb-run-key (plist-get (nthcdr 3 (car (last (tf-wb-ctx-items)))) :keys)))
+    (traceforge-actions-copy "編輯器執行")
+    (traceforge-actions-bind tf-wb-run-class '("M-<f8>"))
+    (tf-wb-ctx-click 4)
+    (should (equal "Alt+F8" (plist-get (nthcdr 3 (car (last (tf-wb-ctx-items)))) :keys)))))
+
+(ert-deftest tf-workbench-run-changed ()
+  "選單等待時若編輯位置改變，拒絕執行。"
+  (tf-wb-run-context
+    (setq tf-wb-ctx-choice tf-wb-run-label tf-wb-ctx-during (lambda () (goto-char 1)))
+    (should-error (tf-wb-ctx-click 5) :type 'user-error)
+    (should-not called)))
+
+(ert-deftest tf-workbench-run-long ()
+  "截短過長的檔名，沒有其他群組時不產生分隔線。"
+  (tf-wb-run-context
+    (traceforge-editing-mode -1)
+    (traceforge-actions-unregister tf-wb-ctx-id)
+    (let ((buffer-file-name (expand-file-name (concat (make-string 80 ?a) ".py") root)))
+      (tf-wb-ctx-click 4)
+      (should (equal (mapcar #'cadr (tf-wb-ctx-items))
+                     (list (concat "Run '" (make-string (- 40 (string-width "…")) ?a) "…'")))))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

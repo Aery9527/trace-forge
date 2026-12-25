@@ -1111,6 +1111,7 @@
    "View" (list (traceforge-workbench--action-menu
                  "Tool Windows" '(("ActivateProjectToolWindow" . "Project")
                                   ("ActivateFindToolWindow" . "Find")
+                                  ("ActivateRunToolWindow" . "Run")
                                   ("ActivateProblemsViewToolWindow" . "Problems")
                                   ("ActivateTerminalToolWindow" . "Terminal")))
                 (when (traceforge-workbench--search-available-p)
@@ -1139,6 +1140,7 @@
                          (traceforge-workbench--action-item "ReformatCode" "Reformat Code")
                          (traceforge-workbench--action-item "OptimizeImports" "Optimize Imports")))
            (traceforge-workbench--action-menu "Refactor" '(("RenameElement" . "Rename…")))
+           (traceforge-workbench--action-menu "Run" '(("Run" . "Run") ("Stop" . "Stop")))
            (traceforge-workbench--action-menu "Tools" tools)))))
 
 (defun traceforge-workbench--context ()
@@ -1163,21 +1165,28 @@
   (interactive)
   (traceforge-workbench--show-menu (traceforge-workbench--main-menu) t))
 
-(defun traceforge-workbench--context-item (id)
-  "建立動作 ID 的右鍵選單項目，停用唯讀文件的剪下與貼上。"
-  (when-let* ((item (traceforge-workbench--action-item id (traceforge-actions-name id))))
+(defun traceforge-workbench--context-item (id &optional label)
+  "建立動作 ID 的右鍵選單項目，優先顯示 LABEL，停用唯讀文件的剪下與貼上。"
+  (when-let* ((item (traceforge-workbench--action-item id (or label (traceforge-actions-name id)))))
     (if (or (not (traceforge-actions-available-p id))
             (and buffer-read-only (member id '("$Cut" "$Paste"))))
         (list 'menu-item (cadr item) nil :keys (plist-get (nthcdr 3 item) :keys) :enable nil)
       item)))
 
+(defun traceforge-workbench--context-run ()
+  "只在 Python 檔案顯示以目前檔名標示的執行動作。"
+  (when (and buffer-file-name (string-suffix-p ".py" buffer-file-name t))
+    (let ((name (truncate-string-to-width (file-name-base buffer-file-name) 40 nil nil "…")))
+      (traceforge-workbench--context-item "RunClass" (format "Run '%s'" name)))))
+
 (defun traceforge-workbench--context-items ()
-  "依編輯器選單順序列出已註冊的動作，只在兩組都有項目時分隔。"
+  "依編輯器選單順序列出已註冊的動作，省略空群組。"
   (let ((fix (traceforge-workbench--context-item "ShowIntentionActions"))
-        (edit (delq nil (mapcar #'traceforge-workbench--context-item '("$Cut" "$Copy" "$Paste")))))
-    (if fix
-        (cons fix (if edit (cons '(menu-item "--" nil) edit) nil))
-      edit)))
+        (edit (delq nil (mapcar #'traceforge-workbench--context-item '("$Cut" "$Copy" "$Paste"))))
+        (run (traceforge-workbench--context-run))
+        (divider '(menu-item "--" nil)))
+    (append (and fix (list fix)) (and fix edit (list divider)) edit
+            (and (or fix edit) run (list divider)) (and run (list run)))))
 
 (defun traceforge-workbench--context-at (event at)
   "依 EVENT 點擊位置 AT 更新選區，再於該處開啟選單。"

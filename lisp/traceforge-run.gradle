@@ -1,0 +1,66 @@
+import java.nio.charset.Charset
+import org.gradle.api.tasks.SourceSetContainer
+
+// 初始化腳本也會套用到 buildSrc 和 includeBuild，只處理最外層建置。
+if (gradle.parent != null) return
+
+gradle.beforeSettings { settings ->
+    if (settings.settingsDir.canonicalFile != gradle.startParameter.currentDir.canonicalFile) {
+        throw new GradleException('Gradle 設定目錄與工作台根目錄不符，請重新載入專案')
+    }
+}
+
+def includesRoot(sources, root) {
+    sources?.java?.srcDirs?.any { it.canonicalFile == root }
+}
+
+def selectProject(projects, root) {
+    def candidates = projects.findAll {
+        def sets = it.extensions.findByType(SourceSetContainer)
+        includesRoot(sets?.findByName('main'), root)
+    }
+    if (candidates.empty) {
+        def test = projects.any {
+            def sets = it.extensions.findByType(SourceSetContainer)
+            includesRoot(sets?.findByName('test'), root)
+        }
+        throw new GradleException(test ? '無法執行測試來源' : '找不到主要來源所屬的 Gradle 專案')
+    }
+    if (candidates.size() != 1) throw new GradleException('多個專案使用相同的主要來源目錄')
+    def module = candidates.first()
+    if (module.sourceSets.main.java.srcDirs.any { new File(it, 'module-info.java').isFile() }) {
+        throw new GradleException('尚未支援含 module-info.java 的 Gradle 專案')
+    }
+    module
+}
+
+def writeClasspath(files, output) {
+    if (files.any { it.path.contains(';') }) throw new GradleException('執行類別路徑不可含分號')
+    def text = '"' + files.asPath.replace('\\', '/') + '"\n'
+    def charset = Charset.forName(System.getProperty('native.encoding'))
+    def bytes = text.getBytes(charset)
+    if (new String(bytes, charset) != text) {
+        throw new GradleException("執行類別路徑含 $charset 無法表示的字元")
+    }
+    // Java 在引號內逐位元組解析跳脫。MS950 的「功」第二個位元組也是反斜線。
+    output.withOutputStream { stream ->
+        for (byte value : bytes) {
+            stream.write(value)
+            if (value == 0x5c) stream.write(value)
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def name = 'traceForgePrepareMain'
+    if (root.tasks.names.contains(name)) throw new GradleException("根專案已有同名工作 $name")
+    def dir = new File(gradle.startParameter.projectProperties['traceForgeRequest'])
+    def source = new File(dir, 'source.txt').readLines('UTF-8').first()
+    def module = selectProject(root.allprojects, new File(source).canonicalFile)
+    def classpath = module.sourceSets.main.runtimeClasspath
+    root.tasks.register(name) { task ->
+        task.dependsOn module.tasks.named('classes'), classpath
+        task.doLast { this.writeClasspath(classpath, new File(dir, 'main.args')) }
+    }
+}

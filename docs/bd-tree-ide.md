@@ -61,6 +61,7 @@
     - [Run 工具窗](../lisp/sd-leaf-run.md): 協調專案信任、執行組態、手動執行、重跑與停止。
     - [Run 操作介面](../lisp/sd-leaf-run-view.md): 顯示執行分頁、處理輸入編輯並轉送工具操作。
     - [純 Java 執行設定](../lisp/sd-leaf-run-java.md): 選取 JDK，準備編譯與主類別啟動資料。
+    - [Gradle 執行設定](../lisp/sd-leaf-run-gradle.md): 讓 Gradle 建置主類別所在模組，產生啟動引數。
     - [Maven 執行準備](../lisp/sd-leaf-maven-prepare.md): 核對執行許可與 POM，協調同步、建置與啟動前檢查。
     - [Maven 建置請求](../lisp/sd-leaf-maven-requests.md): 讀取 Maven 執行模型、要求增量建置並重新核對模型。
     - [Maven 執行路徑](../lisp/sd-leaf-maven-paths.md): 核對建置模組、主要來源與執行類別路徑。
@@ -134,6 +135,9 @@ flowchart LR
     GoRun -->|建置、執行與清理| Run
     Run -->|要求編譯設定| JavaRun[純 Java 執行設定]
     JavaRun -->|編譯、執行與清理| Run
+    Run -->|查詢建置資料與互斥| Java
+    Run -->|要求 Gradle 執行設定| GradleRun[Gradle 執行設定]
+    GradleRun -->|建置、交接檢查與清理| Run
     Run -->|要求 Maven 執行設定| MavenPrepare[Maven 執行準備]
     MavenPrepare -->|確認同步狀態與文件歸屬| Java
     MavenPrepare -->|要求查詢或增量建置| MavenRequests[Maven 建置請求]
@@ -213,6 +217,10 @@ flowchart LR
 在受信任工作台，以根目錄的 `pom.xml` 匯入單一或多模組專案。依[離線試驗](java-maven-trial.md)，載入時可能執行外掛並寫入專案與本機儲存庫。先提供可略過的載入入口，使用者明確確認後才啟用。許可只適用於本視窗持續信任的這段期間。沿用 IDEA 的 Ctrl+Shift+O 與動作名稱，首次只支援離線，須已開啟 Java 原始檔。與 IDEA 自動匯入、下載、工具視窗及動作情境的差異須逐項驗收。
 
 已載入並由 Java 服務接管的 Maven 主類別可從 Run 工具窗執行。TraceForge 在同步與增量建置前另行確認執行許可，準備完成才替換舊程序。這是 TraceForge 的安全措施。已驗證雙模組專案的執行與取消，尚未與 IDEA 並排比對快捷鍵、確認視窗、進度、焦點及工具窗操作。
+
+## Gradle 執行目標
+
+使用者在已載入的 Gradle 專案手動執行 Java 主類別時，Run 另行確認許可，避免與同一工作台的匯入或同步重疊。依[離線試驗](java-gradle-trial.md)，預計由 Gradle 建置主要來源集並提供執行類別路徑，再由主控台直接啟動 Java，保留主程式的結束碼。離線模式沒有沙箱。停止後個別工作仍可能繼續，其他工作台、IDEA 或命令列也能同時建置。尚未接入 Run 或與 IDEA 並排比對。
 
 ## Gradle 匯入目標
 

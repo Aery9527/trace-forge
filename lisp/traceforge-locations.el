@@ -221,9 +221,13 @@
   (let* ((view traceforge-locations--current) (index (traceforge-locations--index view))
          (page (traceforge-locations--count view)) (last (1- (length (traceforge-locations--items view))))
          (to (pcase last-command-event
-               ('home 0) ('end last) ('up (1- index)) ('down (1+ index))
-               ('next (+ index page)) ('prior (- index page)))))
-    (when (memq last-command-event '(next prior))
+               ((or 'home 'kp-home) 0)
+               ((or 'end 'kp-end) last)
+               ((or 'up 'kp-up) (1- index))
+               ((or 'down 'kp-down) (1+ index))
+               ((or 'next 'kp-next) (+ index page))
+               ((or 'prior 'kp-prior) (- index page)))))
+    (when (memq last-command-event '(next prior kp-next kp-prior))
       (traceforge-locations--scroll view (+ (traceforge-locations--top view) (- to index))))
     (setf (traceforge-locations--index view) (max 0 (min last to)))
     (traceforge-locations--reveal view)
@@ -271,7 +275,8 @@
 (defun traceforge-locations--keys ()
   "保留清單操作並攔截背景動作。"
   (let ((map (traceforge-popup-guards nil)))
-    (dolist (key '([up] [down] [home] [end] [next] [prior]))
+    (dolist (key '([up] [down] [home] [end] [next] [prior]
+                   [kp-up] [kp-down] [kp-home] [kp-end] [kp-next] [kp-prior]))
       (define-key map key #'traceforge-locations--move))
     (dolist (key '([escape] [M-f4] "\C-g"))
       (define-key map key #'traceforge-locations-close))
@@ -281,8 +286,7 @@
     (dolist (key '([down-mouse-1] [drag-mouse-1] [?\e t])) (define-key map key #'ignore))
     (define-key map [t] '(menu-item "" ignore :filter traceforge-locations--guard))
     (define-key map [mouse-1] #'traceforge-locations--click)
-    (define-key map [return] #'traceforge-locations--accept)
-    (define-key map "\r" #'traceforge-locations--accept)
+    (dolist (key '([return] [kp-enter] "\r")) (define-key map key #'traceforge-locations--accept))
     map))
 
 (defun traceforge-locations--layout (view anchor)

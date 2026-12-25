@@ -434,6 +434,29 @@
     (should (string-search (format "file%02d.go:" (+ 9 top)) text))
     (should (string-search (format "file%02d.go" selection) (tf-lv-footer child)))))
 
+(ert-deftest tf-lv-keypad-enter ()
+  "數字鍵盤 Enter 確認目前位置。"
+  (tf-lv
+    (let* ((r (tf-lv-many root)) chosen
+           (child (tf-lv-open r (lambda (item) (push item chosen)))))
+      (execute-kbd-macro [kp-enter])
+      (should-not (frame-live-p child))
+      (should (equal chosen (list (aref (traceforge-locations-items r) 0)))))))
+
+(ert-deftest tf-lv-keypad-move ()
+  "數字鍵盤導覽與一般方向鍵、首末及翻頁一致。"
+  (tf-lv
+    (let ((before (buffer-string)) (child (tf-lv-open (tf-lv-many root))))
+      (dolist (step '((kp-end 15 24) (kp-home 1 1) (kp-down 1 2)
+                      (kp-next 11 12) (kp-prior 1 2)
+                      (kp-8 1 2) (kp-add 1 2) (kp-up 1 1)))
+        (execute-kbd-macro (vector (car step)))
+        (tf-lv-view child (nth 1 step) (nth 2 step)))
+      (tf-lv-key "<escape>")
+      (should-not (frame-live-p child))
+      (should (eq (current-buffer) source))
+      (should (equal (buffer-string) before)))))
+
 (ert-deftest tf-lv-full-page ()
   "翻頁移動十筆，首尾分別限制選取和首列。"
   (tf-lv

@@ -186,6 +186,7 @@
 (declare-function traceforge-maven-option-mirror "traceforge-java-workspace" (item))
 (declare-function traceforge-maven-option-settings "traceforge-java-workspace" (item))
 (declare-function traceforge-gradle-option-root "traceforge-java-workspace" (item))
+(declare-function traceforge-gradle-option-session "traceforge-java-workspace" (item))
 (declare-function traceforge-gradle-option-java "traceforge-java-workspace" (item))
 (declare-function traceforge-gradle-option-home "traceforge-java-workspace" (item))
 (declare-function traceforge-gradle-option-settings "traceforge-java-workspace" (item))
@@ -201,11 +202,10 @@
 (defvar traceforge-maven--offset 0 "確認內文的第一個可見行。")
 (defvar traceforge-maven--count 0 "可見行數上限。")
 
-(defconst traceforge-maven--run-title "Build and Run Maven Project" "執行確認的視窗標題。")
-
 (defun traceforge-maven--dialog-title (op)
   "依 OP 的執行資料或原本的匯入選項顯示標題。"
-  (if (traceforge-maven-operation-run op) traceforge-maven--run-title
+  (if (traceforge-maven-operation-run op)
+      (format "Build and Run %s Project" (traceforge-maven--label (traceforge-maven-operation-system op)))
     (traceforge-maven--title (traceforge-maven-operation-option op))))
 
 (defun traceforge-maven--literal (text)
@@ -230,14 +230,9 @@
          (concat (propertize "鏡像    " 'face '(:weight semi-bold))
                  (traceforge-maven--literal (or (traceforge-maven-option-mirror item) "未設定"))))))
 
-(defun traceforge-maven--gradle-details (item)
-  "Gradle 選項 ITEM 的全部授權欄位和執行風險。"
-  (list "Gradle 會執行建置腳本和外掛，可讀寫專案內外的檔案、"
-        "連網及啟動其他程式。離線模式不提供沙箱隔離。"
-        "本視窗持續信任且設定相同時，同步或重啟服務會直接執行"
-        "修改後的腳本，不再詢問。即使沒有修改也會執行。"
-        "停止服務後，已開始的 Gradle 工作仍可能繼續。"
-        (propertize "專案" 'face '(:weight semi-bold))
+(defun traceforge-maven--gradle-fields (item)
+  "列出 ITEM 的工作區與工具，供載入和執行確認共用。"
+  (list (propertize "專案" 'face '(:weight semi-bold))
         (traceforge-maven--literal (traceforge-gradle-option-root item))
         (concat (propertize "根設定檔    " 'face '(:weight semi-bold))
                 (traceforge-maven--literal (traceforge-gradle-option-settings item)))
@@ -249,6 +244,25 @@
         (traceforge-maven--literal (traceforge-gradle-option-home item))
         (propertize "唯讀相依快取" 'face '(:weight semi-bold))
         (traceforge-maven--literal (or (traceforge-gradle-option-cache item) "未設定"))))
+
+(defun traceforge-maven--gradle-details (item)
+  "列出載入 ITEM 與後續同步的風險。"
+  (append
+   '("Gradle 會執行建置腳本和外掛，可讀寫專案內外的檔案、"
+     "連網及啟動其他程式。離線模式不提供沙箱隔離。"
+     "本視窗持續信任且設定相同時，同步或重啟服務會直接執行"
+     "修改後的腳本，不再詢問。即使沒有修改也會執行。"
+     "停止服務後，已開始的 Gradle 工作仍可能繼續。")
+   (traceforge-maven--gradle-fields item)))
+
+(defun traceforge-maven--gradle-run (item)
+  "說明 ITEM 的建置及執行許可範圍。"
+  (append
+   '("每次執行都會要求 Gradle 建置。建置腳本、外掛和主程式可讀寫專案內外的檔案、連網及啟動其他程式。離線模式不提供沙箱隔離。"
+     "本次信任期間，即使建置腳本、外掛或程式已修改，也會直接執行，不再詢問。"
+     "許可適用於本專案的所有主類別。專案、Java、Gradle、相依快取或根檔名改變時，會重新詢問。"
+     "停止後，已開始的 Gradle 工作仍可能繼續。工作台關閉後，背景程序可能再存留 10 分鐘。")
+   (traceforge-maven--gradle-fields item)))
 
 (defun traceforge-maven--run-details (info)
   "依 INFO 說明 Maven 執行的影響與再次詢問的條件。"
@@ -266,7 +280,9 @@
 (defun traceforge-maven--details ()
   "只顯示本次將授權的選項和執行風險。"
   (if-let* ((info (traceforge-maven-operation-run traceforge-maven--dialog)))
-      (traceforge-maven--run-details info)
+      (if-let* ((item (plist-get info :gradle)))
+          (traceforge-maven--gradle-run item)
+        (traceforge-maven--run-details info))
     (let ((item (traceforge-maven-operation-option traceforge-maven--dialog)))
       (if (traceforge-gradle-option-p item)
           (traceforge-maven--gradle-details item)
@@ -366,11 +382,12 @@
 
 (defun traceforge-maven--dialog-size (op)
   "依 OP 的操作選取視窗尺寸。"
-  (if (traceforge-maven-operation-run op) '(620 . 390)
-    (let ((item (traceforge-maven-operation-option op)))
-      (cond ((traceforge-gradle-option-p item) '(620 . 500))
-            ((traceforge-maven-option-settings item) '(620 . 390))
-            (t '(620 . 320))))))
+  (cond
+   ((eq (traceforge-maven-operation-system op) 'gradle) '(620 . 500))
+   ((or (traceforge-maven-operation-run op)
+        (traceforge-maven-option-settings (traceforge-maven-operation-option op)))
+    '(620 . 390))
+   (t '(620 . 320))))
 
 (defun traceforge-maven--render ()
   "主視窗尺寸改變時，重新計算內文行數與按鈕空間。"
@@ -542,17 +559,31 @@
                       (frame-list)))
     (user-error "請先關閉目前的彈窗，再重新執行")))
 
+(defun traceforge-maven--run-system (info)
+  "確認 INFO 的 Gradle 選項與工作台、工具及信任期間相符。"
+  (if (not (plist-member info :gradle)) 'maven
+    (let ((item (plist-get info :gradle)))
+      (unless (and (featurep 'traceforge-java-workspace)
+                   (traceforge-gradle-option-p item)
+                   (equal (traceforge-gradle-option-root item) (plist-get info :root))
+                   (equal (traceforge-gradle-option-java item) (plist-get info :java))
+                   (eq (traceforge-gradle-option-session item) (traceforge-trust-ui-session)))
+        (user-error "請核對 Gradle 執行設定與本次信任期間"))
+      'gradle)))
+
 (defun traceforge-maven-confirm-run (info reply)
-  "為目前已開啟的 Java 分頁要求執行許可。INFO 提供 :root、:java、:changed。
+  "為已開啟的 Java 分頁要求執行許可。INFO 提供 :root、:java。
+Gradle 須附 :gradle 選項，只有 Maven 使用 :changed。
 REPLY 只收到是否同意，呼叫端仍須重驗許可。回傳撤回本視窗的函式。"
   (let ((op (make-traceforge-maven-operation
              :buffer (current-buffer) :file buffer-file-name :session (traceforge-trust-ui-session)
-             :epoch traceforge-maven--epoch :system 'maven :run info :reply reply)))
+             :epoch traceforge-maven--epoch :system (traceforge-maven--run-system info) :run info :reply reply)))
     (unless (and (traceforge-maven--valid-p op)
                  (equal (traceforge-workbench-root) (plist-get info :root))
                  (stringp (plist-get info :java)) (not (string-blank-p (plist-get info :java)))
                  (functionp reply))
-      (user-error "請核對目前專案、Java 分頁及 Maven 執行設定"))
+      (user-error "請核對目前專案、Java 分頁及 %s 執行設定"
+                  (traceforge-maven--label (traceforge-maven-operation-system op))))
     (traceforge-maven--run-window)
     (traceforge-maven--show op)
     (lambda () (traceforge-maven--withdraw op))))

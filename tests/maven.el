@@ -1532,6 +1532,130 @@
     (should (> remaining 0))
     (replace-regexp-in-string "[ \n]" "" seen)))
 
+(defconst tf-mv-gr-title "Build and Run Gradle Project" "Gradle 專案執行標題。")
+(defconst tf-mv-gr-risk
+  '("每次執行都會要求 Gradle 建置。建置腳本、外掛和主程式可讀寫專案內外的檔案、連網及啟動其他程式。離線模式不提供沙箱隔離。"
+    "本次信任期間，即使建置腳本、外掛或程式已修改，也會直接執行，不再詢問。"
+    "許可適用於本專案的所有主類別。專案、Java、Gradle、相依快取或根檔名改變時，會重新詢問。"
+    "停止後，已開始的 Gradle 工作仍可能繼續。工作台關閉後，背景程序可能再存留 10 分鐘。")
+  "不用捲動即可讀完的執行風險與許可範圍。")
+
+(defun tf-mv-gr-info (root item)
+  "建立 ROOT 的 Gradle 執行確認資料，附上 ITEM 和只供 Maven 使用的變更標記。"
+  (list :root root :java (traceforge-gradle-option-java item) :gradle item :changed t))
+
+(defun tf-mv-gr-fit ()
+  "核對 Gradle 標題、尺寸、風險與預設選取的按鈕。"
+  (let* ((op traceforge-maven--dialog)
+         (visible (string-replace "\n " "" (buffer-string)))
+         (buttons (car (last (split-string (buffer-string) "\n" t)))))
+    (should (string-search tf-mv-gr-title visible))
+    (should (eq (traceforge-maven-operation-system op) 'gradle))
+    (should (equal (traceforge-maven--dialog-size op) '(620 . 500)))
+    (should (<= (window-body-width nil t) (traceforge-popup-px 620)))
+    (should (<= (window-body-height nil t) (traceforge-popup-px 500)))
+    (dolist (part tf-mv-gr-risk) (should (string-search part visible)))
+    (should (string-search tf-mv-execute buttons))
+    (should (string-search "Cancel" buttons))
+    (should (eq traceforge-maven--focus 'cancel))))
+
+(ert-deftest tf-mv-gr-themes ()
+  "深淺主題都顯示執行範圍及核准的工具，沒有 Maven 或匯入專用提示。"
+  (tf-mv-run-dialog
+    (let* ((original (traceforge-appearance-current))
+           (item (tf-mv-g-option root '(:build "build.gradle" :cache "C:/相依 快取/"))))
+      (setq info (tf-mv-gr-info root item))
+      (unwind-protect
+          (dolist (theme '("Islands Light" "Islands Dark"))
+            (traceforge-appearance-apply (list :theme theme))
+            (funcall show)
+            (tf-mv-gr-fit)
+            (let ((text (tf-mv-g-read)))
+              (dolist (part (list root tf-mv-g-file "build.gradle" "Gradle 8.5"
+                                  (traceforge-gradle-option-java item) (traceforge-gradle-option-home item)
+                                  (traceforge-gradle-option-cache item)))
+                (should (string-search (string-replace " " "" part) text)))
+              (dolist (part (list tf-mv-changed "Maven" "重啟服務" "同步"))
+                (should-not (string-search part text))))
+            (execute-kbd-macro [escape])
+            (tf-mv-cancelled home))
+        (traceforge-appearance-apply original)))
+    (should (equal replies '(nil nil)))))
+
+(ert-deftest tf-mv-gr-optional ()
+  "未設定的根建置檔與相依快取有明確標示。"
+  (tf-mv-run-dialog
+    (setq info (tf-mv-gr-info root (tf-mv-g-option root)))
+    (funcall show)
+    (let ((text (tf-mv-g-read)))
+      (should (string-search "唯讀相依快取未設定" text))
+      (should (string-search "根建置檔無" text)))
+    (execute-kbd-macro [escape])
+    (should (equal replies '(nil)))))
+
+(ert-deftest tf-mv-gr-scroll ()
+  "長快取路徑可捲到尾端，控制字元顯示碼位。"
+  (tf-mv-run-dialog
+    (let ((cache (concat "C:/\u202e" (make-string 220 ?長) "/末端/")))
+      (setq info (tf-mv-gr-info root (tf-mv-g-option root (list :cache cache))))
+      (funcall show)
+      (should-not (string-search "/末端/" (buffer-string)))
+      (let ((text (tf-mv-g-read)))
+        (should (string-search "[U+202E]" text))
+        (should (string-search "/末端/" text))))
+    (execute-kbd-macro [escape])
+    (should (equal replies '(nil)))))
+
+(ert-deftest tf-mv-gr-keys ()
+  "預設取消，Tab 後 Enter 可同意。回收舊視窗不能重複答覆。"
+  (tf-mv-run-dialog
+    (setq info (tf-mv-gr-info root (tf-mv-g-option root)))
+    (dolist (keys '([escape] [M-f4] [return] [tab return]))
+      (let ((close (funcall show)))
+        (when (memq 'return (append keys nil)) (tf-mv-wait 1.05))
+        (execute-kbd-macro keys)
+        (funcall close)
+        (tf-mv-cancelled home)))
+    (should (equal replies '(t nil nil nil)))))
+
+(ert-deftest tf-mv-gr-close ()
+  "撤銷信任或停用時只取消一次，呼叫端主動撤回不答覆。"
+  (dolist (event '(revoke disable withdraw))
+    (tf-mv-run-dialog
+      (setq info (tf-mv-gr-info root (tf-mv-g-option root)))
+      (let ((close (funcall show)))
+        (pcase event
+          ('revoke (traceforge-trust-update (list (cons root 'preview))))
+          ('disable (traceforge-maven-mode -1)))
+        (funcall close)
+        (tf-mv-cancelled home)
+        (should (equal replies (unless (eq event 'withdraw) '(nil))))))))
+
+(defmacro tf-mv-gr-reject (name &rest setup)
+  "確認 SETUP 準備的無效資料會被拒絕，NAME 為測試名稱。"
+  (declare (indent 1))
+  `(ert-deftest ,name ()
+     (tf-mv-run-dialog
+       (let ((item (tf-mv-g-option root)))
+         (setq info (tf-mv-gr-info root item))
+         (cl-progv '(features) (list (copy-sequence features))
+           ,@setup
+           (let ((err (should-error (funcall show) :type 'user-error)))
+             (should (string-search "Gradle" (error-message-string err))))
+           (should-not replies)
+           (should-not traceforge-maven--dialog))))))
+
+(tf-mv-gr-reject tf-mv-gr-nil (plist-put info :gradle nil))
+(tf-mv-gr-reject tf-mv-gr-type (plist-put info :gradle (tf-mv-option root)))
+(tf-mv-gr-reject tf-mv-gr-session
+  (cl-letf (((symbol-function 'traceforge-trust-ui-session) (lambda () (list t))))
+    (plist-put info :gradle (tf-mv-g-option root))))
+(tf-mv-gr-reject tf-mv-gr-root (plist-put info :gradle (tf-mv-g-option base)))
+(tf-mv-gr-reject tf-mv-gr-java (plist-put info :java java))
+(tf-mv-gr-reject tf-mv-gr-module
+  (setq features (delq 'traceforge-java-workspace features))
+  (should-not (featurep 'traceforge-java-workspace)))
+
 (ert-deftest tf-mv-g-details ()
   "確認包含實際路徑、兩份根檔名和執行風險。"
   (tf-mv-gradle

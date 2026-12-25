@@ -135,6 +135,103 @@
       (should (equal old (mapcar (lambda (key) (key-binding (kbd key))) tf-code-keys)))
       (should (equal maps emulation-mode-map-alists)))))
 
+(defconst tf-code-rename-id "RenameElement" "工作台的符號改名動作。")
+(defconst tf-code-rename-deps
+  '(traceforge-edit-batch traceforge-edit-response traceforge-edit-paths
+    traceforge-edit-targets traceforge-workspace-edit)
+  "在改名模組之前載入的共用功能。")
+
+(ert-deftest tf-code-rename-keys ()
+  "預設和個人方案在編輯區提供改名，允許解綁、改綁與停用。"
+  (tf-code
+    (let ((id tf-code-rename-id) (key "S-<f6>"))
+      (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor))
+      (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+        (traceforge-actions-select profile)
+        (should (equal (traceforge-actions-keys id) (list key)))
+        (should (eq (key-binding (kbd key)) #'traceforge-code-rename)))
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind id nil)
+      (should-not (eq (key-binding (kbd key)) #'traceforge-code-rename))
+      (traceforge-actions-bind id '("C-k C-j"))
+      (should (eq (key-binding (kbd "C-k C-j")) #'traceforge-code-rename))
+      (traceforge-code-mode -1)
+      (should-not (assoc id (traceforge-actions-catalog)))
+      (should-error (traceforge-code-rename) :type 'user-error))))
+
+(ert-deftest tf-code-rename-blocked ()
+  "服務未就緒時不載入改名工具。"
+  (tf-code
+    (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing))
+              ((symbol-function 'traceforge-code--load) (lambda (_) (ert-fail "提前載入"))))
+      (should (equal (cadr (should-error (traceforge-code-rename) :type 'user-error)) tf-code-missing)))))
+
+(ert-deftest tf-code-rename-dispatch ()
+  "鍵盤與動作搜尋都交付目前分頁，且不再等待先前的 Find Usages。"
+  (tf-code
+    (let ((traceforge-code--waiting-for-find t) calls)
+      (traceforge-search-mode 1)
+      (cl-letf (((symbol-function 'traceforge-code--load) #'ignore)
+                ((symbol-function 'traceforge-rename-start)
+                 (lambda () (push (selected-window) calls))))
+        (execute-kbd-macro (kbd "S-<f6>"))
+        (should-not traceforge-code--waiting-for-find)
+        (execute-kbd-macro (kbd "C-S-a"))
+        (erase-buffer)
+        (insert tf-code-rename-id)
+        (let ((until (+ (float-time) 5)))
+          (while (and traceforge-search--timer (< (float-time) until))
+            (read-event nil nil 0.02)))
+        (execute-kbd-macro [return])
+        (should (equal calls (make-list 2 (traceforge-workbench-editor-window))))))))
+
+(ert-deftest tf-code-rename-load ()
+  "依序載入相依功能。只有沒有匯入狀態的 Java 才需要檢查來源目錄。"
+  (tf-code
+    (pcase-dolist (`(,mode ,status ,extra)
+                   '((go-mode nil nil) (python-mode nil nil)
+                     (java-mode maven nil) (java-mode gradle nil) (java-mode nil (traceforge-java-coverage))))
+      (let ((major-mode mode) loaded)
+        (cl-letf (((symbol-function 'traceforge-code--load) (lambda (name) (push name loaded)))
+                  ((symbol-function 'traceforge-java-lsp-import-status)
+                   (lambda () (should (eq major-mode 'java-mode)) status))
+                  ((symbol-function 'traceforge-rename-start) (lambda () (push 'start loaded))))
+          (traceforge-code-rename)
+          (should (equal (nreverse loaded) (append tf-code-rename-deps extra '(traceforge-rename start)))))))))
+
+(defmacro tf-code-renaming (&rest body)
+  "模擬正在等待編輯回覆，記錄 BODY 執行時的取消順序。"
+  (declare (indent 0))
+  `(let ((active t) cancelled)
+     (cl-letf (((symbol-function 'traceforge-code--load) #'ignore)
+               ((symbol-function 'traceforge-rename-start) #'ignore)
+               ((symbol-function 'traceforge-rename-active-p) (lambda () active))
+               ((symbol-function 'traceforge-rename-cancel)
+                (lambda () (interactive) (setq active nil) (push 'rename cancelled)))
+               ((symbol-function 'traceforge-lsp-query-active-p) (lambda () t))
+               ((symbol-function 'traceforge-lsp-query-cancel) (lambda () (push 'query cancelled))))
+       (cl-progv '(features) (list (cons 'traceforge-rename features))
+         (traceforge-code-rename)
+         ,@body))))
+
+(ert-deftest tf-code-rename-escape ()
+  "編輯區 Esc 優先取消改名，再依序處理提示與一般查詢。"
+  (tf-code
+    (tf-code-renaming
+      (let ((traceforge-code--tip-timer t))
+        (should (eq (key-binding [escape]) #'traceforge-rename-cancel))
+        (execute-kbd-macro [escape])
+        (should (equal cancelled '(rename)))
+        (should (eq (key-binding [escape]) #'traceforge-code--dismiss)))
+      (should (eq (key-binding [escape]) #'traceforge-code--cancel)))))
+
+(ert-deftest tf-code-rename-disable ()
+  "停用模式先取消改名，再清理一般查詢。"
+  (tf-code
+    (tf-code-renaming
+      (traceforge-code-mode -1)
+      (should (equal (nreverse cancelled) '(rename query))))))
+
 (defconst tf-code-completion "CodeCompletion" "基本補全動作。")
 (defconst tf-code-personal "M-," "IDEA 和 GoLand 個人方案的基本補全按鍵。")
 

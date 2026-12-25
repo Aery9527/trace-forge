@@ -176,6 +176,25 @@
         (mapc #'traceforge-actions-unregister ids))
       (should-not (tf-wb-navigate)))))
 
+(ert-deftest tf-workbench-rename-menu ()
+  "註冊後在 Code 後方顯示改名選單，依目前鍵位派送到編輯區。"
+  (tf-workspace t
+    (let ((id "RenameElement") (code "CodeCompletion") (labels '("Refactor" "Rename…")) called)
+      (should-not (assoc (car labels) (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register code #'ignore nil)
+            (traceforge-actions-register id (lambda () (interactive) (setq called (selected-window)))
+                                         '(:context editor :keys ("S-<f6>")))
+            (should (equal (cadr (member "Code" (mapcar #'car (tf-wb-groups)))) (car labels)))
+            (should (equal (tf-wb-hint labels) "Shift+F6"))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu labels))))
+              (traceforge-workbench-menu))
+            (should (eq called (traceforge-workbench-editor-window))))
+        (traceforge-actions-unregister code)
+        (traceforge-actions-unregister id))
+      (should-not (assoc (car labels) (tf-wb-groups))))))
+
 (ert-deftest tf-workbench-completion-menu ()
   "只有已註冊時提供巢狀補全入口，顯示個人方案並派發至目前編輯區。"
   (tf-workspace t

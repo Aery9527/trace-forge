@@ -2,9 +2,17 @@
 
 - `parts`:
 - `depends`:
-    - [動作與快捷鍵](sd-leaf-actions.md): 註冊基本補全、位置查詢、快速文件、參數提示、錯誤導覽、返回與前進動作，套用目前的鍵位方案。
+    - [動作與快捷鍵](sd-leaf-actions.md): 註冊符號重新命名、基本補全、位置查詢、快速文件、參數提示、錯誤導覽、返回與前進動作，套用目前的鍵位方案。
     - [工作台](sd-leaf-workbench.md): 取得中央編輯區，通知定位並接收停用通知。
     - [語言服務自動啟動](sd-leaf-lsp.md): 查詢目前分頁的服務或未就緒原因。
+    - [整批編輯](sd-leaf-edit-batch.md): 為改名載入整批套用與復原功能。
+    - [編輯回應驗證](sd-leaf-edit-response.md): 為改名載入範圍與修改驗證。
+    - [編輯路徑檢查](sd-leaf-edit-paths.md): 為改名載入本機檔案檢查。
+    - [背景目標準備](sd-leaf-edit-targets.md): 為改名載入來源及目標核對。
+    - [語言服務編輯](sd-leaf-workspace-edit.md): 為改名載入修改協調功能。
+    - [Java 語言服務](sd-leaf-java-lsp.md): 查詢 Java 專案匯入狀態。
+    - [純 Java 來源目錄涵蓋](sd-leaf-java-coverage.md): 只在純 Java 改名時載入目錄檢查。
+    - [符號重新命名](sd-leaf-rename.md): 在游標處開啟改名欄、查詢操作狀態及取消改名。
     - [程式碼補全](sd-leaf-completion.md): 在可用分頁啟動基本補全，停用時收回功能。
     - [語言服務查詢](sd-leaf-lsp-query.md): 非同步查詢位置、文件與參數，判斷等待狀態與取消要求。
     - [位置清單](sd-leaf-locations.md): 整理候選位置、顯示摘要與交付選取結果。
@@ -18,7 +26,7 @@
 
 ## 職責與邊界
 
-[程式開發模組](traceforge-code.el) 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。目前支援 Go、Python 與 Java。啟動時在還原個人鍵位之前啟用本模組。
+[程式開發模組](traceforge-code.el) 提供符號重新命名、基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、返回與前進入口。沿用目前分頁的語言服務，查詢命令不啟動服務。目前支援 Go、Python 與 Java。啟動時在還原個人鍵位之前啟用本模組。
 
 ## 資料流
 
@@ -28,6 +36,7 @@ flowchart LR
     Type[輸入點號或識別字] -->|受管的來源編輯區| Auto[等候輸入停頓]
     Auto -->|狀態未變| Complete
     Auto -->|下一個命令或停用| Cancel[取消排程]
+    Action -->|重新命名| Rename[核對服務後載入改名功能]
     Action -->|基本補全| Complete[核對服務後交給補全模組]
     Action -->|返回與前進| History[導覽紀錄]
     Action -->|Problems| Problems[交付檢查狀態函式並切換清單]
@@ -61,6 +70,8 @@ flowchart LR
 
 - `traceforge-code-mode` 為全域模式。重複啟用不重複註冊。註冊失敗時只撤回本次已註冊的動作。啟用時若尚未啟用導覽模式，則一併啟用。停用或工作台關閉時取消查詢、關閉位置清單、隱藏提示、移除自己的快捷鍵與動作。由本模式啟用的導覽模式也會停用。
 - 啟用時登記左下 Problems 入口與全域動作 `ActivateProblemsViewToolWindow`，預設 Alt+6。首次執行才從指定目錄載入清單模組。與錯誤導覽共用檢查狀態，啟用 Flymake 時才判斷後端已回報或等待中。其餘情況回傳服務不可用的原因或檢查狀態說明，不會啟動連線或交付服務物件。停用時移除入口及已載入的清單。
+- `RenameElement` 只適用於編輯區，預設 Shift+F6。選單、動作搜尋和快捷鍵均執行 `traceforge-code-rename`。服務不可用時提示原因，不啟動連線。首次可用時才從指定目錄依相依順序載入編輯與改名模組。僅 Java 分頁須查詢匯入狀態，沒有匯入狀態才載入來源目錄檢查。
+- 改名期間，中央編輯區的 Esc 優先取消改名，不將取消回報成查詢失敗。停用時先取消改名再撤回一般查詢。
 - `CodeCompletion` 只適用於編輯區，預設 Ctrl+Space，IDEA 與 GoLand 個人方案為 Alt+,。沿用目前分頁的服務。不可用時提示原因，可用時才從指定目錄載入補全模組。
 - 受管的 Go、Python 或 Java 編輯分頁直接鍵入英文字母、數字、底線或點號後，等候 120 毫秒。註解、字串和數字開頭的詞不排程。下一個命令或停用模式時撤銷。只有原視窗仍有焦點且分頁、版本、游標、信任、服務未變，才載入補全模組並要求自動展開。貼上、復原、搜尋欄與 minibuffer 不發起要求。為避免中文輸入法組字觸發，自動入口不處理非 ASCII 文字。非 ASCII 識別字可用手動補全。
 - `GotoDeclaration` 執行 `traceforge-code-declaration`，編輯區預設 Ctrl+B、Ctrl+Click 或 Middle-Click。
@@ -68,9 +79,9 @@ flowchart LR
 - `ShowUsages` 預設 Ctrl+Alt+F7。`GotoImplementation` 預設 Ctrl+Alt+B 或 Ctrl+Alt+Click。`GotoTypeDeclaration` 預設 Ctrl+Shift+B 或 Ctrl+Shift+Click。
 - 各種位置查詢都使用編輯區情境。鍵盤、動作搜尋與主選單使用目前游標。直接點擊只接受中央正文，放開時先聚焦並移動到點擊處，再送出查詢。返回時回到點擊處。忽略拖曳與連點的後續點擊。正文中鍵取代貼上。
 - `Back` 預設 Ctrl+Alt+Left 或 Button 4 Click，`Forward` 預設 Ctrl+Alt+Right 或 Button 5 Click。兩者皆為全域動作，沒有紀錄時無動作。
-- 等待時在中央編輯區按 Esc 只取消查詢。若檔內尋找仍開啟，再按一次才關閉。尋找欄與其他視窗的 Esc 維持原行為。
+- 沒有改名操作且正在等待時，在中央編輯區按 Esc 只取消查詢。若檔內尋找仍開啟，再按一次才關閉。尋找欄與其他視窗的 Esc 維持原行為。
 
-- 本模組在編輯區顯示浮動提示期間，Esc 只關閉提示，不中斷用法整理或關閉檔內尋找。提示逾時後恢復原行為。改用訊息區顯示時不攔截 Esc。
+- 沒有改名操作時，本模組在編輯區顯示浮動提示期間，Esc 只關閉提示，不中斷用法整理或關閉檔內尋找。提示逾時後恢復原行為。改用訊息區顯示時不攔截 Esc。
 
 ## 快速文件與參數提示
 

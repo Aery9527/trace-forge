@@ -27,6 +27,7 @@ function Initialize-LaunchFixture {
         [void][IO.Directory]::CreateDirectory($dir)
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/start.ps1') -Destination $suite
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-edit-paths.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-go-workspace.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-python-workspace.ps1') -Destination $suite
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/check-java-workspace.ps1') -Destination $suite
@@ -401,6 +402,9 @@ Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供
         throw '未安裝模組時應保留 Double Shift 預設鍵，且只留下未安裝訊息'
     }
     if ($editor.code.flymake -or $tree.code.flymake) { throw '啟動時不應載入 Flymake' }
+    Assert-SamePath $editor.code.editScript (Join-Path $suite 'check-edit-paths.ps1')
+    if ($editor.code.renameLoaded -or $tree.code.renameLoaded) { throw '啟動時不應載入改名模組' }
+    if (!$editor.code.rename -or $tree.code.rename) { throw 'Shift+F6 應只在編輯區生效' }
     if (!$editor.code.usages -or $tree.code.usages) { throw 'Alt+F7 應只在編輯區生效' }
     if (!$editor.code.locations -or $tree.code.locations) { throw '用法、實作與型別宣告鍵位或適用範圍錯誤' }
     if (!$editor.code.declaration -or !$editor.code.history -or

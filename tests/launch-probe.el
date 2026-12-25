@@ -64,6 +64,9 @@
       (list :declaration
             (traceforge-test-default-keys
              `((,goto "C-b") (,goto "C-<mouse-1>") (,goto "<mouse-2>")))
+            :rename (traceforge-test-action-key "RenameElement" "S-<f6>")
+            :renameLoaded (featurep 'traceforge-rename)
+            :editScript (bound-and-true-p traceforge-edit-paths-script)
             :usages (traceforge-test-action-key "FindUsages" "M-<f7>")
             :nextError (traceforge-test-action-key "GotoNextError" "<f2>")
             :previousError (traceforge-test-action-key "GotoPreviousError" "S-<f2>")

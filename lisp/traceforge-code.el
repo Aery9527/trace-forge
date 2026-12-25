@@ -11,6 +11,7 @@
 (require 'thingatpt)
 
 (defvar native-comp-jit-compilation)
+(defvar traceforge-code-mode)
 (defvar flymake-wrap-around)
 (declare-function eglot-move-to-utf-16-linepos "eglot" (n))
 (declare-function eglot-utf-16-linepos "eglot" (&optional lbp))
@@ -31,6 +32,7 @@
 
 (defconst traceforge-code--commands
   `((,traceforge-code--tool-id traceforge-code-problems :keys ("M-6"))
+    ("RenameElement" traceforge-code-rename :context editor :keys ("S-<f6>"))
     ("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
     ("QuickJavaDoc" traceforge-code-documentation :context editor :keys ("C-q" "M-<mouse-2>"))
     ("ParameterInfo" traceforge-code-parameters :context editor :keys ("C-p"))
@@ -47,7 +49,7 @@
     ("ShowErrorDescription" traceforge-code-error-description :context editor :keys ("C-<f1>"))
     ("Back" traceforge-navigation-back :keys ("C-M-<left>" "<mouse-4>"))
     ("Forward" traceforge-navigation-forward :keys ("C-M-<right>" "<mouse-5>")))
-  "程式導覽動作、情境與預設快捷鍵。")
+  "程式開發動作、情境與預設快捷鍵。")
 
 (defvar traceforge-code--installed nil "本模式已註冊的動作識別碼。")
 (defvar traceforge-code--navigation nil "是否由本模式啟用導覽紀錄。")
@@ -74,10 +76,20 @@
 
 (defvar traceforge-code--tip-timer nil "目前浮動提示釋放 Esc 的計時器。")
 
+(declare-function traceforge-rename-active-p "traceforge-rename" ())
+(declare-function traceforge-rename-cancel "traceforge-rename" ())
+(declare-function traceforge-rename-start "traceforge-rename" ())
+(declare-function traceforge-java-lsp-import-status "traceforge-java-lsp" ())
+
+(defun traceforge-code--renaming-p ()
+  "是否有改名操作需要優先取消。"
+  (and (featurep 'traceforge-rename) (traceforge-rename-active-p)))
+
 (defun traceforge-code--escape (command)
-  "在中央編輯區先關閉提示，沒有提示時才用 COMMAND 取消查詢。"
+  "在中央編輯區優先取消改名，再關閉提示，最後才用 COMMAND 取消查詢。"
   (when (eq (selected-window) (traceforge-workbench-editor-window))
     (cond
+     ((traceforge-code--renaming-p) #'traceforge-rename-cancel)
      (traceforge-code--tip-timer #'traceforge-code--dismiss)
      ((or (traceforge-lsp-query-active-p) (traceforge-find-window-external-p)) command))))
 
@@ -254,6 +266,26 @@
     (setq traceforge-code--auto-timer (run-at-time 0.12 nil #'traceforge-code--auto state))
     (add-hook 'pre-command-hook #'traceforge-code--clear-auto)))
 
+(defun traceforge-code-rename ()
+  "在編輯區重新命名符號。"
+  (interactive)
+  (unless traceforge-code-mode (user-error "尚未啟用程式導覽"))
+  (let ((service (traceforge-lsp-server)))
+    (when (stringp service) (user-error "%s" service)))
+  (dolist (feature '(traceforge-edit-batch traceforge-edit-response traceforge-edit-paths
+                     traceforge-edit-targets traceforge-workspace-edit))
+    (traceforge-code--load feature))
+  (when (and (eq major-mode 'java-mode) (not (traceforge-java-lsp-import-status)))
+    (traceforge-code--load 'traceforge-java-coverage))
+  (traceforge-code--load 'traceforge-rename)
+  (traceforge-code--hide)
+  (setq traceforge-code--waiting-for-find nil)
+  ;; 改名欄有自己的區域鍵位表，須在來源分頁安裝編輯階段的 Esc。
+  (let ((source (current-buffer)))
+    (traceforge-rename-start)
+    (when (and (buffer-live-p source) (traceforge-code--renaming-p))
+      (with-current-buffer source (traceforge-code--watch)))))
+
 (defun traceforge-code-complete ()
   "在編輯區啟動基本補全。"
   (interactive)
@@ -294,6 +326,7 @@
     (when (featurep 'traceforge-problems) (traceforge-problems-stop))
     (traceforge-workbench-unregister-bottom traceforge-code--tool-id))
   (when traceforge-code--installed
+    (when (traceforge-code--renaming-p) (traceforge-rename-cancel))
     (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)
     (traceforge-lsp-query-cancel)

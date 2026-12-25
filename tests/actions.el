@@ -669,6 +669,11 @@
     (should (equal (traceforge-actions-name (car row)) (nth 1 row)))
     (should (equal (traceforge-actions-key-name (nth 2 row)) (nth 3 row)))))
 
+(ert-deftest tf-actions-rename-name ()
+  "符號改名使用選單名稱和 Windows 鍵位。"
+  (should (equal (traceforge-actions-name "RenameElement") "Rename…"))
+  (should (equal (traceforge-actions-key-name "S-<f6>") "Shift+F6")))
+
 (ert-deftest tf-actions-code-names ()
   "用法、實作和型別宣告的完整名稱與鍵位標籤。"
   (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")

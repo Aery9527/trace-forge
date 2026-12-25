@@ -10,11 +10,11 @@
 (require 'traceforge-popup)
 (require 'traceforge-workspace-edit)
 
-(defconst traceforge-quick-fix--timeout 10 "第一次查詢的等候秒數上限。")
+(defconst traceforge-quick-fix--timeout 10 "首輪與補查合計等候秒數上限。")
 
 (cl-defstruct (traceforge-quick-fix (:conc-name traceforge-qf-))
   "一次快速修正的來源、要求與清單。"
-  scope source mark snapshot phase reply cancel
+  scope source mark snapshot phase reply cancel coding keys
   frame buffer all items (filter "") mouse anchor width available count (index 0) (top 0))
 
 (defvar traceforge-quick-fix--job nil "目前尚未結束的快速修正。")
@@ -57,28 +57,37 @@
       (user-error "%s" (if (and (stringp text) (not (string-empty-p text)))
                            (substring-no-properties text) "無法取得快速修正")))))
 
-(defun traceforge-quick-fix--prepare (job)
-  "在 JOB 同步後立即觀察查詢並記錄文件快照。"
+(defun traceforge-quick-fix--prepare (job diagnostic)
+  "送出 JOB 的查詢。僅在第一輪同步後記錄來源快照，補查 DIAGNOSTIC 時沿用。"
+  (setf (traceforge-qf-reply job) nil)
   (let* ((receive (lambda (raw coding reason)
                     (setf (traceforge-qf-reply job) (list raw coding reason))))
-         (lost (lambda () (funcall receive nil nil "快速修正查詢已失效")))
-         (sent (traceforge-lsp-query-request 'quickfix #'traceforge-lsp-server receive)))
+         (lost (lambda () (traceforge-quick-fix--finish job "快速修正查詢已失效")))
+         (sent (if diagnostic
+                   (traceforge-lsp-query-fix-error diagnostic #'traceforge-lsp-server receive)
+                 (traceforge-lsp-query-request 'quickfix #'traceforge-lsp-server receive))))
     (unless (traceforge-qf-reply job)
       (setf (traceforge-qf-cancel job)
             (or (and sent (traceforge-lsp-query-watch receive lost))
                 (user-error "快速修正查詢已失效"))))
-    (when sent
+    (when (and sent (not diagnostic))
       (setf (traceforge-qf-snapshot job) (traceforge-edit-response-snapshot (current-buffer))))))
 
-(defun traceforge-quick-fix--wait (job)
-  "等候 JOB 的首次回覆，交回暫存按鍵。"
-  (let ((until (+ (float-time) traceforge-quick-fix--timeout)))
-    (traceforge-popup-wait
-     (lambda ()
-       (when (and (eq job traceforge-quick-fix--job) (not (traceforge-qf-reply job)))
-         (when (>= (float-time) until) (user-error "快速修正查詢逾時"))
-         t))
-     "正在查詢快速修正，Esc 取消")))
+(defun traceforge-quick-fix--query (job diagnostic until)
+  "為 JOB 查詢游標或 DIAGNOSTIC，等到 UNTIL 為止。各輪按鍵依序累積。"
+  (traceforge-quick-fix--prepare job diagnostic)
+  (let ((keys (traceforge-popup-wait
+               (lambda ()
+                 (and (eq job traceforge-quick-fix--job) (not (traceforge-qf-reply job))
+                      (< (float-time) until)))
+               "正在查詢快速修正，Esc 取消")))
+    (unless (eq job traceforge-quick-fix--job) (signal 'quit nil))
+    (setf (traceforge-qf-keys job) (nconc (traceforge-qf-keys job) keys))
+    ;; 到期時若查詢已被取代，不可開啟舊清單或撤銷接替者。
+    (unless (or (traceforge-qf-reply job) (funcall (traceforge-qf-cancel job)))
+      (user-error "快速修正查詢已失效"))
+    (setf (traceforge-qf-cancel job) nil)
+    (or (traceforge-qf-reply job) (list nil nil "快速修正查詢逾時"))))
 
 (defun traceforge-quick-fix--verify (job)
   "核對 JOB 的來源、服務、有效選區和最初的文件版本。"
@@ -106,16 +115,59 @@
 
 (defun traceforge-quick-fix--actions (raw)
   "把 RAW 中可用建議分成優先與一般兩組，維持組內原次序。"
-  (when (or (null raw) (equal raw [])) (user-error "沒有快速修正"))
-  (unless (vectorp raw) (user-error "快速修正回覆格式錯誤"))
+  (unless (or (null raw) (vectorp raw)) (user-error "快速修正回覆格式錯誤"))
   (let ((resolve (traceforge-lsp-query-can-resolve-p)) preferred other)
     (seq-doseq (action raw)
       (cond
        ((not (traceforge-quick-fix--supported-p action resolve)) nil)
        ((eq (plist-get action :isPreferred) t) (push action preferred))
        (t (push action other))))
-    (unless (or preferred other) (user-error "服務有建議，但目前不支援"))
     (vconcat (nreverse preferred) (nreverse other))))
+
+(defun traceforge-quick-fix--new-actions (raw original)
+  "只保留 RAW 當中與 ORIGINAL 不同名的可用項目，保留同組的同名建議。"
+  (let ((names (make-hash-table :test #'equal)))
+    (seq-doseq (item original) (puthash (plist-get item :title) t names))
+    (seq-remove (lambda (item) (gethash (plist-get item :title) names))
+                (traceforge-quick-fix--actions raw))))
+
+(defun traceforge-quick-fix--supplement (job diagnostic until)
+  "補查 DIAGNOSTIC 至 UNTIL，前後都核對 JOB 最初快照。"
+  (traceforge-quick-fix--verify job)
+  (let* ((reply (if (< (float-time) until)
+                    (traceforge-quick-fix--query job diagnostic until)
+                  (list nil nil "快速修正查詢逾時")))
+         (raw (car reply))
+         (reason (or (caddr reply) (and raw (not (vectorp raw)) "快速修正回覆格式錯誤")))
+         (original (traceforge-qf-all job)))
+    (traceforge-quick-fix--verify job)
+    (cond ((not reason) (traceforge-quick-fix--new-actions raw original))
+          ((length> original 0) 'stop)
+          (t (traceforge-quick-fix--error reason)))))
+
+(defun traceforge-quick-fix--more (job errors until)
+  "依序補查 ERRORS，取得第一組新項目。已有建議時最多再等一秒，仍受 UNTIL 限制。"
+  (let ((original (traceforge-qf-all job)) extra)
+    (when (length> original 0)
+      (setq until (min until (+ (float-time) 1))))
+    (while errors
+      (setq extra (traceforge-quick-fix--supplement job (pop errors) until))
+      (when (or (eq extra 'stop) (length> extra 0)) (setq errors nil)))
+    (if (eq extra 'stop) original (vconcat original extra))))
+
+(defun traceforge-quick-fix--collect (job)
+  "取得 JOB 的清單。第一次回覆後才列出錯誤，讓同步後的診斷有機會送達。"
+  (let* ((until (+ (float-time) traceforge-quick-fix--timeout))
+         (reply (traceforge-quick-fix--query job nil until))
+         (raw (car reply)))
+    (traceforge-quick-fix--error (caddr reply))
+    (traceforge-quick-fix--verify job)
+    (setf (traceforge-qf-coding job) (cadr reply)
+          (traceforge-qf-all job) (traceforge-quick-fix--actions raw))
+    (let ((items (traceforge-quick-fix--more job (traceforge-lsp-query-line-errors) until)))
+      (cond ((length> items 0) items)
+            ((or (null raw) (equal raw [])) (user-error "沒有快速修正"))
+            (t (user-error "服務有建議，但目前不支援"))))))
 
 (defun traceforge-quick-fix--done (job counts reason)
   "編輯端已釋放 JOB 的操作，顯示 COUNTS 或 REASON。"
@@ -127,7 +179,7 @@
 (defun traceforge-quick-fix--apply (job edit)
   "以 JOB 的來源快照移交 EDIT，接手前失敗仍由本次操作負責釋放。"
   (let ((suggestion (make-traceforge-source-edit :snapshot (traceforge-qf-snapshot job)
-                                                 :coding (cadr (traceforge-qf-reply job))
+                                                 :coding (traceforge-qf-coding job)
                                                  :raw edit)))
     (setf (traceforge-qf-phase job) 'applying)
     (traceforge-workspace-edit-source (traceforge-qf-scope job) suggestion
@@ -404,11 +456,10 @@
   (when (buffer-live-p (traceforge-qf-buffer job)) (kill-buffer (traceforge-qf-buffer job)))
   (when (eq (traceforge-qf-phase job) 'list) (traceforge-quick-fix--finish job nil)))
 
-(defun traceforge-quick-fix--show (job)
-  "核對 JOB，在建立清單前取得游標錨點。"
+(defun traceforge-quick-fix--show (job items)
+  "核對 JOB，在顯示 ITEMS 前取得游標錨點。"
   (traceforge-quick-fix--verify job)
-  (let* ((items (traceforge-quick-fix--actions (car (traceforge-qf-reply job))))
-         (anchor (traceforge-popup-anchor (selected-window)))
+  (let* ((anchor (traceforge-popup-anchor (selected-window)))
          (frame (traceforge-popup-create "Show Context Actions"
                                          (lambda () (traceforge-quick-fix--closed job))
                                          (lambda () (traceforge-quick-fix--resize job)))))
@@ -425,13 +476,9 @@
   (setq traceforge-quick-fix--job job)
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-quick-fix--stop -100)
   (add-hook 'traceforge-trust-ui-session-hook #'traceforge-quick-fix--trust -100)
-  (traceforge-quick-fix--prepare job)
-  (let ((keys (traceforge-quick-fix--wait job)))
-    (when (eq job traceforge-quick-fix--job)
-      (setf (traceforge-qf-cancel job) nil)
-      (traceforge-quick-fix--error (caddr (traceforge-qf-reply job)))
-      (traceforge-quick-fix--show job)
-      (setq unread-command-events (append keys unread-command-events)))))
+  (traceforge-quick-fix--show job (traceforge-quick-fix--collect job))
+  (setq unread-command-events (append (traceforge-qf-keys job) unread-command-events))
+  (setf (traceforge-qf-keys job) nil (traceforge-qf-reply job) nil))
 
 (defun traceforge-quick-fix-start ()
   "查詢目前位置的快速修正，等待使用者選取。"

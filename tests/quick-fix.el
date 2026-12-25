@@ -167,6 +167,211 @@
          (pos (list (selected-window) at (cons 15 (* at 2)) 0)))
     (execute-kbd-macro (vector (list kind pos)))))
 
+(defmacro tf-qf-line-test (&rest body)
+  "在本次測試內依序回覆，不把服務行為帶往其他案例。"
+  (declare (indent 0))
+  `(let (tf-qf-on-query)
+     (tf-qf-test ,@body)))
+
+(defun tf-qf-line (count)
+  "在來源前 COUNT 個字元各設一個 Eglot 錯誤，游標移到右括號。"
+  (goto-char 7)
+  (dotimes (i count)
+    (let* ((at (1+ i))
+           (raw (list :severity 1 :message "錯誤"
+                      :range (list :start (list :line 0 :character i)
+                                   :end (list :line 0 :character at))))
+           (data (list (cons 'eglot-lsp-diag raw) (cons 'eglot--doc-version 0)))
+           (diag (flymake-make-diagnostic (current-buffer) at (1+ at) :error "錯誤" data)))
+      (setf (flymake--diag-backend diag) #'eglot-flymake-backend)
+      (overlay-put (make-overlay at (1+ at)) 'flymake-diagnostic diag))))
+
+(defun tf-qf-line-answers (&rest answers)
+  "依次回覆 ANSWERS 中的向量或執行替代函式。"
+  (setq tf-qf-on-query
+        (lambda ()
+          (let ((answer (pop answers)))
+            (if (functionp answer) (funcall answer) (tf-qf-reply answer))))))
+
+(defun tf-qf-line-columns ()
+  "依序取得送出的要求起始欄位。"
+  (cl-loop for request in (reverse tf-qf-sent)
+           for params = (plist-get (cdr request) :params)
+           collect (plist-get (plist-get (plist-get params :range) :start) :character)))
+
+(ert-deftest tf-qf-line-caret ()
+  "游標處有錯誤時只查一次。"
+  (tf-qf-line-test
+    (tf-qf-line 3)
+    (goto-char 1)
+    (tf-qf-open tf-qf-items)
+    (should (equal (tf-qf-line-columns) '(0)))
+    (tf-qf-key "<escape>")
+    (tf-qf-result tf-qf-old)))
+
+(ert-deftest tf-qf-line-third ()
+  "前兩次補查為空或只有原標題，第三次才提供新增項目。"
+  (tf-qf-line-test
+    (tf-qf-line 3)
+    (let* ((preferred (append (tf-qf-item "Bravo") '(:isPreferred t)))
+           (extra (append (tf-qf-item "Delta") '(:isPreferred t)))
+           (orig (vector (tf-qf-item "Alpha") preferred))
+           (more (vector (tf-qf-item "Charlie") (tf-qf-item "Bravo") extra)))
+      (tf-qf-line-answers orig [] (vector (tf-qf-item "Alpha" "重複")) more)
+      (let ((text (tf-qf-open orig)))
+        (should (equal (tf-qf-line-columns) '(6 0 1 2)))
+        (should (< (string-search "Bravo" text) (string-search "Alpha" text)
+                   (string-search "Delta" text) (string-search "Charlie" text)))
+        (should (= 2 (length (split-string text "Bravo")))))
+      (tf-qf-key "<return>")
+      (tf-qf-result tf-qf-new))))
+
+(ert-deftest tf-qf-line-first ()
+  "第一個補查有新增選項就停，保留原來的初選。"
+  (tf-qf-line-test
+    (tf-qf-line 3)
+    (tf-qf-line-answers tf-qf-items (vector (append (tf-qf-item "Other" "其他") '(:isPreferred t))))
+    (should (string-search "Other" (tf-qf-open tf-qf-items)))
+    (should (equal (tf-qf-line-columns) '(6 0)))
+    (tf-qf-key "<return>")
+    (tf-qf-result tf-qf-new)))
+
+(ert-deftest tf-qf-line-resolve ()
+  "原結果為空或全不支援，仍可解析並套用補充項目，未存檔且可復原。"
+  (dolist (initial '([] [(:title "不支援" :command "never")]))
+    (tf-qf-line-test
+      (tf-qf-line 1)
+      (tf-qf-line-answers initial (vector tf-qf-deferred))
+      (should (string-search tf-qf-title (tf-qf-open initial)))
+      (tf-qf-key "<return>")
+      (should (eq (caar tf-qf-sent) :codeAction/resolve))
+      (should (equal (plist-get (cdar tf-qf-sent) :params) tf-qf-deferred))
+      (tf-qf-reply (tf-qf-item tf-qf-title))
+      (tf-qf-result tf-qf-new)
+      (should (buffer-modified-p))
+      (undo-boundary)
+      (undo-only 1)
+      (should (equal (buffer-string) "Greet()\n")))))
+
+(defun tf-qf-line-failure (kind)
+  "產生補查失敗 KIND 的回覆。"
+  (pcase kind
+    ('timeout #'ignore)
+    ('error #'tf-qf-fail)
+    ('malformed "格式錯誤")))
+
+(ert-deftest tf-qf-line-preserve ()
+  "補查報錯、逾時或回覆格式錯誤時，原項目仍可套用。"
+  (dolist (kind '(timeout error malformed))
+    (tf-qf-line-test
+      (tf-qf-line 2)
+      (tf-qf-line-answers tf-qf-items (tf-qf-line-failure kind))
+      (let ((start (float-time)))
+        (should (string-search tf-qf-title (tf-qf-open tf-qf-items)))
+        (when (eq kind 'timeout) (should (< (- (float-time) start) 2))))
+      (should (equal (tf-qf-line-columns) '(6 0)))
+      (should (length= tf-qf-notes (if (eq kind 'timeout) 1 0)))
+      (tf-qf-key "<return>")
+      (tf-qf-result tf-qf-new))))
+
+(ert-deftest tf-qf-line-failure ()
+  "若原清單沒有可用項目，顯示補查失敗原因。"
+  (pcase-dolist (`(,kind ,reason) `((timeout "逾時") (error ,tf-qf-error) (malformed "格式錯誤")))
+    (tf-qf-line-test
+      (let ((traceforge-quick-fix--timeout 0.5))
+        (tf-qf-line 2)
+        (tf-qf-line-answers [] (tf-qf-line-failure kind))
+        (tf-qf-refused [] reason)
+        (should (equal (tf-qf-line-columns) '(6 0)))
+        (should (length= tf-qf-notes (if (eq kind 'timeout) 1 0)))))))
+
+(ert-deftest tf-qf-line-empty ()
+  "補查成功但沒有可用項目時保留首輪提示。"
+  (tf-qf-line-test
+    (tf-qf-line 2)
+    (tf-qf-line-answers [(:title "不可執行" :command "never")] [] [])
+    (tf-qf-refused [] "目前不支援")
+    (should (equal (tf-qf-line-columns) '(6 0 1)))))
+
+(ert-deftest tf-qf-line-reject ()
+  "首輪失敗時不補查。"
+  (tf-qf-line-test
+    (tf-qf-line 2)
+    (tf-qf-line-answers #'tf-qf-fail tf-qf-items)
+    (tf-qf-refused [] tf-qf-error)
+    (should (equal (tf-qf-line-columns) '(6)))))
+
+(ert-deftest tf-qf-line-cancel ()
+  "補查等待期間按 Esc 或點擊都取消整個操作，點擊只送回一次。"
+  (dolist (kind '(escape mouse-3))
+    (tf-qf-line-test
+      (tf-qf-line 2)
+      (let ((event (if (eq kind 'escape) 'escape (list kind (posn-at-point 3)))))
+        (tf-qf-line-answers tf-qf-items (lambda () (setq unread-command-events (list event))))
+        (traceforge-quick-fix-start)
+        (should (equal (tf-qf-line-columns) '(6 0)))
+        (should (length= tf-qf-notes 1))
+        (should (equal unread-command-events (and (consp event) (list event))))
+        (setq unread-command-events nil)
+        (tf-qf-result tf-qf-old)))))
+
+(ert-deftest tf-qf-line-lost ()
+  "補查被取代時不回退原建議，不取消後來的查詢。"
+  (tf-qf-line-test
+    (tf-qf-line 1)
+    (tf-qf-line-answers tf-qf-items #'tf-qf-replace)
+    (tf-qf-refused tf-qf-items "失效")
+    (should (traceforge-lsp-query-active-p))))
+
+(ert-deftest tf-qf-line-keys ()
+  "兩段等待收到的按鍵依序交回清單。"
+  (tf-qf-line-test
+    (tf-qf-line 1)
+    (let ((unread-command-events '(?a)))
+      (tf-qf-line-answers tf-qf-items
+                          (lambda ()
+                            (setq unread-command-events '(?b return))
+                            (tf-qf-after 0.06 (lambda () (tf-qf-reply (vector (tf-qf-item "AB" "Extra")))))))
+      (traceforge-quick-fix-start)
+      (should (equal unread-command-events '(?a ?b return)))
+      (setq unread-command-events nil)
+      (execute-kbd-macro [?a ?b return])
+      (tf-qf-result "Extra"))))
+
+(defun tf-qf-line-mutate (kind)
+  "依 KIND 改變來源情境。"
+  (with-current-buffer tf-qf-source
+    (pcase kind
+      ('point (goto-char 6))
+      ('mark (push-mark 4 t t))
+      ('text (save-excursion (insert "新增")))
+      ('version (cl-incf eglot--docver))
+      ('server (setq tf-qf-server (list t))))))
+
+(defun tf-qf-line-rejected (kind columns)
+  "確認 KIND 情境僅查詢 COLUMNS，遲到回覆也不套用。"
+  (traceforge-quick-fix-start)
+  (tf-qf-finished)
+  (tf-qf-reply tf-qf-items)
+  (tf-qf-finished)
+  (should (equal (tf-qf-line-columns) columns))
+  (should (equal (buffer-string) (if (eq kind 'text) "Greet(新增)\n" "Greet()\n"))))
+
+(ert-deftest tf-qf-line-between ()
+  "首輪回覆後、補查前改變文字，不再補查。"
+  (tf-qf-line-test
+    (tf-qf-line 2)
+    (tf-qf-line-answers (lambda () (tf-qf-reply tf-qf-items) (tf-qf-line-mutate 'text)))
+    (tf-qf-line-rejected 'text '(6))))
+
+(ert-deftest tf-qf-line-changed ()
+  "補查中改變內容、版本、游標、選區或服務，不再查下一筆或顯示原建議。"
+  (dolist (kind '(text version point mark server))
+    (tf-qf-line-test
+      (tf-qf-line 2)
+      (tf-qf-line-answers tf-qf-items (lambda () (tf-qf-line-mutate kind) (tf-qf-reply [])))
+      (tf-qf-line-rejected kind '(6 0)))))
+
 (ert-deftest tf-qf-single ()
   "單項也要選，確認前保持原文，直接修改無須解析。"
   (tf-qf-test

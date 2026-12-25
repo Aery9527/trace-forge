@@ -53,6 +53,7 @@
             :custom (traceforge-test-action-key id "C-k C-r")
             :late (not (or (featurep 'traceforge-run-console)
                            (featurep 'traceforge-run-view)
+                           (featurep 'traceforge-run-go)
                            (featurep 'traceforge-run-python)))))))
 
 (defun traceforge-test-terminal ()

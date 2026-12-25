@@ -585,6 +585,70 @@
         (should-not (get-buffer-process buffer))
         (should-not (traceforge-run-console-live-p))))))
 
+(defconst tf-rc-env-name "tf_drop")
+(defconst tf-rc-env-visible "original")
+(defconst tf-rc-env-absent "absent")
+(defconst tf-rc-env-probe
+  "import os;print('probe',os.getenv('TF_DROP','absent'),os.environ['TF_DROP_SUFFIX'])")
+
+(defun tf-rc-env-config (remove)
+  "用 REMOVE 指定要移除的名稱，從實際 Python 子程序回報環境。"
+  (let ((config (tf-rc-config tf-rc-success)))
+    (plist-put config :arguments (list "-c" tf-rc-env-probe))
+    (plist-put config :unset-environment remove)))
+
+(defun tf-rc-env-check (config expected &optional change)
+  "準備 CONFIG 後可執行 CHANGE，核對每一階段的 EXPECTED 及兩份原始環境。"
+  (let* ((initial-environment (append '("Tf_DroP=original" "TF_DROP_SUFFIX=retained") initial-environment))
+         (original (mapcar #'copy-sequence initial-environment))
+         (current (mapcar #'copy-sequence process-environment))
+         (tf-rc-results nil)
+         (request (traceforge-run-console-prepare config tf-rc-lib)))
+    (when change (funcall change))
+    (with-temp-buffer
+      (traceforge-run-console-start
+       request (lambda (code reason) (push (list code reason (current-buffer)) tf-rc-results)))
+      (tf-rc-finished 0)
+      (let ((lines (split-string (buffer-string) "\n" t)))
+        (should (equal (seq-filter (lambda (line) (string-prefix-p "probe " line)) lines)
+                       (mapcar (lambda (value) (concat "probe " value " retained")) expected)))))
+    (should (equal original initial-environment))
+    (should (equal current process-environment))))
+
+(ert-deftest tf-rc-unset-single ()
+  "混合大小寫的同名變數全部移除，前綴相同的變數保留。"
+  (let ((initial-environment (cons "TF_DROP=second" initial-environment)))
+    (tf-rc-env-check (tf-rc-env-config (list tf-rc-env-name tf-rc-env-name "TF_NOT_PRESENT"))
+                     (list tf-rc-env-absent))))
+
+(ert-deftest tf-rc-unset-build ()
+  "建置移除變數，主程式仍使用原值。"
+  (tf-rc-env-check (plist-put (tf-rc-env-config nil) :before (tf-rc-env-config (list tf-rc-env-name)))
+                   (list tf-rc-env-absent tf-rc-env-visible)))
+
+(ert-deftest tf-rc-unset-main ()
+  "只在主程式移除，不影響建置。"
+  (tf-rc-env-check (plist-put (tf-rc-env-config (list tf-rc-env-name)) :before (tf-rc-env-config nil))
+                   (list tf-rc-env-visible tf-rc-env-absent)))
+
+(ert-deftest tf-rc-unset-snapshot ()
+  "準備後再修改清單和字串，不影響已準備的請求。"
+  (let* ((name (copy-sequence tf-rc-env-name)) (names (list name)))
+    (tf-rc-env-check (tf-rc-env-config names) (list tf-rc-env-absent)
+                     (lambda () (aset name 0 ?X) (setcar names "TF_DROP_SUFFIX")))))
+
+(ert-deftest tf-rc-unset-invalid ()
+  "兩階段在準備時均須拒絕不合法的移除清單。"
+  (dolist (names (list tf-rc-env-name '(4) '("") '("a=b") '("a\0b") (cons tf-rc-env-name 1)))
+    (tf-rc-build-error (tf-rc-env-config names) "環境變數")
+    (tf-rc-build-error (plist-put (tf-rc-env-config nil) :before (tf-rc-env-config names)) "環境變數")))
+
+(ert-deftest tf-rc-unset-conflict ()
+  "拒絕同階段同時設定與移除同名變數，即使大小寫不同。"
+  (let ((config (tf-rc-env-config '("PyThOnIoEnCoDiNg"))))
+    (tf-rc-build-error config "環境變數")
+    (tf-rc-build-error (plist-put (tf-rc-env-config nil) :before config) "環境變數")))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

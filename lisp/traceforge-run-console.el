@@ -1,6 +1,7 @@
 ;;; traceforge-run-console.el --- 執行主控台 -*- lexical-binding: t; -*-
 
 (require 'comint)
+(require 'seq)
 (require 'ansi-color)
 (require 'subr-x)
 
@@ -64,6 +65,22 @@
       (concat "\"" (string-replace "\"" "\\\"" arg) "\"")
     arg))
 
+(defun traceforge-run-console--excluded-p (field names)
+  "以 Windows 不分大小寫的規則確認 FIELD 的變數名稱是否列於 NAMES。"
+  (assoc-string (substring field 0 (string-search "=" field)) names t))
+
+(defun traceforge-run-console--exclusions (config)
+  "核對 CONFIG 的環境變數移除清單，保留獨立副本。"
+  (when-let* ((names (plist-get config :unset-environment)))
+    (unless (proper-list-p names) (user-error "環境變數移除設定須為清單"))
+    (dolist (name names)
+      (unless (and (stringp name) (not (string-empty-p name)) (not (string-match-p "[=\0]" name)))
+        (user-error "移除的環境變數名稱無效")))
+    (dolist (field (plist-get config :environment))
+      (when (traceforge-run-console--excluded-p field names)
+        (user-error "同一階段不能同時設定與移除同名環境變數")))
+    (mapcar #'copy-sequence names)))
+
 (defun traceforge-run-console--stage (config helper pending)
   "用 CONFIG 和 HELPER 準備一個階段。PENDING 表示主程式須等建置後才檢查是否存在。"
   (let* ((program (traceforge-run-console--path (plist-get config :program) nil pending))
@@ -71,7 +88,8 @@
          (args (plist-get config :arguments))
          (packet (traceforge-run-console--packet (list program directory) (plist-get config :environment) args))
          (line (mapconcat #'traceforge-run-console--display-argument (cons program args) " ")))
-    (list :helper helper :program program :packet packet :line line)))
+    (list :helper helper :program program :packet packet :line line
+          :unset-environment (traceforge-run-console--exclusions config))))
 
 (defun traceforge-run-console-prepare (config source)
   "依 CONFIG 和工作台 Lisp 目錄 SOURCE 準備一次執行，不改變目前程序。"
@@ -83,12 +101,14 @@
         (plist-put (traceforge-run-console--stage before helper nil) :next main)
       main)))
 
-(defun traceforge-run-console--environment ()
-  "沿用初始環境，排除啟動器參數和 Emacs 新增的顯示位置。"
+(defun traceforge-run-console--environment (excluded)
+  "沿用初始環境，排除啟動參數、EXCLUDED 列出的變數和 Emacs 新增的顯示位置。"
   (let ((env (copy-sequence initial-environment)))
     (dolist (key '("TRACEFORGE_ROOT" "TRACEFORGE_FILE" "TRACEFORGE_SHELL"
                    "TRACEFORGE_NO_LSP" "TRACEFORGE_NO_PLUGINS"))
       (setq env (setenv-internal env key nil t)))
+    (when excluded
+      (setq env (seq-remove (lambda (field) (traceforge-run-console--excluded-p field excluded)) env)))
     (if (getenv-internal "DISPLAY" env) env (cons "DISPLAY" env))))
 
 (defun traceforge-run-console--code (report)
@@ -275,10 +295,10 @@
                   :filter #'traceforge-run-console--receive
                   :stderr pipe :sentinel #'traceforge-run-console--sentinel)))
 
-(defun traceforge-run-console--connect (helper)
-  "建立 HELPER 的兩條新管線，成功後才取代舊管線並還原待送文字的起點。"
+(defun traceforge-run-console--connect (helper excluded)
+  "為 HELPER 排除 EXCLUDED 變數並建立兩條新管線，成功後才取代舊管線。"
   (let* ((default-directory (file-name-directory helper))
-         (process-environment (traceforge-run-console--environment))
+         (process-environment (traceforge-run-console--environment excluded))
          (start (or (traceforge-run-console-input-start) (point-min)))
          (previous (list traceforge-run-console--process traceforge-run-console--errors))
          (pipe (make-pipe-process :name "執行回報" :buffer nil :coding 'utf-8-unix :noquery t
@@ -297,7 +317,7 @@
 
 (defun traceforge-run-console--launch (request)
   "顯示本階段命令，送出 REQUEST。建置不接收使用者輸入。"
-  (traceforge-run-console--connect (plist-get request :helper))
+  (traceforge-run-console--connect (plist-get request :helper) (plist-get request :unset-environment))
   (let ((prefix (if traceforge-run-console--next "\n" "")))
     (setq traceforge-run-console--next (plist-get request :next))
     (traceforge-run-console--output traceforge-run-console--process (concat prefix (plist-get request :line) "\n")))

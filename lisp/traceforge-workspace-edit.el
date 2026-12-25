@@ -13,9 +13,9 @@
 
 (defvar traceforge-workspace-edit--active nil "工作台目前接手的服務編輯。")
 
-(defun traceforge-workspace-edit--accept (scope dispatch callback)
-  "接手前確認 SCOPE 的來源、DISPATCH 和 CALLBACK。"
-  (unless (and (functionp dispatch) (functionp callback))
+(defun traceforge-workspace-edit--accept (scope callback)
+  "接手前確認 SCOPE 的來源和 CALLBACK。"
+  (unless (functionp callback)
     (user-error "請提供查詢與接收編輯結果的函式"))
   (when traceforge-workspace-edit--active (user-error "仍在處理上一項編輯"))
   (traceforge-edit-targets-verify scope)
@@ -204,10 +204,51 @@
       (traceforge-workspace-edit--watch job phase receive)
       (traceforge-workspace-edit--snapshots job))))
 
+(cl-defstruct traceforge-source-edit
+  "已向服務取得的來源文件修改。"
+  snapshot                              ; 必填，第一次查詢同步後的來源快照。
+  coding                                ; 必填，該次要求的欄位換算函式。
+  raw)                                  ; 原始工作區修改或文字修改向量，nil 表示沒有修改。
+
+(defun traceforge-workspace-edit--source-changes (suggestion)
+  "核對 SUGGESTION 的快照與完整回覆，只交付目前文件的文字修改。"
+  (unless (equal (traceforge-source-edit-snapshot suggestion)
+                 (traceforge-edit-response-snapshot (current-buffer)))
+    (user-error "來源文件與原快照不符，請重新取得修改"))
+  (let* ((changes (traceforge-edit-response-parse
+                   (traceforge-source-edit-raw suggestion) (eglot-path-to-uri buffer-file-name)
+                   (traceforge-source-edit-coding suggestion)))
+         (files (traceforge-edit-response-files changes)))
+    (unless files (user-error "沒有可套用的文字修改"))
+    (unless (and (length= files 1) (string-equal-ignore-case (car files) buffer-file-name))
+      (user-error "尚不支援修改其他文件"))
+    changes))
+
+(defun traceforge-workspace-edit-source (scope suggestion callback)
+  "在 SCOPE 的原分頁同步套用 SUGGESTION，將修改數量和原因交給 CALLBACK。
+接手前拒絕時由呼叫端釋放操作。接手後由本模組釋放操作，再通知結果。"
+  (unless (and (traceforge-source-edit-p suggestion)
+               (traceforge-edit-snapshot-p (traceforge-source-edit-snapshot suggestion))
+               (functionp (traceforge-source-edit-coding suggestion)))
+    (user-error "請提供來源文件快照、欄位換算函式與修改建議"))
+  (traceforge-workspace-edit--accept scope callback)
+  (let ((job (make-traceforge-service-edit
+              :scope scope :source (current-buffer) :phase 'applying :callback callback
+              :snapshots (list (traceforge-source-edit-snapshot suggestion)))))
+    (setq traceforge-workspace-edit--active job)
+    (traceforge-workspace-edit--run
+     job 'applying
+     (lambda ()
+       (setf (traceforge-service-edit-changes job)
+             (traceforge-workspace-edit--source-changes suggestion))
+       (traceforge-workspace-edit--apply job)))))
+
 (defun traceforge-workspace-edit-start (scope dispatch callback)
   "接手 SCOPE，以 DISPATCH 查詢，將修改數量與原因交給 CALLBACK。
 呼叫端須等前批準備完成，並在來源分頁呼叫。接手後由本模組釋放操作。"
-  (traceforge-workspace-edit--accept scope dispatch callback)
+  (unless (functionp dispatch)
+    (user-error "請提供查詢與接收編輯結果的函式"))
+  (traceforge-workspace-edit--accept scope callback)
   (let ((job (make-traceforge-service-edit :scope scope :source (current-buffer)
                                            :dispatch dispatch :callback callback :phase 'first)))
     (setq traceforge-workspace-edit--active job)

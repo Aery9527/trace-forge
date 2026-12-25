@@ -638,6 +638,246 @@
     (should (equal (tf-we-text 0) tf-we-original))
     (should (equal (tf-we-text 1) tf-we-done))))
 
+(defconst tf-we-cross-file "尚不支援修改其他文件" "拒絕跨檔的提示。")
+(defconst tf-we-no-changes "沒有可套用的文字修改" "空建議提示。")
+
+(defmacro tf-we-local (&rest body)
+  "在目前分頁執行 BODY，記錄是否嘗試開檔、查詢或檢查路徑。"
+  (declare (indent 0))
+  `(tf-we-test
+     (let (opened)
+       (cl-letf (((symbol-function 'traceforge-workbench-open-background)
+                  (lambda (path) (push path opened) (error "不應開啟背景文件"))))
+         ,@body)
+       (should-not opened)
+       (should-not tf-we-sent)
+       (should-not tf-we-checks))))
+
+(defun tf-we-suggestion (raw)
+  "使用原分頁當下的快照和編碼，保留 RAW 交付來源修改入口。"
+  (make-traceforge-source-edit :snapshot (traceforge-edit-response-snapshot tf-we-source)
+                               :coding eglot-move-to-linepos-function :raw raw))
+
+(defun tf-we-apply (suggestion)
+  "交付 SUGGESTION，將回呼結果記入測試紀錄。"
+  (traceforge-workspace-edit-source tf-we-scope suggestion #'tf-we-answer))
+
+(defun tf-we-unchanged (suggestion &optional part)
+  "拒絕 SUGGESTION，保留原文，失敗訊息須包含指定的 PART。"
+  (tf-we-apply suggestion)
+  (tf-we-failed part)
+  (should (equal (tf-we-text 0) tf-we-original))
+  (should-not (buffer-modified-p tf-we-source)))
+
+(defun tf-we-reversible (raw)
+  "使用 RAW 修改原分頁，確認原生復原及重做均不修改磁碟。"
+  (tf-we-apply (tf-we-suggestion raw))
+  (tf-we-counts 1 1)
+  (should (eq (current-buffer) tf-we-source))
+  (should (equal (tf-we-text 0) tf-we-done))
+  (let ((last-command nil) (this-command nil) (pending-undo-list nil))
+    (undo-boundary)
+    (undo-only 1)
+    (should (equal (tf-we-text 0) tf-we-original))
+    (undo-boundary)
+    (undo-redo 1)
+    (should (equal (tf-we-text 0) tf-we-done)))
+  (should (buffer-modified-p tf-we-source))
+  (with-temp-buffer
+    (insert-file-contents (tf-we-path 0))
+    (should (equal (buffer-string) tf-we-original))))
+
+(ert-deftest tf-we-local-changes ()
+  "接受以 URI 為鍵的修改。"
+  (tf-we-local
+    (let ((key (intern (concat ":" (eglot-path-to-uri buffer-file-name)))))
+      (tf-we-reversible (list :changes (list key (tf-we-edit)))))))
+
+(ert-deftest tf-we-local-documents ()
+  "接受附來源版本的文件修改。"
+  (tf-we-local
+    (tf-we-reversible (list :documentChanges (vector (tf-we-document 0 nil 0))))))
+
+(ert-deftest tf-we-local-vector ()
+  "原始文字修改向量預設為來源。"
+  (tf-we-local
+    (tf-we-reversible (tf-we-edit))))
+
+(ert-deftest tf-we-local-empty-peer ()
+  "其他文件的空向量不增加修改目標。"
+  (tf-we-local
+    (tf-we-reversible (list :documentChanges (vector (tf-we-document 1 []) (tf-we-document 0))))))
+
+(ert-deftest tf-we-local-foreign ()
+  "目前緩衝區不同時不接手。"
+  (tf-we-local
+    (let ((suggestion (tf-we-suggestion (tf-we-edit))))
+      (with-temp-buffer (should-error (tf-we-apply suggestion) :type 'user-error)))
+    (should (traceforge-edit-targets-verify tf-we-scope))
+    (should-not tf-we-results)))
+
+(ert-deftest tf-we-local-arguments ()
+  "拒絕無效建議、快照、欄位換算與接收者，原操作仍有效。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (should-error (tf-we-apply nil) :type 'user-error)
+      (should-error (traceforge-workspace-edit-source tf-we-scope item nil) :type 'user-error)
+      (setf (traceforge-source-edit-coding item) nil)
+      (should-error (tf-we-apply item) :type 'user-error)
+      (setf (traceforge-source-edit-coding item) eglot-move-to-linepos-function
+            (traceforge-source-edit-snapshot item) nil)
+      (should-error (tf-we-apply item) :type 'user-error))
+    (should (traceforge-edit-targets-verify tf-we-scope))
+    (should-not tf-we-results)))
+
+(ert-deftest tf-we-local-stale ()
+  "送交前來源文字已變，不接手也不修改草稿。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (insert tf-we-draft)
+      (should-error (tf-we-apply item) :type 'user-error)
+      (should (equal (buffer-string) (concat tf-we-draft tf-we-original)))
+      (should-not tf-we-results))))
+
+(ert-deftest tf-we-local-tick ()
+  "快照的文字序號不同，拒絕修改。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (setf (traceforge-edit-snapshot-tick (traceforge-source-edit-snapshot item)) -1)
+      (tf-we-unchanged item "快照"))))
+
+(ert-deftest tf-we-local-version ()
+  "快照的文件版本不同，拒絕修改。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (setf (traceforge-edit-snapshot-version (traceforge-source-edit-snapshot item)) 1)
+      (tf-we-unchanged item "快照"))))
+
+(ert-deftest tf-we-local-buffer ()
+  "檔名與版本相同但快照來自另一分頁，拒絕修改。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (setf (traceforge-edit-snapshot-buffer (traceforge-source-edit-snapshot item)) (tf-we-open 1))
+      (tf-we-unchanged item "快照"))))
+
+(ert-deftest tf-we-local-reply-version ()
+  "回覆版本與原始快照不符。"
+  (tf-we-local
+    (tf-we-unchanged
+     (tf-we-suggestion (list :documentChanges (vector (tf-we-document 0 nil 1)))) "版本")))
+
+(ert-deftest tf-we-local-coding ()
+  "服務換過欄位編碼，不能套用原回覆。"
+  (tf-we-local
+    (let ((item (tf-we-suggestion (tf-we-edit))))
+      (setq eglot-move-to-linepos-function #'eglot-move-to-utf-8-linepos)
+      (tf-we-unchanged item "欄位編碼"))))
+
+(ert-deftest tf-we-local-other ()
+  "只有其他文件的修改也不能接受。"
+  (tf-we-local
+    (tf-we-unchanged (tf-we-suggestion (tf-we-work 1)) tf-we-cross-file)
+    (should-not (tf-we-tab 1))))
+
+(ert-deftest tf-we-local-mixed ()
+  "含來源與其他文件時不取其中一部份。"
+  (tf-we-local
+    (tf-we-unchanged (tf-we-suggestion (tf-we-work 0 1)) tf-we-cross-file)
+    (should-not (tf-we-tab 1))))
+
+(ert-deftest tf-we-local-open ()
+  "其他文件即使已由同一服務接管也不能改。"
+  (tf-we-local
+    (tf-we-open 1)
+    (tf-we-unchanged (tf-we-suggestion (tf-we-work 1 0)) tf-we-cross-file)
+    (should (equal (tf-we-text 1) tf-we-original))))
+
+(ert-deftest tf-we-local-empty ()
+  "空回覆必須說明沒有文字修改。"
+  (tf-we-local
+    (tf-we-unchanged (tf-we-suggestion []) tf-we-no-changes)))
+
+(ert-deftest tf-we-local-duplicate ()
+  "重複指定來源時整批拒絕。"
+  (tf-we-local
+    (tf-we-unchanged (tf-we-suggestion (tf-we-work 0 0)) "重複")))
+
+(ert-deftest tf-we-local-create ()
+  "混入建立檔案的操作，先拒絕格式，再決定能否套用。"
+  (tf-we-local
+    (let ((entries (vector (tf-we-document 0) (tf-we-document 1) '(:kind "create"))))
+      (tf-we-unchanged (tf-we-suggestion (list :documentChanges entries)) "只支援文字修改"))))
+
+(ert-deftest tf-we-local-delete ()
+  "混入刪除檔案的操作，先拒絕格式，再決定能否套用。"
+  (tf-we-local
+    (let ((entries (vector (tf-we-document 0) (tf-we-document 1) '(:kind "delete"))))
+      (tf-we-unchanged (tf-we-suggestion (list :documentChanges entries)) "只支援文字修改"))))
+
+(ert-deftest tf-we-local-rename ()
+  "混入改名檔案的操作，先拒絕格式，再決定能否套用。"
+  (tf-we-local
+    (let ((entries (vector (tf-we-document 0) (tf-we-document 1) '(:kind "rename"))))
+      (tf-we-unchanged (tf-we-suggestion (list :documentChanges entries)) "只支援文字修改"))))
+
+(ert-deftest tf-we-local-readonly ()
+  "唯讀來源不接受修改。"
+  (tf-we-local
+    (setq buffer-read-only t)
+    (tf-we-unchanged (tf-we-suggestion (tf-we-edit)) "唯讀")))
+
+(ert-deftest tf-we-local-rollback ()
+  "寫入後中斷時撤銷本批已改的文字。"
+  (tf-we-local
+    (let ((write (symbol-function 'traceforge-edit-batch--write)) written)
+      (cl-letf (((symbol-function 'traceforge-edit-batch--write)
+                 (lambda (part)
+                   (funcall write part)
+                   (setq written (buffer-string))
+                   (error "%s" tf-we-error))))
+        (tf-we-unchanged (tf-we-suggestion (tf-we-edit)) tf-we-error))
+      (should (equal written tf-we-done)))))
+
+(ert-deftest tf-we-local-callback ()
+  "先釋放操作，再交付一次結果。"
+  (tf-we-local
+    (let (next)
+      (traceforge-workspace-edit-source
+       tf-we-scope (tf-we-suggestion (tf-we-edit))
+       (lambda (counts reason)
+         (tf-we-answer counts reason)
+         (setq next (traceforge-edit-targets-begin))
+         (traceforge-edit-targets-release next)))
+      (tf-we-counts 1 1)
+      (should next))))
+
+(ert-deftest tf-we-local-callback-error ()
+  "接收者出錯不重複通知，保留已完成的修改。"
+  (tf-we-local
+    (traceforge-workspace-edit-source
+     tf-we-scope (tf-we-suggestion (tf-we-edit))
+     (lambda (counts reason)
+       (tf-we-answer counts reason)
+       (error "%s" tf-we-error)))
+    (tf-we-counts 1 1)
+    (should (equal (tf-we-text 0) tf-we-done))))
+
+(ert-deftest tf-we-local-busy ()
+  "同步套用中拒絕取消和重入。"
+  (tf-we-local
+    (let ((apply-batch (symbol-function 'traceforge-edit-batch-apply))
+          (item (tf-we-suggestion (tf-we-edit))) checked)
+      (cl-letf (((symbol-function 'traceforge-edit-batch-apply)
+                 (lambda (docs)
+                   (should-not (traceforge-workspace-edit-cancel tf-we-scope))
+                   (should-error (tf-we-apply item) :type 'user-error)
+                   (should-error (tf-we-start) :type 'user-error)
+                   (setq checked t)
+                   (funcall apply-batch docs))))
+        (tf-we-apply item))
+      (should checked)
+      (tf-we-counts 1 1))))
+
 (defun tf-we-run ()
   "在原生視窗驗證語言服務編輯。"
   (prefer-coding-system 'utf-8)

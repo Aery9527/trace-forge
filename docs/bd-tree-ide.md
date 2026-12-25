@@ -96,7 +96,7 @@
 
 *符號重新命名*以原地輸入為優先。一般符號按 Enter 後直接套用通過檢查的整批修改，Esc 取消。參考 [IDEA 的預覽選項](https://www.jetbrains.com/help/idea/rename-refactorings.html)、[GoLand 的原地改名](https://www.jetbrains.com/help/go/rename-refactorings.html)及 [PyCharm 的套用與確認](https://www.jetbrains.com/help/pycharm/rename-refactorings.html)。需要改檔名或目錄的操作先拒絕。下一項缺口為 Java 公開類別與檔名一起重新命名，另待補上預覽、其他選項及衝突處理。
 
-*快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。目前可從編輯器右鍵選單開啟，可套用同一服務已接管的工作台分頁文字修改。沒有選區且游標處無錯誤時，最多補查同一行的三個錯誤。未開檔的跨檔修正、完整意圖動作、子選單及預覽仍有差異。
+*快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。目前可從編輯器右鍵選單開啟，可套用同一服務已接管的工作台分頁文字修改。沒有選區且游標處無錯誤時，最多補查同一行的三個錯誤。需要解析的建議涉及未開啟的文件時，可在背景開檔重查，兩次完整修改相同才套用。直接附修改的建議仍須預先開啟所有目標。完整意圖動作、子選單及預覽仍有差異。
 
 ## 組合與資料流
 
@@ -113,6 +113,10 @@ flowchart LR
     Action -->|編輯區 Alt+Enter| Fix[快速修正]
     Fix -->|查詢與解析| Service
     Fix -->|修正清單| UI
+    Fix -->|解析後的建議| Recheck[快速修正重查]
+    Recheck -->|需要開檔| Targets
+    Recheck -->|依原位置或診斷重查與解析| Service
+    Recheck -->|原建議或重新確認的修改與快照| Fix
     Fix -->|選定的文字修改與分頁快照| Edit
     Action -->|編輯區 Shift+F6| Rename[符號重新命名]
     Rename -->|查詢改名範圍| Service

@@ -1093,6 +1093,236 @@
     (tf-qf-peer-invalid
      (lambda () (setq tf-qf-trust nil) (run-hooks 'traceforge-trust-ui-session-hook)) "信任狀態已改變")))
 
+(defconst tf-qf-again '(:title "Import List" :kind "quickfix" :data (:pid "4"))
+  "重查後需重新解析的項目。")
+
+(defun tf-qf-background (tab)
+  "讓背景開啟的 TAB 加入模擬服務。"
+  (setq tf-qf-peer tab)
+  (with-current-buffer tab
+    (setq-local eglot--docver 0 eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos
+                eglot-current-linepos-function #'eglot-utf-16-linepos))
+  tab)
+
+(defmacro tf-qf-recheck-test (&rest body)
+  "執行 BODY，目標只在磁碟，兩次路徑核對分別交付。"
+  (declare (indent 0))
+  `(tf-qf-line-test
+     (let (tf-qf-peer tf-qf-paths tf-qf-canceled)
+       (with-temp-file (expand-file-name tf-qf-peer-file tf-qf-root) (insert "Greet();\n"))
+       (cl-letf (((symbol-function 'traceforge-edit-paths-check)
+                  (lambda (files callback) (setq tf-qf-paths (cons files callback))))
+                 ((symbol-function 'traceforge-edit-paths-cancel)
+                  (lambda (request) (push request tf-qf-canceled)))
+                 ((symbol-function 'traceforge-lsp-request-background) #'tf-qf-background)
+                 ((symbol-function 'traceforge-lsp-background-state) (lambda (_) 'ready))
+                 ((symbol-function 'eglot--managed-buffers) (lambda (_) (traceforge-workbench-tabs))))
+         (unwind-protect
+             (progn ,@body)
+           (ignore-errors (traceforge-quick-fix-cancel))
+           (when (buffer-live-p tf-qf-peer)
+             (with-current-buffer tf-qf-peer (set-buffer-modified-p nil))
+             (kill-buffer tf-qf-peer)))))))
+
+(defun tf-qf-recheck-open (both)
+  "交付首次解析，需要時也修改來源 BOTH。"
+  (setq tf-qf-on-query #'ignore)
+  (tf-qf-reply (tf-qf-peer-item both))
+  (should tf-qf-paths)
+  (should (traceforge-quick-fix-active-p))
+  (should-not (get-file-buffer (expand-file-name tf-qf-peer-file tf-qf-root)))
+  (should (string-search "Esc" (or (tf-qf-message "正在準備") ""))))
+
+(defun tf-qf-recheck-query ()
+  "交付開檔核准。重查尚未回覆。"
+  (tf-qf-peer-pass)
+  (should (eq (caar tf-qf-sent) :textDocument/codeAction))
+  (should (string-search "Esc" (or (tf-qf-message "正在重新查詢") "")))
+  (should (memq tf-qf-peer (traceforge-workbench-tabs)))
+  (should (eq (window-buffer) tf-qf-source))
+  (should (equal (tf-qf-peer-text) "Greet();\n")))
+
+(defun tf-qf-recheck-resolve ()
+  "交付新的項目，必須解析新資料。"
+  (tf-qf-reply (vector tf-qf-again))
+  (should (eq (caar tf-qf-sent) :codeAction/resolve))
+  (should (equal (plist-get (cdar tf-qf-sent) :params) tf-qf-again))
+  (should (string-search "Esc" (or (tf-qf-message "正在重新解析") ""))))
+
+(defun tf-qf-recheck-final (both)
+  "交付一致的修改，檢查最後一次核准。BOTH 表示也修改來源。"
+  (let ((original tf-qf-paths))
+    (tf-qf-reply (tf-qf-peer-item both))
+    (should-not (eq original tf-qf-paths))
+    (should (equal (car original) (car tf-qf-paths)))
+    (should (equal (tf-qf-peer-text) "Greet();\n"))
+    (should (string-search "Esc" (or (tf-qf-message "正在檢查") "")))))
+
+(defun tf-qf-recheck-pause (phase &optional both)
+  "從選取開始停在 PHASE，BOTH 時服務也修改來源。"
+  (tf-qf-resolving)
+  (tf-qf-recheck-open both)
+  (unless (eq phase 'prepare) (tf-qf-recheck-query))
+  (when (memq phase '(resolve final)) (tf-qf-recheck-resolve))
+  (when (eq phase 'final) (tf-qf-recheck-final both)))
+
+(ert-deftest tf-qf-recheck-two ()
+  "來源與未開啟的目標一起修改，整批復原與重做，磁碟原文不變。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'final t)
+    (tf-qf-peer-pass)
+    (tf-qf-result tf-qf-new)
+    (should (tf-qf-message "2 份文件、2 處"))
+    (should (equal (tf-qf-peer-text) "Hello();\n"))
+    (should (traceforge-edit-batch-replay 'undo))
+    (tf-qf-result tf-qf-old)
+    (should (equal (tf-qf-peer-text) "Greet();\n"))
+    (should (traceforge-edit-batch-replay 'redo))
+    (tf-qf-result tf-qf-new)
+    (should (equal (tf-qf-peer-text) "Hello();\n"))
+    (with-temp-buffer
+      (insert-file-contents (buffer-file-name tf-qf-peer))
+      (should (equal (buffer-string) "Greet();\n")))))
+
+(defun tf-qf-recheck-line (extra)
+  "原項目和補查項目同時存在。EXTRA 表示篩選後選取補查項目。"
+  (tf-qf-line 1)
+  (let ((other (vector (tf-qf-item "Bravo"))) (chosen (vector tf-qf-deferred)))
+    (tf-qf-line-answers (if extra other chosen) (if extra chosen other))
+    (tf-qf-open [])
+    (should (string-search "Bravo" (tf-qf-text)))
+    (tf-qf-key "i m <return>")
+    (tf-qf-recheck-open nil)
+    (tf-qf-recheck-query)
+    (should (equal (tf-qf-line-columns) (list 6 0 nil (if extra 0 6))))
+    (let ((params (plist-get (cdar tf-qf-sent) :params))
+          (previous (plist-get (cdr (nth (if extra 2 3) tf-qf-sent)) :params)))
+      (should (equal params previous))))
+  (tf-qf-recheck-resolve)
+  (tf-qf-recheck-final nil)
+  (tf-qf-peer-pass)
+  (tf-qf-result tf-qf-old)
+  (should (equal (tf-qf-peer-text) "Hello();\n"))
+  (should (string-search (buffer-file-name tf-qf-peer) (or (tf-qf-message "復原") ""))))
+
+(ert-deftest tf-qf-recheck-supplement ()
+  "保留補查的指定診斷。"
+  (tf-qf-recheck-test (tf-qf-recheck-line t)))
+
+(ert-deftest tf-qf-recheck-original ()
+  "清單有補查結果，原項目仍重查游標。"
+  (tf-qf-recheck-test (tf-qf-recheck-line nil)))
+
+(defun tf-qf-recheck-closed ()
+  "確認已釋放操作，未修改任何一份文件或留下背景分頁。"
+  (tf-qf-result tf-qf-old)
+  (should-not (get-file-buffer (expand-file-name tf-qf-peer-file tf-qf-root)))
+  (should-not (tf-qf-message "已套用")))
+
+(defun tf-qf-recheck-cancel-at (phase)
+  "在 PHASE 取消，立即再開一次，遲到的結果無效。"
+  (tf-qf-recheck-pause phase)
+  (let ((pending (plist-get (cdar tf-qf-sent) :success-fn))
+        (path (memq phase '(prepare final))))
+    (should (traceforge-quick-fix-cancel))
+    (should (equal tf-qf-canceled (and path (list tf-qf-paths))))
+    (should (length= tf-qf-notes (if path 0 1)))
+    (tf-qf-recheck-closed)
+    (setq tf-qf-on-query nil)
+    (tf-qf-open (vector (tf-qf-item tf-qf-title)))
+    (if path (tf-qf-peer-pass)
+      (funcall pending (if (eq phase 'query) (vector tf-qf-again) (tf-qf-peer-item))))
+    (should (string-search tf-qf-title (tf-qf-text)))
+    (tf-qf-key "<return>")
+    (tf-qf-result tf-qf-new)))
+
+(ert-deftest tf-qf-recheck-cancel-prepare ()
+  "等待開檔核准時取消。"
+  (tf-qf-recheck-test (tf-qf-recheck-cancel-at 'prepare)))
+
+(ert-deftest tf-qf-recheck-cancel-query ()
+  "等待重查時取消。"
+  (tf-qf-recheck-test (tf-qf-recheck-cancel-at 'query)))
+
+(ert-deftest tf-qf-recheck-cancel-resolve ()
+  "等待再次解析時取消。"
+  (tf-qf-recheck-test (tf-qf-recheck-cancel-at 'resolve)))
+
+(ert-deftest tf-qf-recheck-cancel-final ()
+  "等待最後路徑核准時取消。"
+  (tf-qf-recheck-test (tf-qf-recheck-cancel-at 'final)))
+
+(ert-deftest tf-qf-recheck-conflict ()
+  "第二次修改不同，兩份都不套用，釋放背景分頁。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'resolve t)
+    (tf-qf-reply (tf-qf-peer-item t "Different"))
+    (tf-qf-recheck-closed)
+    (should (tf-qf-message "內容已改變"))))
+
+(ert-deftest tf-qf-recheck-ambiguous ()
+  "重查有兩個同名同種類項目，不能自行選一個。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'query)
+    (tf-qf-reply (vector tf-qf-again tf-qf-deferred))
+    (tf-qf-recheck-closed)
+    (should (tf-qf-message "唯一"))))
+
+(ert-deftest tf-qf-recheck-mark ()
+  "重查時選區改變，不得解析下一項。"
+  (tf-qf-recheck-test
+    (push-mark 6 t t)
+    (tf-qf-recheck-pause 'query)
+    (set-mark 5)
+    (run-hooks 'post-command-hook)
+    (tf-qf-reply (vector tf-qf-again))
+    (tf-qf-recheck-closed)
+    (should (tf-qf-message "改變"))
+    (should (length= tf-qf-sent 3))))
+
+(ert-deftest tf-qf-recheck-draft ()
+  "最後路徑核對期間目標多了草稿，拒絕套用並保留該分頁。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'final t)
+    (with-current-buffer tf-qf-peer (goto-char (point-max)) (insert "草稿"))
+    (tf-qf-peer-pass)
+    (tf-qf-result tf-qf-old)
+    (should (memq tf-qf-peer (traceforge-workbench-tabs)))
+    (should (equal (tf-qf-peer-text) "Greet();\n草稿"))
+    (should (tf-qf-message "變動"))))
+
+(ert-deftest tf-qf-recheck-failed ()
+  "開檔前被拒，顯示原因且可以重試。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'prepare)
+    (funcall (cdr tf-qf-paths) nil tf-qf-error)
+    (tf-qf-recheck-closed)
+    (should (tf-qf-message tf-qf-error))))
+
+(ert-deftest tf-qf-recheck-trust ()
+  "重查期間撤銷信任，提示一次，恢復信任後可開始新操作。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'query)
+    (setq tf-qf-trust nil)
+    (run-hooks 'traceforge-trust-ui-session-hook)
+    (tf-qf-reply (vector tf-qf-again))
+    (setq tf-qf-trust (list t))
+    (tf-qf-recheck-closed)
+    (should (length= tf-qf-notes 1))
+    (should (= 1 (seq-count (lambda (msg) (string-search "信任狀態已改變" msg)) tf-qf-messages)))))
+
+(ert-deftest tf-qf-recheck-stop ()
+  "再次解析期間停用，提示一次，忽略遲到的修改。"
+  (tf-qf-recheck-test
+    (tf-qf-recheck-pause 'resolve)
+    (let ((item (tf-qf-peer-item)))
+      (traceforge-workbench-stop)
+      (tf-qf-reply item))
+    (should-not (traceforge-quick-fix-active-p))
+    (should (length= tf-qf-notes 1))
+    (should-not (get-file-buffer (expand-file-name tf-qf-peer-file tf-qf-root)))
+    (should (= 1 (seq-count (lambda (msg) (string-search "工作台已停用" msg)) tf-qf-messages)))))
+
 (defun tf-qf-run ()
   "在原生視窗驗證快速修正。"
   (prefer-coding-system 'utf-8)

@@ -9,12 +9,13 @@
 (require 'traceforge-edit-targets)
 (require 'traceforge-popup)
 (require 'traceforge-workspace-edit)
+(require 'traceforge-fix-recheck)
 
 (defconst traceforge-quick-fix--timeout 10 "首輪與補查合計等候秒數上限。")
 
 (cl-defstruct (traceforge-quick-fix (:conc-name traceforge-qf-))
   "一次快速修正的來源、要求與清單。"
-  scope source mark snapshot peers phase reply cancel coding keys
+  scope source mark snapshot peers phase reply cancel coding keys supplement
   frame buffer all items (filter "") mouse anchor width available count (index 0) (top 0))
 
 (defvar traceforge-quick-fix--job nil "目前尚未結束的快速修正。")
@@ -100,13 +101,9 @@
                (equal (traceforge-qf-snapshot job) (traceforge-edit-response-snapshot (current-buffer))))
     (user-error "來源、選區或文件版本已改變")))
 
-(defun traceforge-quick-fix--plain-p (action)
-  "只接受未停用且不帶命令的 ACTION。"
-  (and (plistp action) (not (plist-get action :disabled)) (not (plist-get action :command))))
-
 (defun traceforge-quick-fix--supported-p (action resolve)
   "依解析能力 RESOLVE 與 ACTION 欄位決定是否顯示。"
-  (when (traceforge-quick-fix--plain-p action)
+  (when (traceforge-fix-recheck-plain-p action)
     (let ((title (plist-get action :title)) (kind (plist-get action :kind))
           (edit (plist-get action :edit)))
       (and (stringp title) (not (string-blank-p title)) (not (string-match-p "[\r\n]" title))
@@ -149,13 +146,16 @@
 
 (defun traceforge-quick-fix--more (job errors until)
   "依序補查 ERRORS，取得第一組新項目。已有建議時最多再等一秒，仍受 UNTIL 限制。"
-  (let ((original (traceforge-qf-all job)) extra)
+  (let ((original (traceforge-qf-all job)) diagnostic extra)
     (when (length> original 0)
       (setq until (min until (+ (float-time) 1))))
     (while errors
-      (setq extra (traceforge-quick-fix--supplement job (pop errors) until))
+      (setq diagnostic (pop errors)
+            extra (traceforge-quick-fix--supplement job diagnostic until))
       (when (or (eq extra 'stop) (length> extra 0)) (setq errors nil)))
-    (if (eq extra 'stop) original (vconcat original extra))))
+    (if (or (eq extra 'stop) (length= extra 0)) original
+      (setf (traceforge-qf-supplement job) (cons diagnostic extra))
+      (vconcat original extra))))
 
 (defun traceforge-quick-fix--collect (job)
   "取得 JOB 的清單。第一次回覆後才列出錯誤，讓同步後的診斷有機會送達。"
@@ -193,36 +193,62 @@
   (setf (traceforge-qf-phase job) 'applying)
   (traceforge-quick-fix--verify job))
 
-(defun traceforge-quick-fix--apply (job edit)
-  "以 JOB 的來源快照移交 EDIT，接手前失敗仍由本次操作負責釋放。"
-  (let ((suggestion (make-traceforge-source-edit :snapshot (traceforge-qf-snapshot job)
-                                                 :peers (traceforge-qf-peers job)
-                                                 :coding (traceforge-qf-coding job)
-                                                 :guard (lambda () (traceforge-quick-fix--before-apply job))
-                                                 :raw edit)))
-    (setf (traceforge-qf-phase job) 'applying)
-    (traceforge-workspace-edit-source (traceforge-qf-scope job) suggestion
-                                     (traceforge-quick-fix--receiver-edit job suggestion))
-    ;; 同步完成或拒絕時，結果已交付，不可再覆蓋提示。
+(defun traceforge-quick-fix--suggestion (job edit)
+  "以 JOB 的首次快照和選區核對函式建立 EDIT 建議。"
+  (make-traceforge-source-edit
+   :snapshot (traceforge-qf-snapshot job) :peers (traceforge-qf-peers job)
+   :coding (traceforge-qf-coding job) :raw edit
+   :guard (lambda () (traceforge-quick-fix--before-apply job))))
+
+(defun traceforge-quick-fix--handoff (job suggestion)
+  "移交 JOB 的 SUGGESTION，接手前失敗仍由本次操作負責釋放。"
+  (setf (traceforge-qf-phase job) 'applying)
+  (traceforge-workspace-edit-source (traceforge-qf-scope job) suggestion
+                                   (traceforge-quick-fix--receiver-edit job suggestion))
+  ;; 同步完成或拒絕時，結果已交付，不可再覆蓋提示。
+  (when (eq job traceforge-quick-fix--job)
+    (let ((scope (traceforge-qf-scope job)))
+      (setf (traceforge-qf-phase job) 'checking
+            (traceforge-qf-cancel job)
+            (lambda ()
+              (setf (traceforge-qf-scope job) nil)
+              (traceforge-workspace-edit-cancel scope))))
+    (message "正在檢查快速修正的檔案，Esc 取消")))
+
+(defun traceforge-quick-fix--progress (phase)
+  "提示背景開檔及重查的 PHASE。"
+  (message "%s，Esc 取消"
+           (pcase phase
+             ('prepare "正在準備快速修正的檔案")
+             ('query "正在重新查詢快速修正")
+             ('resolve "正在重新解析快速修正"))))
+
+(defun traceforge-quick-fix--rechecked (job)
+  "接收 JOB 的重查結果，只移交核對過的建議。"
+  (lambda (item reason)
     (when (eq job traceforge-quick-fix--job)
-      (let ((scope (traceforge-qf-scope job)))
-        (setf (traceforge-qf-phase job) 'checking
-              (traceforge-qf-cancel job)
-              (lambda ()
-                (setf (traceforge-qf-scope job) nil)
-                (traceforge-workspace-edit-cancel scope))))
-      (message "正在檢查快速修正的檔案，Esc 取消"))))
+      (setf (traceforge-qf-cancel job) nil)
+      (condition-case err
+          (if reason (traceforge-quick-fix--finish job reason)
+            (traceforge-quick-fix--handoff job item))
+        ((error quit) (traceforge-quick-fix--finish job (error-message-string err)))))))
 
 (defun traceforge-quick-fix--resolved (job action result)
-  "確認 RESULT 是 JOB 所選 ACTION 的文字修改。"
+  "核對 JOB 所選 ACTION 的解析結果 RESULT。原地重查或沿用補查診斷。"
   (traceforge-quick-fix--verify job)
-  (unless (and (traceforge-quick-fix--plain-p result)
-               (equal (plist-get result :title) (plist-get action :title))
-               (or (not (plist-member result :kind))
-                   (equal (plist-get result :kind) (plist-get action :kind)))
-               (plist-get result :edit) (plistp (plist-get result :edit)))
+  (unless (traceforge-fix-recheck-resolved-p action result)
     (user-error "快速修正解析結果不符或沒有可用的修改"))
-  (traceforge-quick-fix--apply job (plist-get result :edit)))
+  (let* ((scope (traceforge-qf-scope job))
+         (group (traceforge-qf-supplement job))
+         (request (make-traceforge-fix-request
+                   :action action
+                   :suggestion (traceforge-quick-fix--suggestion job (plist-get result :edit))
+                   :diagnostic (and (seq-contains-p (cdr group) action #'eq) (car group))
+                   :verify (lambda () (traceforge-quick-fix--verify job))
+                   :progress #'traceforge-quick-fix--progress)))
+    (setf (traceforge-qf-phase job) 'recheck
+          (traceforge-qf-cancel job) (lambda () (traceforge-fix-recheck-cancel scope)))
+    (traceforge-fix-recheck-start scope request (traceforge-quick-fix--rechecked job))))
 
 (defun traceforge-quick-fix--receiver (job action)
   "建立 JOB 解析 ACTION 的接收函式。"
@@ -253,7 +279,7 @@
   (traceforge-popup-close (traceforge-qf-frame job))
   (traceforge-quick-fix--verify job)
   (if-let* ((edit (plist-get action :edit)))
-      (traceforge-quick-fix--apply job edit)
+      (traceforge-quick-fix--handoff job (traceforge-quick-fix--suggestion job edit))
     (traceforge-quick-fix--resolve job action)))
 
 (defun traceforge-quick-fix--accept ()

@@ -465,6 +465,22 @@
     (setenv tf-tg-go "go.exe")
     (tf-tg-error tf-tg-go (tf-tg-preview))))
 
+(ert-deftest tf-tg-label ()
+  (tf-tg
+    (dolist (name (list tf-tg-second nil))
+      (let ((choice (tf-tg-choice name)))
+        (should (equal (traceforge-test-go-label choice) (tf-tg-preview name)))
+        (should (equal choice (tf-tg-choice name)))))))
+
+(ert-deftest tf-tg-label-offline ()
+  (tf-tg
+    (let ((single (tf-tg-choice tf-tg-second)) (whole (tf-tg-choice)))
+      (delete-file tf-tg-file)
+      (setq buffer-file-name nil)
+      (setenv tf-tg-go nil)
+      (should (equal (traceforge-test-go-label single) (concat tf-tg-second " in " tf-tg-pkg)))
+      (should (equal (traceforge-test-go-label whole) tf-tg-name)))))
+
 (defun tf-tg-run ()
   "在 Windows 原生視窗執行 Go 測試設定測試。"
   (prefer-coding-system 'utf-8)

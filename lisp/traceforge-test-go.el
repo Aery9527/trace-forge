@@ -165,6 +165,13 @@
     (add-hook 'kill-emacs-hook #'traceforge-test-go--exit 95))
   (make-temp-file (expand-file-name "run-" traceforge-test-go--directory) t))
 
+(defun traceforge-test-go-label (choice)
+  "只依選擇 CHOICE 組出測試的顯示名稱。"
+  (let ((file (plist-get choice :file)) (test (plist-get choice :test)))
+    (if test
+        (concat test " in " (file-name-nondirectory (directory-file-name (file-name-directory file))))
+      (file-name-nondirectory file))))
+
 (defun traceforge-test-go--prepare (root choice preview)
   "核對 ROOT 的選擇 CHOICE 和工具。PREVIEW 只回傳名稱，正式執行才配發目錄。"
   (condition-case err
@@ -172,9 +179,7 @@
              (test (plist-get choice :test))
              (pattern (traceforge-test-go--pattern (traceforge-test-go--current file preview) test))
              (context (traceforge-run-go-context root file))
-             (dir (directory-file-name (plist-get context :directory)))
-             (name (if test (concat test " in " (file-name-nondirectory dir))
-                     (file-name-nondirectory file))))
+             (name (traceforge-test-go-label choice)))
         (if preview name
           (let ((temp (traceforge-test-go--temp)))
             (push (concat "GOTMPDIR=" (subst-char-in-string ?/ ?\\ temp)) (plist-get context :environment))

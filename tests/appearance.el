@@ -280,6 +280,55 @@
         (traceforge-appearance-cancel))
       (should (equal dark (downcase (face-foreground face)))))))
 
+(defconst tf-test-ansi
+  '(("Light"
+     "#000000" "#c93645" "#357d1f" "#817600" "#225cd6" "#6e32e5" "#007a80" "#6e6f73"
+     "#6c707e" "#ce434f" "#268426" "#7b6c00" "#0071b9" "#ac48ce" "#1f7f74" "#6e6e71")
+    ("Islands Dark"
+     "#000000" "#f27481" "#6bcc62" "#e0ce70" "#5594fa" "#c092fa" "#47ccbd" "#ced0d6"
+     "#8c8e93" "#ff6b7a" "#67ff59" "#ffec1a" "#3399ff" "#d970ff" "#40ffe9" "#ffffff")
+    ("Darcula-Aery"
+     "#000000" "#f27481" "#6bcc62" "#e0ce70" "#5594fa" "#c092fa" "#47ccbd" "#ced0d6"
+     "#7f8186" "#ff6b7a" "#67ff59" "#ffec1a" "#3399ff" "#d970ff" "#40ffe9" "#ffffff"))
+  "三種編輯器配色的普通及高亮終端色。")
+
+(defun tf-test-ansi-colors ()
+  "讀取目前套用的終端色。"
+  (cl-loop for i below 16 collect
+           (face-foreground (intern (format "traceforge-appearance-ansi-%d" i)))))
+
+(defun tf-test-ansi-luminance (color)
+  "以 sRGB 計算 COLOR 的相對亮度。"
+  (cl-loop for component in (color-values color)
+           for weight in '(0.2126 0.7152 0.0722)
+           for value = (/ component 65535.0)
+           sum (* weight (if (<= value 0.04045) (/ value 12.92)
+                           (expt (/ (+ value 0.055) 1.055) 2.4)))))
+
+(ert-deftest tf-appearance-ansi ()
+  "核對三組色盤和預設底色的對比，深色配色保留純黑。"
+  (pcase-dolist (`(,scheme . ,expected) tf-test-ansi)
+    (traceforge-appearance-apply (list :scheme scheme))
+    (let ((colors (tf-test-ansi-colors))
+          (bg (tf-test-ansi-luminance (face-background 'default))))
+      (should (equal colors expected))
+      (dolist (color (if (equal scheme "Light") colors (cdr colors)))
+        (let ((fg (tf-test-ansi-luminance color)))
+          (should (>= (/ (+ 0.05 (max fg bg)) (+ 0.05 (min fg bg))) 4.5)))))))
+
+(ert-deftest tf-appearance-ansi-preview ()
+  "終端色跟隨編輯器配色，預覽取消時復原。"
+  (traceforge-appearance-apply '(:theme "Islands Dark" :scheme "Light"))
+  (unwind-protect
+      (progn
+        (should (equal (tf-test-ansi-colors) (cdr (assoc "Light" tf-test-ansi))))
+        (traceforge-appearance-preview '(:theme "Islands Light" :scheme "Islands Dark"))
+        (should (equal (tf-test-ansi-colors) (cdr (assoc "Islands Dark" tf-test-ansi))))
+        (traceforge-appearance-preview '(:theme "Islands Dark"))
+        (should (equal (tf-test-ansi-colors) (cdr (assoc "Islands Dark" tf-test-ansi)))))
+    (traceforge-appearance-cancel))
+  (should (equal (tf-test-ansi-colors) (cdr (assoc "Light" tf-test-ansi)))))
+
 (defun tf-test-appearance-run ()
   "在 GUI 執行 ERT，將結果寫到指定的測試紀錄並回傳程序結束碼。"
   (let ((stats (ert-run-tests-batch "^tf-appearance-"))

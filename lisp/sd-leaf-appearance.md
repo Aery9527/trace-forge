@@ -33,6 +33,14 @@ stateDiagram-v2
 初始字型依序選用已安裝的 JetBrains Mono、Consolas，缺少兩者時沿用 Emacs 預設字型。
 使用者可獨立指定本機已安裝的編輯字型和正整數點數。省略的項目維持原值。
 
+### 終端色盤
+
+`traceforge-appearance-ansi-0` 至 `traceforge-appearance-ansi-15` 提供八個普通色與八個高亮色的前景色，隨編輯器配色套用、預覽及還原。單改介面主題不改變色盤。
+
+以本機四款 IDE 2026.3.2 的 `DefaultColorSchemesManager.xml` 中 `BLOCK_TERMINAL_*` 為準。Light 沿用 Default，Islands Dark 沿用 Darcula，Darcula-Aery 採 Darcula 原色搭配黑底。依 `TerminalUiUtils` 的一般文字對比規則預先計算，對比不足 4.5 比 1 時，每次將各色分量往黑或白移動剩餘距離的 10%，向上取整。深色配色的索引 0 例外，保留純黑供黑底白字與白底黑字共用。
+
+例如在 Light 白底上，亮黃從 `#d4bb00` 調成 `#7b6c00`，青色為 `#007a80`。兩個深色配色的亮黃與青色分別為 `#ffec1a` 和 `#47ccbd`。這些值依內建設定推算，未比對個人終端覆寫或實際 IDE 畫面。
+
 ## 限制與錯誤
 
 - 所有視窗共用單一外觀，在 Emacs 主執行緒依序處理。重複套用相同值不改變結果。

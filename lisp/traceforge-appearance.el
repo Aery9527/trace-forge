@@ -11,6 +11,10 @@
 (defface traceforge-appearance-warning-icon
   '((t)) "警告圖示的前景色。" :group 'frames)
 
+(dotimes (index 16)
+  (custom-declare-face (intern (format "traceforge-appearance-ansi-%d" index))
+                       '((t)) (format "終端索引 %d 的顏色。" index) :group 'frames))
+
 (defconst traceforge-appearance--themes
   '(("Islands Dark" :window "#26282c" :panel "#191a1c" :text "#d1d3d9"
      :muted "#9fa2a8" :selected "#2a4371" :tab "#233558" :outline "#2e4d89"
@@ -24,15 +28,21 @@
   '(("Darcula-Aery" :paper "#000000" :ink "#f9f9f9" :cursor "#f9f9f9"
      :current "#2f2f2f" :line "#f9f9f9" :selection "#ddf0ff" :selected-text "#000000"
      :keyword "#ea9c77" :string "#76ba53" :comment "#a8a8a8" :doc "#a8a8a8"
-     :constant "#3d9ad6" :variable "#4b9ce9" :number "#6897bb" :function "#f9f9f9")
+     :constant "#3d9ad6" :variable "#4b9ce9" :number "#6897bb" :function "#f9f9f9"
+     :ansi ("#000000" "#f27481" "#6bcc62" "#e0ce70" "#5594fa" "#c092fa" "#47ccbd" "#ced0d6"
+            "#7f8186" "#ff6b7a" "#67ff59" "#ffec1a" "#3399ff" "#d970ff" "#40ffe9" "#ffffff"))
     ("Islands Dark" :paper "#191a1c" :ink "#bcbec4" :cursor "#ced0d6"
      :current "#1f2024" :line "#4b5059" :selection "#214283" :selected-text "#bcbec4"
      :keyword "#cf8e6d" :string "#6aab73" :comment "#7a7e85" :doc "#5f826b"
-     :constant "#c77dbb" :variable "#bcbec4" :number "#2aacb8" :function "#56a8f5")
+     :constant "#c77dbb" :variable "#bcbec4" :number "#2aacb8" :function "#56a8f5"
+     :ansi ("#000000" "#f27481" "#6bcc62" "#e0ce70" "#5594fa" "#c092fa" "#47ccbd" "#ced0d6"
+            "#8c8e93" "#ff6b7a" "#67ff59" "#ffec1a" "#3399ff" "#d970ff" "#40ffe9" "#ffffff"))
     ("Light" :paper "#ffffff" :ink "#080808" :cursor "#000000"
      :current "#f5f8fe" :line "#aeb3c2" :selection "#a6d2ff" :selected-text "#080808"
      :keyword "#0033b3" :string "#067d17" :comment "#8c8c8c" :doc "#8c8c8c"
-     :constant "#871094" :variable "#080808" :number "#1750eb" :function "#00627a"))
+     :constant "#871094" :variable "#080808" :number "#1750eb" :function "#00627a"
+     :ansi ("#000000" "#c93645" "#357d1f" "#817600" "#225cd6" "#6e32e5" "#007a80" "#6e6f73"
+            "#6c707e" "#ce434f" "#268426" "#7b6c00" "#0071b9" "#ac48ce" "#1f7f74" "#6e6e71")))
   "編輯器配色。沒有直接對應的語法分類沿用相近的文字色。")
 
 (defvar traceforge-appearance--active nil "目前顯示的外觀，包含尚未確認的預覽。")
@@ -83,6 +93,8 @@
       ;; Windows 在切換背景明暗時會重算字型高度，點數要在配色後套用。
       `((default :background ,(e :paper) :foreground ,(e :ink))
         (default :family ,(plist-get settings :font) :height ,(* 10 (plist-get settings :size)))
+        ,@(cl-loop for color in (e :ansi) for i from 0
+                   collect (list (intern (format "traceforge-appearance-ansi-%d" i)) :foreground color))
         (cursor :background ,(e :cursor))
         (fringe :background ,(e :paper) :foreground ,(e :line))
         (line-number :background ,(e :paper) :foreground ,(e :line))

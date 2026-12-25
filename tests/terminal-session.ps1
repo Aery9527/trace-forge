@@ -24,6 +24,7 @@ if ((Get-FileHash -LiteralPath "$Runtime/$helper").Hash -cne $digest) { throw 'é
 [IO.File]::Copy("$Runtime/$helper", "$init/$helper")
 [IO.File]::Copy("$root/native/conpty.sha256", "$lab/native/conpty.sha256")
 [IO.File]::Copy("$root/lisp/$source", "$lib/$source")
+[IO.File]::Copy("$root/lisp/traceforge-appearance.el", "$lib/traceforge-appearance.el")
 $package = 'packages/eat-0.9.4'
 [void][IO.Directory]::CreateDirectory("$init/$package")
 foreach ($file in 'eat.el','eat.elc','eat-pkg.el','eat-autoloads.el') {

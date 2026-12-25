@@ -2,6 +2,7 @@
 
 (require 'cl-lib)
 (require 'package)
+(require 'traceforge-appearance)
 (eval-when-compile (require 'use-package))
 (use-package eat :ensure nil :no-require t :defer t)
 
@@ -221,6 +222,9 @@
         (width (window-max-chars-per-line window)) (height (window-body-height window))
         (inhibit-read-only t))
     (setq traceforge-terminal-session--screen screen)
+    (dotimes (index 16)
+      (eat-term-set-parameter screen (intern (format "color-%d-face" index))
+                              (intern (format "traceforge-appearance-ansi-%d" index))))
     (eat-term-set-parameter screen 'input-function #'traceforge-terminal-session--input)
     (eat-term-resize screen width height)
     (traceforge-terminal-session--size width height)))

@@ -54,5 +54,3 @@ flowchart LR
 按下關閉鍵或點擊分頁關閉按鈕時，顯示 `Process 'Local' Is Running` 和 `Do you want to terminate the process 'Local'?`。預設選取 Terminate，另一個按鈕為 Cancel。左右鍵與 Tab 切換，Shift+Tab 反向切換。Enter 和空白鍵執行所選按鈕，Esc 和 Alt+F4 取消。未回應即關閉視為取消。兩個按鈕都可直接點擊。取消後返回來源窗格。確認時只允許停止發出要求的同一工作階段。工作階段自行退出或外部停止時撤回確認，不留下期間失效的操作。
 
 本階段不判斷 shell 是否另有命令執行中，只要連線仍在就先確認。對照本機四款 IDE 的 `TerminalTabCloseListener`、`TerminateRemoteProcessDialog` 和英文文字資源，採用要求確認且無法中斷連線並保留程序時的按鈕與順序。未比對個人確認偏好及實際彈窗畫面。
-
-ANSI 顏色尚未配合淺色主題，部分文字難以辨識。

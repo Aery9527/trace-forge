@@ -2,6 +2,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'package)
+(require 'traceforge-appearance)
 (require 'traceforge-terminal-session)
 
 (defconst tf-ts-lab (file-name-as-directory (file-name-directory (getenv "TF_ERT_LOG"))))
@@ -395,8 +396,68 @@
                       (not (or (memq helper ids) (memq id ids))))))
       (should-not tf-ts-return))))
 
+(defmacro tf-ts-in-popup (&rest body)
+  "選取與編輯器底色不同的子視窗，執行 BODY。"
+  (declare (indent 0))
+  `(let ((parent (selected-frame)) (saved-appearance (traceforge-appearance-current)) child)
+     (unwind-protect
+         (progn
+           (traceforge-appearance-apply '(:theme "Islands Dark" :scheme "Light"))
+           (setq child (make-frame (list (cons 'parent-frame parent) '(minibuffer . nil)
+                                         '(width . 20) '(height . 3) '(undecorated . t)
+                                         (cons 'background-color (face-background 'mode-line)))))
+           (set-window-buffer (frame-selected-window child) (get-buffer-create "*scratch*"))
+           (select-frame child)
+           (should-not (equal (face-background 'default) (face-background 'default parent)))
+           ,@body)
+       (select-frame parent)
+       (when (frame-live-p child) (delete-frame child))
+       (traceforge-appearance-apply saved-appearance))))
+
+(defun tf-ts-ink (position property)
+  "讀取終端 POSITION 的文字屬性 PROPERTY。"
+  (with-current-buffer (process-buffer tf-ts-child)
+    (plist-get (get-text-property position 'face) property)))
+
+(ert-deftest tf-ts-ansi ()
+  (tf-ts-with 'wire
+    (tf-ts-start)
+    (tf-ts-in-popup
+      (dotimes (index 16)
+        (let ((code (+ (if (< index 8) 30 82) index))
+              (color (face-foreground (intern (format "traceforge-appearance-ansi-%d" index)))))
+          (tf-ts-feed (format "\e[%d;%dmX" code (+ 10 code)))
+          (should (equal color (tf-ts-ink (1+ index) :foreground)))
+          (should (equal color (tf-ts-ink (1+ index) :background)))))
+      (tf-ts-feed "\e[0;93mA")
+      (traceforge-appearance-apply '(:scheme "Islands Dark"))
+      (tf-ts-feed "B\e[93mC\e[38;5;6mD")
+      (should (equal "#7b6c00" (tf-ts-ink 17 :foreground)))
+      (should (equal "#7b6c00" (tf-ts-ink 18 :foreground)))
+      (should (equal "#ffec1a" (tf-ts-ink 19 :foreground)))
+      (should (equal "#47ccbd" (tf-ts-ink 20 :foreground))))))
+
+(defun tf-ts-eat-colors ()
+  "讀取套件原有的 256 個顏色。"
+  (cl-loop for i below 256 collect (face-foreground (intern (format "eat-term-color-%d" i)) nil t)))
+
+(ert-deftest tf-ts-extended-colors ()
+  (tf-ts-with 'wire
+    (traceforge-terminal-session--activate)
+    (let ((before (tf-ts-eat-colors)))
+      (tf-ts-start)
+      (tf-ts-in-popup
+        (dotimes (i 240)
+          (tf-ts-feed (format "\r\e[38;5;%dmX" (+ i 16)))
+          (should (equal (nth (+ i 16) before) (tf-ts-ink 1 :foreground))))
+        (tf-ts-feed "\r\e[38;2;18;52;86;48;2;171;205;239mX")
+        (should (equal "#123456" (tf-ts-ink 1 :foreground)))
+        (should (equal "#abcdef" (tf-ts-ink 1 :background)))
+        (should (equal before (tf-ts-eat-colors)))))))
+
 (defun tf-ts-run ()
   "以原生視窗執行本機終端工作階段測試。"
+  (traceforge-appearance-apply (traceforge-appearance-defaults))
   (prefer-coding-system 'utf-8)
   (setq package-user-dir (expand-file-name "packages" user-emacs-directory)
         package-directory-list nil package-archives nil package-quickstart nil

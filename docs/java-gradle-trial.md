@@ -138,3 +138,53 @@ Windows 原生 Emacs 31.1 使用同一組工具版本與雙模組樣本。工作
 | 同步 | 本機動作 ID、預設 Ctrl+Shift+O、Sync Gradle Changes，見[官方同步說明](https://www.jetbrains.com/help/idea/work-with-gradle-projects.html) | IDEA 依待同步通知啟用此動作。TraceForge 沒有變更通知，也不因沒有通知而停用手動入口。顯示文件已納入時，可能還查不到新設定 | Windows 實體按鍵、輸入法與其他熱鍵衝突 |
 | 分發目錄與許可 | [IDEA 設定](https://www.jetbrains.com/help/idea/gradle-settings.html)也可指定本機 Gradle | IDEA 預設建議使用 Wrapper。TraceForge 限定本機 8.5，另有本視窗的執行許可 | IDEA 的載入確認步驟和焦點順序 |
 | 重新載入 | 儲存建置檔後能手動同步 | TraceForge 尚無[Gradle 工具視窗](https://www.jetbrains.com/help/idea/jetgradle-tool-window.html)、Sync All Gradle Projects 或自動同步設定 | IDEA 同步失敗後的狀態與改動還原後的通知 |
+
+## Java 主類別執行試驗
+
+在 `ca36500` 比較三種啟動方式。這是合成專案的試驗，工作台尚未提供 Gradle 執行入口。
+
+### IDEA 的預設行為
+
+[Gradle 設定](https://www.jetbrains.com/help/idea/gradle-settings.html)將 **Build and run using** 預設為 Gradle，Gradle JVM 預設使用專案 JDK。[Application 設定](https://www.jetbrains.com/help/idea/run-debug-configuration-java-application.html)的預設工作目錄為專案根目錄，應用程式使用模組相依中可用的最新 JDK。兩個 JVM 的選擇規則不同。
+
+靜態檢查本機 IDEA 2026.3.2 的安裝檔，未啟動 IDEA 或讀取使用者專案設定。
+
+- `GradleProjectSettings` 預設啟用委派建置。`GradleApplicationEnvironmentProvider` 載入的 `ApplicationTaskInitScript.gradle` 建立 `JavaExec` 工作，使用指定來源集的 `runtimeClasspath` 和標準輸入，並套用傳入的 Java 執行檔與工作目錄。
+- `GradleBaseApplicationEnvironmentProvider` 透過 `ProgramParametersUtil.getWorkingDir` 取得工作目錄，解析 JDK 時傳入專案與替代 JRE 路徑。轉交執行前工作時排除 `CompileStepBeforeRun`。範本沒有明寫依賴 `classes`。官方文件提到的 `classes` 對應 **Build Project**。未實測 IDEA 執行主類別時的工作清單、實際目錄或 JDK。
+
+### 樣本與結果
+
+沿用上述 Emacs、JDK、JDT LS 及 Gradle 版本，核對 Gradle 副本清單符合基本案例摘要。各組使用專用的暫存區、使用者目錄、Gradle 快取和含中文與空白的專案路徑。固定離線模式，停用工具鏈自動偵測與下載，JVM 主機檔只列 localhost。這些措施無法隔離任意建置腳本。本節沒有錄製網路活動，無法判定對外連線。
+
+基本樣本使用 Java 外掛，`app` 引用 `core`，另有一份資源、一個測試類別和四個各帶識別資源的本機 JAR。判別樣本另在編譯前產生 `Generated.java`，並由 `processResources` 把 `RAW` 改為 `DONE`。主程式以反射檢查產生的類別，讀取資源、接收一行中文後回傳 7。
+
+| 方式 | 實測 | 判定 |
+| --- | --- | --- |
+| A．JDT LS 增量建置 | 兩組都輸出到 `bin`，均含測試類別。執行路徑列出 `compileOnly`。判別樣本未產生來源或對應類別，資源仍為 `RAW` | 排除 |
+| B．Gradle 建置後由 TraceForge 執行 | 基本樣本讀到 `RAW`，判別樣本讀到 `DONE` 和產生的類別。兩組都只讀到四個 JAR 中的 `implementation` 與 `runtimeOnly`，工作目錄為根目錄，中文輸入輸出正確，結束碼為 7 | 採為設計方向 |
+| C．Gradle 直接執行 `JavaExec` | 判別樣本可收發中文。主程式回傳 7，Gradle 顯示工作失敗，主控台收到 1 | 無法直接保留程式結束碼 |
+
+A 使用 Windows 原生 GUI。試驗程式只信任本輪合成專案，核對分發目錄及 Java 後以鍵盤巨集確認匯入。兩組各送一次 `java/buildProjects`，指定兩個來源檔並關閉完整建置，均回傳 1。未啟動主程式。
+
+- `java.project.getAll` 列出根專案、`app` 與 `core`。`getSettings` 顯示 Java 21、Buildship、`app/bin/default`，來源含主程式、資源與測試目錄。實際類別位於 `app/bin/main`、`app/bin/test` 與 `core/bin/main`。
+- `getClasspaths` 的 `runtime` 除了主程式、測試與另一模組的輸出，還列出 `\core\bin\default`、`implementation`、`runtimeOnly` 和 `compileOnly`。改查 `test` 才列出 `testImplementation`。此處只核對回傳清單與磁碟產物。
+
+B、C 在批次 Emacs 直接使用[執行主控台](../lisp/traceforge-run-console.el)與發行摘要相符的原生執行器。以 `java.exe` 啟動 `GradleMain`，加上 `--no-watch-fs` 關閉檔案監看，透過外部初始化腳本加入工作，未使用 Wrapper。B 的工作依賴 `:app:classes` 和主來源集的執行期檔案集合，實際建出 `core.jar`。試驗在合成專案根寫入 `main.args`，依 `native.encoding` 使用 `x-windows-950`，類別路徑轉為正斜線並加雙引號。第二階段執行 `java @main.args`。未驗證該編碼無法表示的路徑。
+
+兩組 B 都在工作台外只改寫 `core` 的回傳值，重跑後由「初版」變為「新版」。再故意寫壞測試來源，主程式仍可執行。接著寫壞主程式，編譯回傳 1，未啟動第二階段。每組 14 次請求，主程式各啟動 13 次。
+
+### 耗時與停止
+
+從 B 呼叫主控台啟動到收到「等待輸入」計時，單位為秒，含建置及 Java 啟動。首次各一次，其餘各五次，依序列出最小值、中位數與最大值。核對首次及緊接的五次均使用同一個 daemon，`--no-daemon` 每次使用不同 PID。表內無失敗或剔除，未計入 GUI 操作。
+
+| 樣本 | 首次 | 無變更，沿用 daemon | 無變更，`--no-daemon` |
+| --- | ---: | ---: | ---: |
+| 基本 | 6.569 | 0.915 / 0.978 / 1.031 | 3.278 / 3.344 / 4.061 |
+| 判別 | 4.901 | 0.655 / 0.677 / 0.746 | 3.387 / 3.480 / 3.886 |
+
+停止試驗使用判別樣本。以測試程式允許主控台呼叫停止的時間為起點，記錄輪詢確認程序消失的時間。未測試實體按鍵。
+
+- B 首次建置中停止，約 0.124 秒內確認執行器、用戶端與 daemon 均已結束，沒有啟動主程式。C 在主程式等待輸入時停止，約 0.082 秒內確認上述程序和主程式均已結束。
+- B 先正常執行一次，第二次在建置工作加入約 20 秒的等待。開始等待後停止，約 0.105 秒內確認執行器與用戶端結束。daemon 記錄用戶端斷線並取消建置，工作沒有寫出完成標記，主程式啟動次數仍為一次。立即重跑，0.690 秒後可輸入，結束碼為 7。三次均為同一個 daemon，約 25.6 秒後確認因閒置退出。
+
+未驗證同一專案匯入與建置重疊，也不能由這些樣本推論所有 Gradle 工作都會立即停止。

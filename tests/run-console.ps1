@@ -5,6 +5,7 @@ param(
     [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$View,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
@@ -15,7 +16,13 @@ $project = [IO.Directory]::CreateDirectory("$lab/專案 [A] 😀").FullName
 $init = [IO.Directory]::CreateDirectory("$lab/init").FullName
 $lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
 $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
-$source = 'traceforge-run-console.el'
+$suite = if ($View) { 'run-view' } else { 'run-console' }
+$source = "traceforge-$suite.el"
+if ($View) {
+    foreach ($unit in 'actions','appearance','run-console') {
+        [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
+    }
+}
 $digest = [IO.File]::ReadAllText("$root/native/runner.sha256").Trim()
 if ($digest -cnotmatch '^[A-F0-9]{64}$') { throw '摘要格式不符' }
 $helper = "native/$digest/traceforge-runner.exe"
@@ -115,7 +122,7 @@ if ($Compile) {
     if ($compiler.ExitCode -or ![IO.File]::Exists("$lib/${source}c")) { throw "編譯失敗 $($log.Result)" }
 }
 $info = New-TestEmacs
-foreach ($arg in '-l',"$PSScriptRoot/run-console.el") { $info.ArgumentList.Add($arg) }
+foreach ($arg in '-l',"$PSScriptRoot/$suite.el") { $info.ArgumentList.Add($arg) }
 $gui = [Diagnostics.Process]::Start($info)
 if (!$gui.WaitForExit(180000)) { throw "測試逾時 Emacs PID $($gui.Id)" }
 Get-Content -LiteralPath "$lab/console.log" -Encoding utf8

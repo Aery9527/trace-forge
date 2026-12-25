@@ -59,6 +59,7 @@
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [工具鏈與建置](../lisp/sd-leaf-toolchain.md) (planned): 管理工具鏈選擇與建置。
     - [Run 工具窗](../lisp/sd-leaf-run.md) (planned): 協調專案信任、執行組態、手動執行、重跑與停止。
+    - [Run 操作介面](../lisp/sd-leaf-run-view.md): 顯示執行分頁、處理輸入編輯並轉送工具操作。
     - [Python 執行設定](../lisp/sd-leaf-run-python.md): 選擇直譯器並建立目前檔案的執行設定。
     - [執行主控台](../lisp/sd-leaf-run-console.md): 顯示輸出、接受輸入並管理執行器。
     - [本機程式執行器](../native/sd-leaf-runner.md): 啟動採用一般管線的程式並管理其程序樹。
@@ -130,6 +131,9 @@ flowchart LR
     RunConsole -->|啟動與輸入| Runner[本機程式執行器]
     Runner -->|輸出與結束碼| RunConsole
     RunConsole -->|執行狀態| Run
+    Run -->|程式名稱及執行狀態| RunView[Run 操作介面]
+    RunView -->|重跑、停止、關閉、收合或切換焦點| Run
+    RunView -->|送出輸入及檔案結尾| RunConsole
     Run -->|顯示或收合| UI
     Action -->|受信任專案手動開啟| Terminal[終端機工具窗]
     Terminal -->|開啟及聚焦| TerminalView[終端操作介面]

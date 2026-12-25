@@ -35,6 +35,14 @@ static int start_child(WCHAR *command) {
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "attached") || !strcmp(argv[1], "detached")))
         return wait_for_release(argv[1]);
+    if (GetFileAttributesW(L"report-args") != INVALID_FILE_ATTRIBUTES) {
+        FILE *args = fopen("args", "wb");
+        if (!args) return 11;
+        fputs(GetCommandLineA(), args);
+        if (fclose(args)) return 12;
+        puts("ARGS-DONE");
+        return 0;
+    }
     if (argc != 1) return 5;
     FILE *report = fopen("shell", "w");
     if (!report) return 6;

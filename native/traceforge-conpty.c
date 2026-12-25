@@ -178,6 +178,25 @@ static int prepare_start(STARTUPINFOEXW *info) {
                                      &job, sizeof(job), NULL, NULL);
 }
 
+// Windows PowerShell 啟動時會展開萬用字元。只用固定命令重新讀取程序的工作目錄。
+static int build_command(WCHAR *command, size_t capacity) {
+    const WCHAR *name = wcsrchr(program, L'\\') + 1;
+    int literal = !_wcsicmp(name, L"powershell.exe") && wcspbrk(directory, L"[]`");
+    const WCHAR *history = L"Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop";
+    const WCHAR *location =
+        L"Microsoft.PowerShell.Management\\Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop";
+    int count;
+    if (body[4]) {
+        count = swprintf(command, capacity, L"%ls -NoLogo -NoProfile -NoExit -Command \"%ls%ls%ls\"",
+                         name, history, literal ? L"; " : L"", literal ? location : L"");
+    } else if (literal) {
+        count = swprintf(command, capacity, L"%ls -NoExit -Command \"%ls\"", name, location);
+    } else {
+        count = swprintf(command, capacity, L"%ls", name);
+    }
+    return count > 0 && (size_t)count < capacity;
+}
+
 // 只用固定參數。獨立的執行檔路徑由 CreateProcessW 的第一個參數傳入。
 static int launch(void) {
     STARTUPINFOEXW info = {0};
@@ -187,10 +206,7 @@ static int launch(void) {
     if (!SetEnvironmentVariableW(L"EM_PARENT_PROCESS_ID", NULL) && GetLastError() != ERROR_ENVVAR_NOT_FOUND)
         return 0;
     WCHAR command[512];
-    const WCHAR *name = wcsrchr(program, L'\\') + 1;
-    const WCHAR *options = body[4] ? L" -NoLogo -NoProfile -NoExit -Command "
-        L"\"Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop\"" : L"";
-    if (swprintf(command, 512, L"%ls%ls", name, options) < 0) return 0;
+    if (!build_command(command, 512)) return 0;
     PROCESS_INFORMATION child = {0};
     BOOL started = CreateProcessW(program, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
                                   NULL, directory, &info.StartupInfo, &child);

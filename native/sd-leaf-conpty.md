@@ -29,7 +29,9 @@ flowchart LR
 | R | 新尺寸。 |
 
 - 兩個路徑都須是含磁碟機代號的完整路徑。只接受存在的 `powershell.exe` 或 `pwsh.exe` 及存在的目錄。啟動前清除 Emacs 加入的 `EM_PARENT_PROCESS_ID`。清空連線程式的標準控制代碼，避免 shell 讀到封包或越過虛擬主控台輸出。建立 shell 時不繼承連線程式的任何控制代碼，確保連線結束時管線立即關閉。
-- 旗標 0 不加啟動參數，沿用個人設定。旗標 1 僅供隔離測試，以固定的 `-NoLogo -NoProfile -NoExit -Command` 執行內建的停存歷史命令。路徑不會串入命令。
+- 旗標 0 沿用個人設定，通常不加啟動參數。旗標 1 僅供隔離測試，以固定的 `-NoLogo -NoProfile -NoExit -Command` 執行內建的停存歷史命令。
+- Windows PowerShell 5.1 啟動時可能把目錄名視為萬用字元模式。例如同層有 `A` 和 `[A]` 時，指定後者會進入前者。因此只在 `powershell.exe` 的工作目錄含 `[`、`]` 或反引號時，以 `-NoExit -Command` 執行固定的 `Microsoft.PowerShell.Management\Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop`。路徑不會串入命令。旗標 0 在載入個人設定後執行，會取代當中以 `Set-Location` 切換的位置。旗標 1 在停存歷史後執行。此修正不影響 `pwsh.exe`。
+- Windows PowerShell 5.1 位於含方括號的目錄時，實測以相對路徑執行 `Test-Path -LiteralPath` 仍可能回傳 `False`。這是 shell 的行為，連線程式不處理。
 - 拒絕順序、種類、長度、尺寸、旗標、路徑或 UTF-8 路徑編碼錯誤，包括多餘零位元組和截斷的封包。連線失敗以非零狀態退出，在可寫的標準錯誤輸出一行 UTF-8 原因。標準輸出只傳終端資料。
 
 ## 結束與限制

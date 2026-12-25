@@ -306,6 +306,39 @@ function Test-Shell([string]$Shell, [int]$Code) {
     }
 }
 
+# 目錄名即使可匹配同層的另一個目錄，也只能進入指定的專案。
+function Test-LiteralDirectory([string]$Shell, [string]$Leaf) {
+    Test-Session "$([IO.Path]::GetFileName($Shell)) 專案 $Leaf" {
+        $dir = [IO.Directory]::CreateDirectory("$($s.Dir)/$Leaf").FullName
+        [void][IO.Directory]::CreateDirectory("$($s.Dir)/A")
+        [void][IO.Directory]::CreateDirectory(($s.Dir + '/x`a'))
+        [IO.File]::WriteAllText("$dir/expected", 'ok')
+        Send-Bytes ((New-Startup $Shell $dir))
+        Wait-Output '> '
+        Send-Bytes ((New-Line 'if([IO.File]::Exists((Join-Path $pwd.Path expected))){"LITERAL"+"-PASS"};exit'))
+        Wait-Output ''
+        Assert-Exit '' 'LITERAL-PASS'
+    }
+}
+
+# 用替身檢查完整的正式命令列，不載入個人設定。
+function Test-Arguments([string]$Program, [string]$Leaf, [bool]$Fix) {
+    Test-Session "$Program 參數 $Leaf" {
+        $dir = [IO.Directory]::CreateDirectory("$($s.Dir)/$Leaf").FullName
+        $stub = "$dir\$Program"
+        [IO.File]::Copy("$base/child.exe", $stub)
+        [IO.File]::WriteAllText("$dir/report-args", 'ok')
+        Send-Bytes ((New-Startup $stub $dir 0))
+        Wait-Output ''
+        $expected = $Program
+        if ($Fix) {
+            $expected += ' -NoExit -Command "Microsoft.PowerShell.Management\Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop"'
+        }
+        Assert-Exit '' 'ARGS-DONE'
+        if ([IO.File]::ReadAllText("$dir/args") -cne $expected) { throw '正式參數不符' }
+    }
+}
+
 # 持續輸出時中止命令並在同一個終端查詢新尺寸。
 function Test-Interrupt {
     Test-Session '大量輸出、縮放和中斷' {
@@ -346,6 +379,14 @@ Test-Transport
 foreach ($mode in 'exit','EOF','強制') { Test-Close $mode }
 Test-Shell $legacy 0
 Test-Shell $modern 7
+Test-LiteralDirectory $legacy '[A]'
+Test-LiteralDirectory $legacy 'x``a'
+Test-LiteralDirectory $modern '[A]'
+Test-Arguments powershell.exe normal $false
+Test-Arguments powershell.exe '[A]' $true
+Test-Arguments powershell.exe 'x``a' $true
+Test-Arguments powershell.exe 'only]' $true
+Test-Arguments pwsh.exe '[A]' $false
 Test-Interrupt
 if (($before -join '|') -cne (@(Get-HistoryStamp) -join '|')) { throw '個人歷史檔資訊變動' }
 if ($failures.Count) { throw "共 $($failures.Count) 例失敗" }

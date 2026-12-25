@@ -14,6 +14,7 @@
 (defvar-local traceforge-run-console--next nil "建置成功後才啟動的主程式請求。")
 (defvar-local traceforge-run-console--sent 0 "已送出的輸入位元組數。")
 (defvar-local traceforge-run-console--closed nil "是否已送出檔案結尾。")
+(defvar-local traceforge-run-console--consume nil "直接接收輸出的函式，解除後以 t 標示緩衝區已使用。")
 
 (defun traceforge-run-console--local-p (path)
   "PATH 是否為磁碟機開頭的本機路徑。"
@@ -98,8 +99,12 @@
 (defun traceforge-run-console-prepare (config source)
   "依 CONFIG 和工作台 Lisp 目錄 SOURCE 準備一次執行，不改變目前程序。"
   (let* ((before (plist-get config :before))
+         (consume (plist-get config :consume))
          (helper (traceforge-run-console--helper source))
          (main (traceforge-run-console--stage config helper before)))
+    (when (or (plist-get before :consume) (and consume (or before (not (functionp consume)))))
+      (user-error ":consume 只接受不含建置階段的主程式接收函式"))
+    (when consume (setq main (plist-put main :consume consume)))
     (when (plist-get before :before) (user-error "不支援巢狀建置"))
     (if before
         (plist-put (traceforge-run-console--stage before helper nil) :next main)
@@ -146,12 +151,24 @@
     (comint-output-filter proc text)
     (traceforge-run-console--protect comint-last-output-start (process-mark proc))))
 
+(defun traceforge-run-console--deliver (proc text)
+  "交付 PROC 的 TEXT，接收失敗時只停止仍屬於原緩衝區的程序。"
+  (let ((owner (current-buffer)))
+    (condition-case err
+        (save-current-buffer (funcall traceforge-run-console--consume text))
+      ((error quit)
+       (when (and (buffer-live-p owner) (eq owner (current-buffer))
+                  (eq proc traceforge-run-console--process))
+         (traceforge-run-console--complete nil (error-message-string err)))))))
+
 (defun traceforge-run-console--receive (proc text)
-  "只將 PROC 的 TEXT 顯示在仍屬於該次執行的緩衝區。"
+  "僅在 PROC 仍屬於這次執行時顯示或交付 TEXT。"
   (when-let* ((buffer (process-buffer proc)) ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (when (eq proc traceforge-run-console--process)
-        (traceforge-run-console--output proc text)))))
+        (if traceforge-run-console--consume
+            (traceforge-run-console--deliver proc text)
+          (traceforge-run-console--output proc text))))))
 
 (defun traceforge-run-console--disconnect (processes)
   "關閉 PROCESSES 中的舊管線，忽略之後的結束通知。"
@@ -164,6 +181,7 @@
 (defun traceforge-run-console--release ()
   "取消後續執行與通知，關閉管線並保留緩衝區內容。"
   (let ((previous (list traceforge-run-console--process traceforge-run-console--errors)))
+    (when traceforge-run-console--consume (setq traceforge-run-console--consume t))
     (setq traceforge-run-console--callback nil traceforge-run-console--next nil
           traceforge-run-console--process nil traceforge-run-console--errors nil)
     (remove-hook 'kill-buffer-hook #'traceforge-run-console--release t)
@@ -172,7 +190,8 @@
 (defun traceforge-run-console--finish (message)
   "在最後一筆輸出後顯示 MESSAGE，結束本次執行。"
   (unwind-protect
-      (traceforge-run-console--output traceforge-run-console--process (concat "\n" message "\n"))
+      (unless traceforge-run-console--consume
+        (traceforge-run-console--output traceforge-run-console--process (concat "\n" message "\n")))
     (traceforge-run-console--release)
     (setq buffer-read-only t)))
 
@@ -239,7 +258,7 @@
 
 (defun traceforge-run-console-input-start ()
   "取得尚未收尾的待送區起點，不表示現在可以送出輸入。"
-  (when traceforge-run-console--process
+  (when (and traceforge-run-console--process (not traceforge-run-console--consume))
     (marker-position (process-mark traceforge-run-console--process))))
 
 (defun traceforge-run-console-live-p ()
@@ -344,15 +363,22 @@
   (traceforge-run-console--connect (plist-get request :helper) (plist-get request :unset-environment))
   (let ((prefix (if traceforge-run-console--next "\n" "")))
     (setq traceforge-run-console--next (plist-get request :next))
-    (traceforge-run-console--output traceforge-run-console--process (concat prefix (plist-get request :line) "\n")))
+    (unless traceforge-run-console--consume
+      (traceforge-run-console--output traceforge-run-console--process (concat prefix (plist-get request :line) "\n"))))
   (process-send-string traceforge-run-console--process (plist-get request :packet))
-  (when traceforge-run-console--next (process-send-eof traceforge-run-console--process)))
+  (when (or traceforge-run-console--next traceforge-run-console--consume)
+    (process-send-eof traceforge-run-console--process)))
 
 (defun traceforge-run-console-start (request callback)
   "在空白緩衝區啟動已準備的 REQUEST，自行結束時以結束碼和診斷呼叫 CALLBACK。"
-  (when (or (traceforge-run-console-live-p) (> (buffer-size) 0))
+  (when (or traceforge-run-console--consume (traceforge-run-console-live-p) (> (buffer-size) 0))
     (user-error "執行主控台正在使用中"))
-  (traceforge-run-console--initialize)
+  (if-let* ((consume (plist-get request :consume)))
+      (progn
+        (setq-local traceforge-run-console--consume consume
+                    traceforge-run-console--closed t buffer-read-only t)
+        (add-hook 'kill-buffer-hook #'traceforge-run-console--release nil t))
+    (traceforge-run-console--initialize))
   (setq traceforge-run-console--callback callback)
   (condition-case err
       (traceforge-run-console--launch request)

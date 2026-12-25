@@ -852,6 +852,179 @@
       (should-not called)
       (should-not tf-rc-results))))
 
+(defconst tf-rc-consume-field ":consume")
+(defconst tf-rc-consume-format "format")
+(defconst tf-rc-consume-reason "接收中斷")
+(defconst tf-rc-consume-exit "23")
+(defvar tf-rc-parts nil "收到的片段，最新在前。")
+
+(defun tf-rc-consume-config (mode fn)
+  "使用 MODE 的程式與接收函式 FN。"
+  (plist-put (tf-rc-config mode) :consume fn))
+
+(defun tf-rc-collect (text)
+  "依到達順序保留 TEXT，回傳非空值。"
+  (push text tf-rc-parts))
+
+(defun tf-rc-consume-start (mode fn)
+  "啟動 MODE 的程序並核對 FN 是準備時保存的函式。"
+  (let* ((cfg (tf-rc-consume-config mode fn))
+         (request (traceforge-run-console-prepare cfg tf-rc-lib)))
+    (plist-put cfg :consume #'ignore)
+    (should (eq fn (plist-get request :consume)))
+    (traceforge-run-console-start
+     request (lambda (code reason) (push (list code reason (current-buffer)) tf-rc-results)))
+    (get-buffer-process (current-buffer))))
+
+(defmacro tf-rc-direct (&rest body)
+  "在專用隱藏緩衝區和獨立的接收記錄執行 BODY。"
+  (declare (indent 0))
+  ;; with-temp-buffer 會略過 kill-buffer-hook，無法驗證關閉時的程序清理。
+  `(let ((buffer (generate-new-buffer " *測試輸出*")) tf-rc-parts tf-rc-results)
+     (unwind-protect
+         (with-current-buffer buffer ,@body)
+       (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest tf-rc-consume-invalid ()
+  (tf-rc-build-error (tf-rc-consume-config tf-rc-idle t) tf-rc-consume-field))
+
+(ert-deftest tf-rc-consume-main ()
+  (tf-rc-build-error (plist-put (tf-rc-consume-config tf-rc-idle #'ignore) :before (tf-rc-builder "0"))
+                     tf-rc-consume-field))
+
+(ert-deftest tf-rc-consume-step ()
+  (let ((step (plist-put (tf-rc-builder "0") :consume #'ignore)))
+    (tf-rc-build-error (plist-put (tf-rc-config tf-rc-idle) :before step) tf-rc-consume-field)))
+
+(ert-deftest tf-rc-consume-stream ()
+  (tf-rc-direct
+    (let* ((cfg (tf-rc-consume-config tf-rc-consume-format #'tf-rc-collect))
+           (request (traceforge-run-console-prepare cfg tf-rc-lib))
+           at-end)
+      (plist-put cfg :consume #'ignore)
+      (traceforge-run-console-start
+       request (lambda (code reason)
+                 (setq at-end (apply #'concat (reverse tf-rc-parts)))
+                 (push (list code reason (current-buffer)) tf-rc-results)))
+      (tf-rc-finished 0)
+      (should (equal at-end "10%\r20%\n\e[31m紅色😀\e[0m\n"))
+      (should (equal at-end (apply #'concat (reverse tf-rc-parts))))
+      (should buffer-read-only)
+      (should-not (derived-mode-p 'comint-mode))
+      (should (zerop (buffer-size)))
+      (should-error (traceforge-run-console-start request #'ignore) :type 'user-error))))
+
+(ert-deftest tf-rc-consume-tail ()
+  (tf-rc-direct
+    (let ((cfg (tf-rc-consume-config tf-rc-idle #'tf-rc-collect)))
+      (tf-rc-check-start (plist-put cfg :arguments '("-c" "import sys;sys.stderr.write('最後一段')")))
+      (tf-rc-finished 0)
+      (should (equal (apply #'concat (reverse tf-rc-parts)) "最後一段"))
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-consume-nonzero ()
+  (tf-rc-direct
+    (tf-rc-consume-start tf-rc-consume-exit #'tf-rc-collect)
+    (tf-rc-finished 23)
+    (should (equal (apply #'concat (reverse tf-rc-parts)) "完成 23\n"))
+    (should (zerop (buffer-size)))))
+
+(ert-deftest tf-rc-consume-no-report ()
+  (tf-rc-direct
+    (cl-letf (((symbol-function 'traceforge-run-console--code) (lambda (_) nil)))
+      (tf-rc-consume-start tf-rc-consume-exit #'ignore)
+      (tf-rc-wait (lambda () tf-rc-results))
+      (should (= 1 (length tf-rc-results)))
+      (should-not (caar tf-rc-results))
+      (should (stringp (cadar tf-rc-results)))
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-consume-eof ()
+  (tf-rc-direct
+    (tf-rc-consume-start tf-rc-echo #'tf-rc-collect)
+    (should (traceforge-run-console-live-p))
+    (should buffer-read-only)
+    (should-not (traceforge-run-console-input-start))
+    (should-error (traceforge-run-console-send) :type 'user-error)
+    (should-error (traceforge-run-console-eof) :type 'user-error)
+    (tf-rc-finished 0)
+    (should (equal (apply #'concat (reverse tf-rc-parts)) "結束輸入\n"))))
+
+(defun tf-rc-consume-failure (quit)
+  "確認接收時報錯或 QUIT 中斷後解除程序再回呼。"
+  (tf-rc-direct
+    (let* ((owner (current-buffer)) (called 0)
+           (proc (tf-rc-consume-start
+                  tf-rc-idle (lambda (_)
+                               (cl-incf called)
+                               (if quit (signal 'quit nil) (error "%s" tf-rc-consume-reason))))))
+      (tf-rc-wait (lambda () tf-rc-results))
+      (should-not (process-live-p proc))
+      (should-not (traceforge-run-console-live-p))
+      (traceforge-run-console--receive proc "late")
+      (traceforge-run-console--sentinel proc "")
+      (should (= called 1))
+      (should (= (length tf-rc-results) 1))
+      (pcase-let ((`(,code ,reason ,buffer) (car tf-rc-results)))
+        (should-not code)
+        (should (eq owner buffer))
+        (should (if quit (equal reason (error-message-string '(quit)))
+                  (equal reason tf-rc-consume-reason))))
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-consume-error () (tf-rc-consume-failure nil))
+(ert-deftest tf-rc-consume-quit () (tf-rc-consume-failure t))
+
+(defun tf-rc-consume-cancel (close fail)
+  "接收時依 CLOSE 關閉或停止，FAIL 指定是否在取消後報錯。"
+  (tf-rc-direct
+    (let* ((owner (current-buffer)) called
+           (proc (tf-rc-consume-start
+                  tf-rc-idle (lambda (_)
+                               (setq called t)
+                               (if close (kill-buffer owner) (traceforge-run-console-stop))
+                               (when fail (error "%s" tf-rc-consume-reason))))))
+      (tf-rc-wait (lambda () called))
+      (should-not (process-buffer proc))
+      (should (eq (process-sentinel proc) #'ignore))
+      (should-not (process-live-p proc))
+      (should (eq (buffer-live-p owner) (not close)))
+      (unless close (should (zerop (buffer-size))))
+      (traceforge-run-console--sentinel proc "")
+      (should-not tf-rc-results))))
+
+(ert-deftest tf-rc-consume-stop () (tf-rc-consume-cancel nil nil))
+(ert-deftest tf-rc-consume-stop-error () (tf-rc-consume-cancel nil t))
+(ert-deftest tf-rc-consume-close () (tf-rc-consume-cancel t nil))
+(ert-deftest tf-rc-consume-close-error () (tf-rc-consume-cancel t t))
+
+(ert-deftest tf-rc-consume-switch ()
+  (with-temp-buffer
+    (let ((other (current-buffer)))
+      (tf-rc-direct
+        (let ((owner (current-buffer)))
+          (tf-rc-consume-start tf-rc-consume-format
+                               (lambda (text)
+                                 (push (cons (current-buffer) text) tf-rc-parts)
+                                 (set-buffer other)))
+          (tf-rc-finished 0)
+          (should (seq-every-p (lambda (part) (eq owner (car part))) tf-rc-parts))
+          (should (string-search "紅色😀" (mapconcat #'cdr (reverse tf-rc-parts) "")))))
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-consume-old ()
+  (let (old)
+    (tf-rc-direct
+      (setq old (tf-rc-consume-start tf-rc-idle #'tf-rc-collect))
+      (traceforge-run-console-stop))
+    (tf-rc-direct
+      (tf-rc-consume-start tf-rc-echo #'tf-rc-collect)
+      (set-process-buffer old (current-buffer))
+      (traceforge-run-console--receive old "late")
+      (set-process-buffer old nil)
+      (tf-rc-finished 0)
+      (should (equal (apply #'concat (reverse tf-rc-parts)) "結束輸入\n")))))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

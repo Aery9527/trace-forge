@@ -878,6 +878,243 @@
       (should checked)
       (tf-we-counts 1 1))))
 
+(defun tf-we-choice (raw &rest tabs)
+  "為已選定的 RAW 建議附上 TABS 的查詢時快照。"
+  (let ((item (tf-we-suggestion raw)))
+    (setf (traceforge-source-edit-peers item)
+          (vconcat (mapcar #'traceforge-edit-response-snapshot tabs)))
+    item))
+
+(ert-deftest tf-we-choice-snapshots ()
+  "來源排首位，排除其他服務與尚未就緒的分頁。"
+  (tf-we-test
+    (tf-we-open 1)
+    (with-current-buffer (tf-we-open 2) (setq tf-we-managed (list t)))
+    (with-current-buffer (tf-we-open 3) (setq eglot--docver -1))
+    (should (equal (traceforge-workspace-edit-snapshots tf-we-scope)
+                   (mapcar #'traceforge-edit-response-snapshot (list tf-we-source (tf-we-tab 1)))))))
+
+(ert-deftest tf-we-choice-stale-scope ()
+  "來源已失效，不能再用本次操作取得快照。"
+  (tf-we-test
+    (forward-char)
+    (should-error (traceforge-workspace-edit-snapshots tf-we-scope) :type 'user-error)))
+
+(ert-deftest tf-we-choice-arguments ()
+  "快照容器、元素或核對函式無效時拒絕接手。"
+  (tf-we-local
+    (let ((item (tf-we-choice (tf-we-edit))))
+      (dolist (peers '((nil) [nil]))
+        (setf (traceforge-source-edit-peers item) peers)
+        (should-error (tf-we-apply item) :type 'user-error))
+      (setf (traceforge-source-edit-peers item) [] (traceforge-source-edit-guard item) 1)
+      (should-error (tf-we-apply item) :type 'user-error))
+    (should (traceforge-edit-targets-verify tf-we-scope))
+    (should-not tf-we-results)))
+
+(ert-deftest tf-we-choice-missing ()
+  "未取得其他目標的快照時指出檔名及處理方式，不開檔或送查詢。"
+  (tf-we-local
+    (tf-we-unchanged (tf-we-choice (tf-we-work 0 1))
+                     (concat (tf-we-path 1) " 尚未開啟或尚未由語言服務接管，請開啟並等候就緒後，重新取得快速修正"))
+    (should-not (tf-we-tab 1))))
+
+(ert-deftest tf-we-choice-ambiguous ()
+  "同一份目標有兩份快照，整批拒絕。"
+  (tf-we-local
+    (let ((tab (tf-we-open 1)))
+      (tf-we-unchanged (tf-we-choice (tf-we-work 0 1) tab tab) (tf-we-path 1)))))
+
+(ert-deftest tf-we-choice-local ()
+  "只有來源時立即套用，回呼時已知改動的檔名。"
+  (tf-we-local
+    (let ((item (tf-we-choice (tf-we-edit))) paths)
+      (traceforge-workspace-edit-source
+       tf-we-scope item
+       (lambda (counts reason)
+         (setq paths (traceforge-source-edit-changed item))
+         (tf-we-answer counts reason)))
+      (tf-we-counts 1 1)
+      (should (equal paths (list (tf-we-path 0)))))))
+
+(ert-deftest tf-we-choice-local-guard ()
+  "核對函式即使只改變來源版本也要拒絕。"
+  (tf-we-local
+    (let ((item (tf-we-choice (tf-we-edit))))
+      (setf (traceforge-source-edit-guard item) (lambda () (cl-incf eglot--docver)))
+      (tf-we-unchanged item "快照"))))
+
+(defun tf-we-choice-wait (item)
+  "交付 ITEM，仍在等待唯一一次路徑檢查。"
+  (tf-we-apply item)
+  (should-not tf-we-sent)
+  (should-not tf-we-results)
+  (should (length= tf-we-checks 1))
+  (should-not (traceforge-source-edit-changed item))
+  (should (equal (tf-we-text 0) tf-we-original)))
+
+(ert-deftest tf-we-choice-both ()
+  "只檢查一批目標，保留未儲存的草稿、焦點及整批復原與重做。"
+  (tf-we-test
+    (with-current-buffer (tf-we-open 1) (goto-char (point-max)) (insert tf-we-draft))
+    (let ((item (tf-we-choice (tf-we-work 1 0) (tf-we-tab 1))))
+      (tf-we-choice-wait item)
+      (should (equal (caar tf-we-checks) (mapcar #'tf-we-path '(1 0))))
+      (tf-we-pass)
+      (tf-we-counts 2 2)
+      (should (equal (sort (copy-sequence (traceforge-source-edit-changed item)) #'string<)
+                     (mapcar #'tf-we-path '(0 1))))
+      (should (eq (window-buffer) tf-we-source))
+      (should (equal (tf-we-text 0) tf-we-done))
+      (should (equal (tf-we-text 1) (concat tf-we-done tf-we-draft)))
+      (should (traceforge-edit-batch-replay 'undo))
+      (should (equal (tf-we-text 0) tf-we-original))
+      (should (equal (tf-we-text 1) (concat tf-we-original tf-we-draft)))
+      (should (traceforge-edit-batch-replay 'redo))
+      (should (equal (tf-we-text 0) tf-we-done))
+      (should (equal (tf-we-text 1) (concat tf-we-done tf-we-draft)))
+      (dolist (n '(0 1))
+        (should (buffer-modified-p (tf-we-tab n)))
+        (with-temp-buffer
+          (insert-file-contents (tf-we-path n))
+          (should (equal (buffer-string) tf-we-original)))))))
+
+(ert-deftest tf-we-choice-peer ()
+  "只改其他文件，無關分頁的草稿不妨礙套用。"
+  (tf-we-test
+    (let ((item (tf-we-choice (tf-we-work 1) (tf-we-open 1) (tf-we-open 2))))
+      (tf-we-choice-wait item)
+      (with-current-buffer (tf-we-tab 2) (insert tf-we-draft))
+      (tf-we-pass)
+      (tf-we-counts 1 1)
+      (should (equal (traceforge-source-edit-changed item) (list (tf-we-path 1))))
+      (should (equal (tf-we-text 1) tf-we-done))
+      (should-not (buffer-modified-p tf-we-source)))))
+
+(ert-deftest tf-we-choice-noop ()
+  "以原文取代原文的來源不計入結果。"
+  (tf-we-test
+    (let* ((doc (tf-we-document 0 (tf-we-edit "舊名")))
+           (item (tf-we-choice (list :documentChanges (vector doc (tf-we-document 1))) (tf-we-open 1))))
+      (tf-we-choice-wait item)
+      (tf-we-pass)
+      (tf-we-counts 1 1)
+      (should (equal (traceforge-source-edit-changed item) (list (tf-we-path 1)))))))
+
+(ert-deftest tf-we-choice-zero ()
+  "全部是原文時清單為空。"
+  (tf-we-test
+    (let* ((doc (tf-we-document 1 (tf-we-edit "舊名")))
+           (item (tf-we-choice (list :documentChanges (vector doc)) (tf-we-open 1))))
+      (tf-we-choice-wait item)
+      (tf-we-pass)
+      (tf-we-counts 0 0)
+      (should-not (traceforge-source-edit-changed item)))))
+
+(defmacro tf-we-choice-stale (name before after)
+  "以 NAME 驗證檢查前 BEFORE 或等候中 AFTER 失效。"
+  `(ert-deftest ,(intern (format "tf-we-choice-%s" name)) ()
+     (tf-we-test
+       (let* ((peer (tf-we-open 1))
+              (item (tf-we-choice (tf-we-work 0 1) peer)))
+         ,(if before `(tf-we-local-fail-before item (lambda () ,before))
+            `(progn (tf-we-choice-wait item) ,after (tf-we-pass)))
+         (tf-we-failed (tf-we-path 1))
+         (should-not (traceforge-source-edit-changed item))
+         (should (equal (tf-we-text 0) tf-we-original))
+         (when (buffer-live-p peer) (should (equal (tf-we-text 1) tf-we-original)))))))
+
+(defun tf-we-local-fail-before (item invalidate)
+  "執行 INVALIDATE 使 ITEM 在路徑檢查之前失效。"
+  (funcall invalidate)
+  (tf-we-apply item)
+  (should-not tf-we-checks))
+
+(tf-we-choice-stale before-version (with-current-buffer peer (cl-incf eglot--docver)) nil)
+(tf-we-choice-stale before-service (with-current-buffer peer (setq tf-we-managed nil)) nil)
+(tf-we-choice-stale after-version nil (with-current-buffer peer (cl-incf eglot--docver)))
+(tf-we-choice-stale after-service nil (with-current-buffer peer (setq tf-we-managed (list t))))
+(tf-we-choice-stale readonly nil (with-current-buffer peer (setq buffer-read-only t)))
+(tf-we-choice-stale disk nil (set-file-times (tf-we-path 1) (seconds-to-time 1100000000)))
+(tf-we-choice-stale closed nil (traceforge-workbench-close peer))
+
+(ert-deftest tf-we-choice-source-version ()
+  "來源不在修改清單中，仍須核對版本。"
+  (tf-we-test
+    (tf-we-choice-wait (tf-we-choice (tf-we-work 1) (tf-we-open 1)))
+    (cl-incf eglot--docver)
+    (tf-we-pass)
+    (tf-we-failed)
+    (should (equal (tf-we-text 1) tf-we-original))))
+
+(ert-deftest tf-we-choice-guard ()
+  "在原分頁執行核對函式，拒絕取消和重入，核對報錯則拒絕整批。"
+  (tf-we-test
+    (let ((item (tf-we-choice (tf-we-work 1) (tf-we-open 1))) called)
+      (setf (traceforge-source-edit-guard item)
+            (lambda ()
+              (should (eq (current-buffer) tf-we-source))
+              (should-not (traceforge-workspace-edit-cancel tf-we-scope))
+              (should-error (tf-we-apply item) :type 'user-error)
+              (setq called t)
+              (user-error "%s" tf-we-error)))
+      (tf-we-choice-wait item)
+      (should-not called)
+      (tf-we-pass)
+      (tf-we-failed tf-we-error)
+      (should called)
+      (should (equal (tf-we-text 1) tf-we-original)))))
+
+(ert-deftest tf-we-choice-guard-write ()
+  "核對函式加入的草稿必須保留，放棄原建議。"
+  (tf-we-test
+    (let ((item (tf-we-choice (tf-we-work 0 1) (tf-we-open 1))))
+      (setf (traceforge-source-edit-guard item)
+            (lambda () (with-current-buffer (tf-we-tab 1) (goto-char (point-max)) (insert tf-we-draft))))
+      (tf-we-choice-wait item)
+      (tf-we-pass)
+      (tf-we-failed (tf-we-path 1))
+      (should (equal (tf-we-text 0) tf-we-original))
+      (should (equal (tf-we-text 1) (concat tf-we-original tf-we-draft))))))
+
+(ert-deftest tf-we-choice-sync-failure ()
+  "同步拒絕路徑時立即交付失敗。"
+  (tf-we-test
+    (cl-letf (((symbol-function 'traceforge-edit-paths-check)
+               (lambda (_files cb) (funcall cb nil tf-we-refused) nil)))
+      (tf-we-unchanged (tf-we-choice (tf-we-work 0 1) (tf-we-open 1)) tf-we-refused))
+    (should (equal (tf-we-text 1) tf-we-original))))
+
+(ert-deftest tf-we-choice-refused ()
+  "路徑檢查拒絕後不理會遲到的成功通知。"
+  (tf-we-test
+    (tf-we-choice-wait (tf-we-choice (tf-we-work 0 1) (tf-we-open 1)))
+    (funcall (cdar tf-we-checks) nil tf-we-refused)
+    (tf-we-pass)
+    (tf-we-failed tf-we-refused)
+    (should (equal (tf-we-text 0) tf-we-original))
+    (should (equal (tf-we-text 1) tf-we-original))))
+
+(defmacro tf-we-choice-interrupt (name action)
+  "以 NAME 驗證 ACTION 中斷路徑檢查與遲到回覆。"
+  `(ert-deftest ,(intern (format "tf-we-choice-%s" name)) ()
+     (tf-we-test
+       (let ((item (tf-we-choice (tf-we-work 0 1) (tf-we-open 1))))
+         (tf-we-choice-wait item)
+         ,action
+         (should (equal tf-we-canceled tf-we-checks))
+         (should-error (traceforge-edit-targets-verify tf-we-scope) :type 'user-error)
+         (tf-we-pass)
+         ,(if (eq name 'cancel) '(should-not tf-we-results) '(tf-we-failed))
+         (should-not (traceforge-source-edit-changed item))
+         (should (equal (tf-we-text 0) tf-we-original))
+         (should (equal (tf-we-text 1) tf-we-original))))))
+
+(tf-we-choice-interrupt cancel (should (traceforge-workspace-edit-cancel tf-we-scope)))
+(tf-we-choice-interrupt stop (traceforge-workbench-stop))
+(tf-we-choice-interrupt trust (progn (setq tf-we-trust nil) (run-hooks 'traceforge-trust-ui-session-hook)))
+(tf-we-choice-interrupt point (progn (forward-char) (run-hooks 'post-command-hook)))
+
 (defun tf-we-run ()
   "在原生視窗驗證語言服務編輯。"
   (prefer-coding-system 'utf-8)

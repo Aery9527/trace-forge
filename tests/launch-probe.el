@@ -55,6 +55,7 @@
                            (featurep 'traceforge-run-view)
                            (featurep 'traceforge-run-go)
                            (featurep 'traceforge-run-java)
+                           (featurep 'traceforge-run-gradle)
                            (featurep 'traceforge-maven-paths)
                            (featurep 'traceforge-maven-requests)
                            (featurep 'traceforge-maven-prepare)

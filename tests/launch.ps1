@@ -63,6 +63,8 @@ function Initialize-LaunchFixture {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-go.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-java.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-gradle.el') -Destination "$temp/lisp"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run.gradle') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-paths.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-requests.el') -Destination "$temp/lisp"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-maven-prepare.el') -Destination "$temp/lisp"
@@ -406,12 +408,12 @@ function Assert-RunEntry($View, [bool]$Custom) {
     Assert-SamePath $run.source (Join-Path $temp 'lisp')
 }
 
-Test-LaunchCase '安全預覽保留 Run 預設鍵，延後載入介面、主控台、Python、Go 與 Java 設定' {
+Test-LaunchCase '安全預覽保留 Run 預設鍵，延後載入介面、主控台、Python、Go、純 Java、Maven 與 Gradle 模組' {
     Assert-RunEntry (Read-LaunchWindow $fromFile) $false
     Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoPlugins')) $false
     Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoLsp')) $false
 }
-Test-LaunchCase '信任專案後還原 Run 工具窗個人鍵位，不自動執行' {
+Test-LaunchCase '信任專案後還原 Run 工具窗個人鍵位，延後載入執行模組' {
     $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateRunToolWindow","C-k C-r"]]]]]}'
     try {
         Set-LaunchChoice $workspace 'trusted'

@@ -674,6 +674,11 @@
   (should (equal (traceforge-actions-name "RenameElement") "Rename…"))
   (should (equal (traceforge-actions-key-name "S-<f6>") "Shift+F6")))
 
+(ert-deftest tf-actions-quick-fix-name ()
+  "快速修正使用本機 IDE 的動作名稱和 Windows 鍵位。"
+  (should (equal (traceforge-actions-name "ShowIntentionActions") "Show Context Actions"))
+  (should (equal (traceforge-actions-key-name "M-<return>") "Alt+Enter")))
+
 (ert-deftest tf-actions-code-names ()
   "用法、實作和型別宣告的完整名稱與鍵位標籤。"
   (dolist (entry '(("ShowUsages" "Show Usages" "C-M-<f7>" "Ctrl+Alt+F7")

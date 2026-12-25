@@ -32,6 +32,7 @@
 
 (defconst traceforge-code--commands
   `((,traceforge-code--tool-id traceforge-code-problems :keys ("M-6"))
+    ("ShowIntentionActions" traceforge-code-quick-fix :context editor :keys ("M-<return>"))
     ("RenameElement" traceforge-code-rename :context editor :keys ("S-<f6>"))
     ("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
     ("QuickJavaDoc" traceforge-code-documentation :context editor :keys ("C-q" "M-<mouse-2>"))
@@ -76,6 +77,9 @@
 
 (defvar traceforge-code--tip-timer nil "目前浮動提示釋放 Esc 的計時器。")
 
+(declare-function traceforge-quick-fix-active-p "traceforge-quick-fix" ())
+(declare-function traceforge-quick-fix-cancel "traceforge-quick-fix" ())
+(declare-function traceforge-quick-fix-start "traceforge-quick-fix" ())
 (declare-function traceforge-rename-active-p "traceforge-rename" ())
 (declare-function traceforge-rename-cancel "traceforge-rename" ())
 (declare-function traceforge-rename-start "traceforge-rename" ())
@@ -85,11 +89,16 @@
   "是否有改名操作需要優先取消。"
   (and (featurep 'traceforge-rename) (traceforge-rename-active-p)))
 
+(defun traceforge-code--fixing-p ()
+  "是否有快速修正需要優先取消。"
+  (and (featurep 'traceforge-quick-fix) (traceforge-quick-fix-active-p)))
+
 (defun traceforge-code--escape (command)
-  "在中央編輯區優先取消改名，再關閉提示，最後才用 COMMAND 取消查詢。"
+  "在中央編輯區優先取消改名或快速修正，再關閉提示，最後才用 COMMAND 取消查詢。"
   (when (eq (selected-window) (traceforge-workbench-editor-window))
     (cond
      ((traceforge-code--renaming-p) #'traceforge-rename-cancel)
+     ((traceforge-code--fixing-p) #'traceforge-quick-fix-cancel)
      (traceforge-code--tip-timer #'traceforge-code--dismiss)
      ((or (traceforge-lsp-query-active-p) (traceforge-find-window-external-p)) command))))
 
@@ -266,25 +275,39 @@
     (setq traceforge-code--auto-timer (run-at-time 0.12 nil #'traceforge-code--auto state))
     (add-hook 'pre-command-hook #'traceforge-code--clear-auto)))
 
-(defun traceforge-code-rename ()
-  "在編輯區重新命名符號。"
-  (interactive)
+(defun traceforge-code--prepare-edit ()
+  "確認編輯服務就緒，依序載入共用模組。"
   (unless traceforge-code-mode (user-error "尚未啟用程式導覽"))
   (let ((service (traceforge-lsp-server)))
     (when (stringp service) (user-error "%s" service)))
   (dolist (feature '(traceforge-edit-batch traceforge-edit-response traceforge-edit-paths
                      traceforge-edit-targets traceforge-workspace-edit))
-    (traceforge-code--load feature))
+    (traceforge-code--load feature)))
+
+(defun traceforge-code--start-edit (start active)
+  "清除舊提示後呼叫 START，依 ACTIVE 判斷是否在來源分頁安裝取消鍵。"
+  (traceforge-code--hide)
+  (setq traceforge-code--waiting-for-find nil)
+  (let ((source (current-buffer)))
+    (funcall start)
+    (when (and (buffer-live-p source) (funcall active))
+      (with-current-buffer source (traceforge-code--watch)))))
+
+(defun traceforge-code-quick-fix ()
+  "在編輯區選取目前位置的快速修正。"
+  (interactive)
+  (traceforge-code--prepare-edit)
+  (traceforge-code--load 'traceforge-quick-fix)
+  (traceforge-code--start-edit #'traceforge-quick-fix-start #'traceforge-code--fixing-p))
+
+(defun traceforge-code-rename ()
+  "在編輯區重新命名符號。"
+  (interactive)
+  (traceforge-code--prepare-edit)
   (when (and (eq major-mode 'java-mode) (not (traceforge-java-lsp-import-status)))
     (traceforge-code--load 'traceforge-java-coverage))
   (traceforge-code--load 'traceforge-rename)
-  (traceforge-code--hide)
-  (setq traceforge-code--waiting-for-find nil)
-  ;; 改名欄有自己的區域鍵位表，須在來源分頁安裝編輯階段的 Esc。
-  (let ((source (current-buffer)))
-    (traceforge-rename-start)
-    (when (and (buffer-live-p source) (traceforge-code--renaming-p))
-      (with-current-buffer source (traceforge-code--watch)))))
+  (traceforge-code--start-edit #'traceforge-rename-start #'traceforge-code--renaming-p))
 
 (defun traceforge-code-complete ()
   "在編輯區啟動基本補全。"
@@ -327,6 +350,7 @@
     (traceforge-workbench-unregister-bottom traceforge-code--tool-id))
   (when traceforge-code--installed
     (when (traceforge-code--renaming-p) (traceforge-rename-cancel))
+    (when (traceforge-code--fixing-p) (traceforge-quick-fix-cancel))
     (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)
     (traceforge-lsp-query-cancel)

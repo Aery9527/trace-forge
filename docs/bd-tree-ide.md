@@ -42,7 +42,7 @@
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。
     - [程式碼補全](../lisp/sd-leaf-completion.md): 在受信任的編輯分頁取得、選擇及套用語言服務的候選項目。
     - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
-    - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
+    - [程式開發](../lisp/sd-leaf-code.md): 提供符號重新命名、快速修正、基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [編輯路徑檢查](../lisp/sd-leaf-edit-paths.md): 一次檢查所有編輯目標的本機路徑及信任範圍，攔下不合格的文件。
     - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
     - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
@@ -89,7 +89,7 @@
 | ReformatCode | Ctrl+Alt+L | 全檔與選段 | 全檔 | 未宣告 |
 | OptimizeImports | Ctrl+Alt+O | 回傳待解析動作 | 回傳文字修改 | 宣告，範例未回傳動作 |
 
-表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名，其餘三項尚未接入工作台。
+表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名與快速修正。格式化和整理匯入尚未接入工作台。
 
 預期由同一動作接收快捷鍵、搜尋與選單操作。依現有連線決定能否提供建議，缺少能力或沒有適用結果時提示原因。操作須保留未儲存內容，跨檔修改須整批成功，並提供一起復原的入口。拒絕服務主動要求改檔、執行命令或變更檔案結構。
 
@@ -109,7 +109,7 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
-    Action -. 編輯區 Alt+Enter .-> Fix[快速修正]
+    Action -->|編輯區 Alt+Enter| Fix[快速修正]
     Fix -->|查詢與解析| Service
     Fix -->|修正清單| UI
     Fix -->|選定的來源修改| Edit

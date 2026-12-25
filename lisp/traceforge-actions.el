@@ -59,6 +59,7 @@
     ("ToggleFindInSelection" . "Search in Selection Only")
     ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
     ("GotoClass" . "Go to Class…") ("GotoFile" . "Go to File…")
+    ("ShowIntentionActions" . "Show Context Actions")
     ("RenameElement" . "Rename…")
     ("CodeCompletion" . "Basic")
     ("QuickJavaDoc" . "Quick Documentation")

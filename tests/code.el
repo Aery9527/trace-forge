@@ -136,10 +136,10 @@
       (should (equal maps emulation-mode-map-alists)))))
 
 (defconst tf-code-rename-id "RenameElement" "工作台的符號改名動作。")
-(defconst tf-code-rename-deps
+(defconst tf-code-edit-deps
   '(traceforge-edit-batch traceforge-edit-response traceforge-edit-paths
     traceforge-edit-targets traceforge-workspace-edit)
-  "在改名模組之前載入的共用功能。")
+  "在改名或快速修正模組之前載入的共用功能。")
 
 (ert-deftest tf-code-rename-keys ()
   "預設和個人方案在編輯區提供改名，允許解綁、改綁與停用。"
@@ -197,7 +197,7 @@
                    (lambda () (should (eq major-mode 'java-mode)) status))
                   ((symbol-function 'traceforge-rename-start) (lambda () (push 'start loaded))))
           (traceforge-code-rename)
-          (should (equal (nreverse loaded) (append tf-code-rename-deps extra '(traceforge-rename start)))))))))
+          (should (equal (nreverse loaded) (append tf-code-edit-deps extra '(traceforge-rename start)))))))))
 
 (defmacro tf-code-renaming (&rest body)
   "模擬正在等待編輯回覆，記錄 BODY 執行時的取消順序。"
@@ -231,6 +231,176 @@
     (tf-code-renaming
       (traceforge-code-mode -1)
       (should (equal (nreverse cancelled) '(rename query))))))
+
+(defconst tf-code-fix-id "ShowIntentionActions" "工作台的快速修正動作。")
+
+(ert-deftest tf-code-fix-keys ()
+  "預設和個人方案在編輯區提供快速修正，允許解綁、改綁與停用。"
+  (tf-code
+    (let ((id tf-code-fix-id) (key "M-<return>"))
+      (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor))
+      (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+        (traceforge-actions-select profile)
+        (should (equal (traceforge-actions-keys id) (list key)))
+        (should (eq (key-binding (kbd key)) #'traceforge-code-quick-fix)))
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind id nil)
+      (should-not (eq (key-binding (kbd key)) #'traceforge-code-quick-fix))
+      (traceforge-actions-bind id '("C-k C-j"))
+      (should (eq (key-binding (kbd "C-k C-j")) #'traceforge-code-quick-fix))
+      (traceforge-code-mode -1)
+      (should-not (assoc id (traceforge-actions-catalog)))
+      (should-error (traceforge-code-quick-fix) :type 'user-error))))
+
+(ert-deftest tf-code-fix-blocked ()
+  "服務未就緒時不載入快速修正工具。"
+  (tf-code
+    (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing))
+              ((symbol-function 'traceforge-code--load) (lambda (_) (ert-fail "提前載入"))))
+      (should (equal (cadr (should-error (traceforge-code-quick-fix) :type 'user-error)) tf-code-missing)))))
+
+(ert-deftest tf-code-fix-dispatch ()
+  "鍵盤與動作搜尋都交付目前分頁，且不再等待先前的 Find Usages。"
+  (tf-code
+    (let ((traceforge-code--waiting-for-find t) calls)
+      (traceforge-search-mode 1)
+      (cl-letf (((symbol-function 'traceforge-code--load) #'ignore)
+                ((symbol-function 'traceforge-quick-fix-start)
+                 (lambda () (push (selected-window) calls))))
+        (execute-kbd-macro (kbd "M-<return>"))
+        (should-not traceforge-code--waiting-for-find)
+        (execute-kbd-macro (kbd "C-S-a"))
+        (erase-buffer)
+        (insert "Show Context Actions")
+        (let ((until (+ (float-time) 5)))
+          (while (and traceforge-search--timer (< (float-time) until))
+            (read-event nil nil 0.02)))
+        (execute-kbd-macro [return])
+        (should (equal calls (make-list 2 (traceforge-workbench-editor-window))))))))
+
+(ert-deftest tf-code-fix-load ()
+  "首次進入只載入共用編輯與快速修正，Java 不查建置匯入狀態。"
+  (tf-code
+    (dolist (major-mode '(go-mode python-mode java-mode))
+      (let (loaded)
+        (cl-letf (((symbol-function 'traceforge-code--load) (lambda (name) (push name loaded)))
+                  ((symbol-function 'traceforge-java-lsp-import-status) (lambda () (ert-fail "查詢匯入狀態")))
+                  ((symbol-function 'traceforge-quick-fix-start) (lambda () (push 'start loaded))))
+          (traceforge-code-quick-fix)
+          (should (equal (nreverse loaded) (append tf-code-edit-deps '(traceforge-quick-fix start)))))))))
+
+(defmacro tf-code-fixing (&rest body)
+  "模擬正在等待編輯回覆，記錄 BODY 執行時的取消順序。"
+  (declare (indent 0))
+  `(let ((active t) cancelled)
+     (cl-letf (((symbol-function 'traceforge-code--load) #'ignore)
+               ((symbol-function 'traceforge-quick-fix-start) #'ignore)
+               ((symbol-function 'traceforge-quick-fix-active-p) (lambda () active))
+               ((symbol-function 'traceforge-quick-fix-cancel)
+                (lambda () (interactive) (setq active nil) (push 'fix cancelled)))
+               ((symbol-function 'traceforge-lsp-query-active-p) (lambda () t))
+               ((symbol-function 'traceforge-lsp-query-cancel) (lambda () (push 'query cancelled))))
+       (cl-progv '(features) (list (cons 'traceforge-quick-fix features))
+         (traceforge-code-quick-fix)
+         ,@body))))
+
+(ert-deftest tf-code-fix-escape ()
+  "編輯區 Esc 優先取消快速修正，再依序處理提示與一般查詢。"
+  (tf-code
+    (tf-code-fixing
+      (let ((traceforge-code--tip-timer t))
+        (should (eq (key-binding [escape]) #'traceforge-quick-fix-cancel))
+        (execute-kbd-macro [escape])
+        (should (equal cancelled '(fix)))
+        (should (eq (key-binding [escape]) #'traceforge-code--dismiss)))
+      (should (eq (key-binding [escape]) #'traceforge-code--cancel)))))
+
+(ert-deftest tf-code-fix-disable ()
+  "停用模式先取消快速修正，再清理一般查詢。"
+  (tf-code
+    (tf-code-fixing
+      (traceforge-code-mode -1)
+      (should (equal (nreverse cancelled) '(fix query))))))
+
+(defun tf-code-fix-select (mouse)
+  "透過 MOUSE 拖曳或 Shift 加方向鍵建立選區。"
+  (goto-char (point-max))
+  (insert "unsaved")
+  (goto-char 1)
+  (redisplay t)
+  (if mouse
+      (mouse-set-region (list 'drag-mouse-1
+                              (list (selected-window) 1 '(0 . 0) 0)
+                              (list (selected-window) 3 '(20 . 0) 0)))
+    (execute-kbd-macro (kbd "S-<right> S-<right>")))
+  (should (use-region-p))
+  (should (= (region-beginning) 1))
+  (should (= (region-end) 3)))
+
+(defun tf-code-fix-state ()
+  "核對來源游標、選區與未儲存內容。"
+  (list (point) (and (use-region-p) (mark)) (buffer-chars-modified-tick)
+        (buffer-modified-p) (buffer-string)))
+
+(defun tf-code-fix-region (mouse)
+  "驗證快捷鍵交付 MOUSE 或鍵盤選區時保留完整編輯狀態。"
+  (tf-code-fix-select mouse)
+  (let ((before (tf-code-fix-state)) received)
+    (cl-letf (((symbol-function 'traceforge-code--load) #'ignore)
+              ((symbol-function 'traceforge-quick-fix-start)
+               (lambda () (setq received (tf-code-fix-state)))))
+      (execute-kbd-macro (kbd "M-<return>"))
+      (should (equal before received))
+      (should (equal before (tf-code-fix-state))))))
+
+(ert-deftest tf-code-fix-shift ()
+  "以 Shift 加方向鍵建立的選區交給快速修正。"
+  (tf-code (tf-code-fix-region nil)))
+
+(ert-deftest tf-code-fix-mouse ()
+  "以滑鼠拖曳建立的選區交給快速修正。"
+  (tf-code (tf-code-fix-region t)))
+
+(defun tf-code-fix-real (mouse)
+  "以 MOUSE 或鍵盤選區送出實際查詢，回覆前收到的 Enter 只確認一次。"
+  (tf-code-fix-select mouse)
+  (let* ((traceforge-lsp-directory (file-name-directory (locate-library "traceforge-code")))
+         (source (current-buffer)) (before (buffer-string))
+         (uri (intern (concat ":" (eglot-path-to-uri buffer-file-name))))
+         (range '(:start (:line 0 :character 0) :end (:line 0 :character 2)))
+         (changes (list uri (vector (list :range range :newText "OK"))))
+         (response (vector (list :title "Fix" :kind "quickfix" :edit (list :changes changes))))
+         (unread-command-events nil) timer requested)
+    (setq-local eglot--docver 0 eglot-current-linepos-function #'eglot-utf-16-linepos
+                eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos)
+    (cl-letf (((symbol-function 'jsonrpc-async-request)
+               (lambda (_server method params &rest options)
+                 (push (list method (plist-get params :range)) requested)
+                 (setq unread-command-events '(return)
+                       timer (run-at-time 0.04 nil (plist-get options :success-fn) response))
+                 '(1))))
+      (unwind-protect
+          (progn
+            (should (eq (key-binding [M-return]) #'traceforge-code-quick-fix))
+            (execute-kbd-macro [M-return])
+            (should (equal requested (list (list :textDocument/codeAction range))))
+            (when unread-command-events
+              (let ((events (vconcat unread-command-events)))
+                (setq unread-command-events nil)
+                (execute-kbd-macro events)))
+            (should (eq (window-buffer) source))
+            (should (buffer-modified-p))
+            (should (equal (buffer-string) (concat "OK" (substring before 2)))))
+        (when timer (cancel-timer timer))
+        (when (featurep 'traceforge-quick-fix) (traceforge-quick-fix-cancel))))))
+
+(ert-deftest tf-code-fix-apply-shift ()
+  "Alt+Enter 後立即確認，套用鍵盤選區的建議。"
+  (tf-code (tf-code-fix-real nil)))
+
+(ert-deftest tf-code-fix-apply-mouse ()
+  "Alt+Enter 後立即確認，套用滑鼠選區的建議。"
+  (tf-code (tf-code-fix-real t)))
 
 (defconst tf-code-completion "CodeCompletion" "基本補全動作。")
 (defconst tf-code-personal "M-," "IDEA 和 GoLand 個人方案的基本補全按鍵。")

@@ -45,7 +45,10 @@
     - [程式開發](../lisp/sd-leaf-code.md): 提供基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [編輯路徑檢查](../lisp/sd-leaf-edit-paths.md): 一次檢查所有編輯目標的本機路徑及信任範圍，攔下不合格的文件。
     - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
-    - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對服務、文件版本及修改範圍，將有效的文字建議交給編輯器。
+    - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
+    - [背景目標準備](../lisp/sd-leaf-edit-targets.md): 核對目標路徑，等待背景分頁加入原服務，清理暫開分頁。
+    - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 協調查詢與重查，最後確認路徑與文件狀態，交付整批編輯。
+    - [純 Java 來源目錄涵蓋](../lisp/sd-leaf-java-coverage.md) (planned): 核對可能含有舊名稱的 Java 檔案是否都在服務已知的來源目錄內。
     - [符號重新命名](../lisp/sd-leaf-rename.md) (planned): 在游標處更改名稱，更新服務辨識的用法。
     - [快速修正](../lisp/sd-leaf-quick-fix.md) (planned): 列出目前位置可用的修正，套用選取的文字修改。
     - [程式碼格式化](../lisp/sd-leaf-reformat.md) (planned): 依選取範圍向服務要求格式化。
@@ -104,10 +107,19 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
-    Service -->|預期回傳文字建議| Review["edit.#lt;validation#gt;"]
-    Review -->|預期在開檔與套用前核對| Paths["workspace.#lt;paths#gt;"]
-    Paths -->|回報不合格檔案| Review
-    Review -->|全部通過| Batch["edit.#lt;batch#gt;"]
+    Action -->|預計在純 Java 改名前檢查| Coverage[純 Java 來源目錄涵蓋]
+    Coverage -->|預計查詢來源目錄| Service
+    Coverage -->|預計補入缺少的來源目錄| Targets[背景目標準備]
+    Coverage -->|已涵蓋| Edit[語言服務編輯]
+    Service -->|預計回傳文字建議| Edit
+    Edit -->|解析與換算| Review[編輯回應驗證]
+    Review -->|目標或已核對的修改| Edit
+    Edit -->|需要開檔再重查| Targets
+    Targets -->|開檔前| Paths["workspace.#lt;paths#gt;"]
+    Targets -->|要求原服務核准| Service
+    Edit -->|已核准後重查一次| Service
+    Edit -->|套用前| Paths
+    Edit -->|全部通過| Batch["edit.#lt;batch#gt;"]
     Batch -->|整批結果| UI
     Action -->|依工作區分派| Build[Java 建置專案操作]
     Build -->|核對或授權 Maven 或 Gradle| Check[Java 工作區檢查]

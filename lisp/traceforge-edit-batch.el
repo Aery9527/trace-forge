@@ -274,6 +274,20 @@ FINISH 若非 nil，接受變更時以 ACTION 的結果完成歷史更新。"
           (user-error "%s 內容不同，請先核對" file)))))
     buf))
 
+(defun traceforge-edit-batch-preview (document)
+  "核對 DOCUMENT，在副本套用修改並回傳不含屬性的全文。"
+  (let* ((plan (traceforge-edit-batch--plan (list document)))
+         (text (with-current-buffer (traceforge-batch-document-buffer document)
+                 (save-restriction
+                   (widen)
+                   (buffer-substring-no-properties (point-min) (point-max))))))
+    (if (null plan) text
+      (with-temp-buffer
+        (let ((inhibit-modification-hooks t))
+          (insert text)
+          (traceforge-edit-batch--replace (cdar plan))
+          (buffer-substring-no-properties (point-min) (point-max)))))))
+
 (defun traceforge-edit-batch-apply (documents)
   "整批套用 DOCUMENTS，回傳 (修改文件數 . 修改範圍數)。
 每份文件為已核准的 `traceforge-batch-document'。"

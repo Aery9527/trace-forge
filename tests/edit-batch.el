@@ -130,6 +130,111 @@
   "回傳 COUNT 筆修改後的完整文字。"
   (concat (make-string (- count 4) ?x) "一二c\n甲😀丁\n!"))
 
+(ert-deftest tf-batch-preview-order ()
+  "預覽亂序修改、同位插入與取代，原文及新文字的屬性都不帶入。"
+  (tf-batch-test
+    (put-text-property 2 3 'face 'bold)
+    (let* ((doc (tf-batch-doc a '(9 9 "" "尾") '(6 7 "😀" "字") '(1 2 "a" "甲")
+                              (list 1 1 "" (propertize "先" 'face 'italic)) '(1 1 "" "後")))
+           (preview (traceforge-edit-batch-preview doc)))
+      (should (equal-including-properties preview "先後甲bc\n甲字丁\n尾"))
+      (should (equal '(1 . 5) (traceforge-edit-batch-apply (list doc))))
+      (should (equal preview (tf-batch-text a))))))
+
+(ert-deftest tf-batch-preview-narrow ()
+  "讀取未儲存的全文，保留縮限、選區、原文、修改序號及歷史。"
+  (tf-batch-test
+    (goto-char (point-max))
+    (insert "草稿")
+    (narrow-to-region 2 6)
+    (goto-char 3)
+    (push-mark 5 t t)
+    (let ((state (tf-batch-view (list a))) (tick (buffer-modified-tick))
+          (doc (tf-batch-doc a '(1 2 "a" "A") '(10 11 "稿" "圖"))))
+      (with-current-buffer b
+        (should (equal "Abc\n甲😀丁\n草圖" (traceforge-edit-batch-preview doc)))
+        (should (eq (current-buffer) b)))
+      (should (equal state (tf-batch-view (list a))))
+      (should (equal (list (point-min) (point-max)) '(2 6)))
+      (should (= tick (buffer-modified-tick)))
+      (should (equal (tf-batch-text a) "abc\n甲😀丁\n草稿")))))
+
+(ert-deftest tf-batch-preview-unchanged ()
+  "無修改和相同文字都傳回無屬性原文，預覽不占用整批操作。"
+  (tf-batch-test
+    (put-text-property 1 2 'face 'italic)
+    (let ((state (tf-batch-view (list a))))
+      (dolist (doc (list (tf-batch-doc a) (tf-batch-doc a '(1 2 "a" "a"))))
+        (should (equal-including-properties "abc\n甲😀丁\n" (traceforge-edit-batch-preview doc))))
+      (should-not traceforge-edit-batch--busy)
+      (should (equal state (tf-batch-view (list a)))))))
+
+(ert-deftest tf-batch-preview-limit ()
+  "跨過合併門檻的前後都不觸發全域與來源掛鉤，結果與實際套用相同。"
+  (dolist (count '(31 32))
+    (tf-batch-test
+      (let ((doc (tf-batch-many a count)) (calls 0) preview
+            (before (default-value 'before-change-functions))
+            (after (default-value 'after-change-functions)))
+        (add-hook 'before-change-functions (lambda (&rest _) (cl-incf calls)) nil t)
+        (add-hook 'after-change-functions (lambda (&rest _) (cl-incf calls)) nil t)
+        (unwind-protect
+            (progn
+              (set-default 'before-change-functions (cons (lambda (&rest _) (cl-incf calls)) before))
+              (set-default 'after-change-functions (cons (lambda (&rest _) (cl-incf calls)) after))
+              (setq preview (traceforge-edit-batch-preview doc)))
+          (set-default 'before-change-functions before)
+          (set-default 'after-change-functions after))
+        (should (zerop calls))
+        (should (equal-including-properties (tf-batch-many-text count) preview))
+        (traceforge-edit-batch-apply (list doc))
+        (should (> calls 0))
+        (should (equal preview (tf-batch-text a)))))))
+
+(ert-deftest tf-batch-preview-reject ()
+  "只收單份文件。重疊、原文不符或唯讀時拒絕。"
+  (tf-batch-test
+    (let ((state (tf-batch-view (list a))))
+      (dolist (bad (list (list (tf-batch-doc a)) (tf-batch-doc a '(1 2 "b" "B"))
+                         (tf-batch-doc a '(1 3 "ab" "x") '(2 3 "b" "y"))))
+        (should-error (traceforge-edit-batch-preview bad) :type 'user-error))
+      (let ((buffer-read-only t))
+        (should-error (traceforge-edit-batch-preview (tf-batch-doc a)) :type 'user-error))
+      (should (equal state (tf-batch-view (list a)))))))
+
+(ert-deftest tf-batch-preview-recheck ()
+  "預覽後另有輸入，舊文件不能再預覽或直接套用。"
+  (tf-batch-test
+    (let ((doc (tf-batch-doc a '(1 2 "a" "A"))))
+      (should (string-prefix-p "A" (traceforge-edit-batch-preview doc)))
+      (goto-char (point-max))
+      (insert "新")
+      (let ((state (tf-batch-view (list a))))
+        (should-error (traceforge-edit-batch-preview doc) :type 'user-error)
+        (should-error (traceforge-edit-batch-apply (list doc)) :type 'user-error)
+        (should (equal state (tf-batch-view (list a))))))))
+
+(ert-deftest tf-batch-preview-interrupt ()
+  "副本寫入中斷時釋放副本，保留來源，傳回原本的錯誤或中止。"
+  (dolist (kind '(error quit))
+    (tf-batch-test
+      (let ((state (tf-batch-view (list a))) temp caught)
+        (cl-letf (((symbol-function 'traceforge-edit-batch--replace)
+                   (lambda (_)
+                     (setq temp (current-buffer))
+                     (should-not (memq temp (list a b c)))
+                     (should (eq buffer-undo-list t))
+                     (should-not traceforge-edit-batch--busy)
+                     (insert "部分修改")
+                     (signal kind '("中斷")))))
+          (condition-case err
+              (traceforge-edit-batch-preview (tf-batch-doc a '(1 2 "a" "字")))
+            ((error quit) (setq caught err))))
+        (should (equal caught (list kind "中斷")))
+        (should (bufferp temp))
+        (should-not (buffer-live-p temp))
+        (should (equal state (tf-batch-view (list a))))))))
+
 (ert-deftest tf-batch-combined-limit ()
   "只計入實際修改，31 筆即使加上一筆未變動的修改也不合併。"
   (tf-batch-test

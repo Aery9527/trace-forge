@@ -46,7 +46,7 @@ flowchart LR
 
 1. Ctrl+C 有選取範圍時複製純文字，否則送中斷。Ctrl+Insert 只複製，沒有選取時不動作。Ctrl+V 和 Shift+Insert 貼上剪貼簿文字，沒有文字時不動作。複製後、送出按鍵或貼上前取消選取。此四鍵固定，個人方案用作單鍵或前綴時在終端內無效。滑鼠可選取文字，滾輪可回看歷史。中鍵和右鍵不動作，未提供右鍵選單。
 2. `CloseContent` 的鍵位要求關閉目前終端。預設 Ctrl+F4。只有此處的按鍵改變用途，選單及動作搜尋的 Close Tab 仍操作中央檔案。
-3. 保留已註冊的 Terminal、Project、Find 和 Problems 切換、Hide Active Tool Window、Find in Files、Go to Class、Go to File、Go to Symbol、Find Action 及 Settings。以動作識別碼取得目前鍵位，含多鍵組合，解除綁定後不沿用舊鍵。Alt+F4 保留系統關窗功能。
+3. 保留已註冊的 Terminal、Project、Find、Run 和 Problems 切換、Hide Active Tool Window、Find in Files、Go to Class、Go to File、Go to Symbol、Find Action 及 Settings。以動作識別碼取得目前鍵位，含多鍵組合，解除綁定後不沿用舊鍵。Run、RunClass、Stop、Rerun 本身不保留，除非鍵位另有保留用途，否則送入終端。Alt+F4 保留系統關窗功能。
 4. 使用 eat 的鍵位介面轉送文字、方向、導覽及功能鍵。Tab、Enter、Esc、Backspace 和 Ctrl+E 送至 shell。忽略連按 Shift 的專用事件。Esc、連按 Shift、複製後取消選取與實際 IDE 的操作差異待驗收。
 
 ## 關閉確認

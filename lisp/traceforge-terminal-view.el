@@ -11,7 +11,7 @@
 (defvar-local traceforge-terminal-view--size nil "上次送給主控台的欄列。")
 (defvar traceforge-terminal-view--shell-map nil "首次開啟後共用的終端按鍵。")
 (defconst traceforge-terminal-view--actions
-  '("ActivateTerminalToolWindow" "ActivateProjectToolWindow" "ActivateFindToolWindow"
+  '("ActivateTerminalToolWindow" "ActivateProjectToolWindow" "ActivateFindToolWindow" "ActivateRunToolWindow"
     "ActivateProblemsViewToolWindow" "HideActiveWindow" "FindInPath"
     "GotoClass" "GotoFile" "GotoSymbol" "GotoAction" "ShowSettings")
   "可在終端以目前方案呼叫的工作台動作。")

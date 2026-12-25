@@ -159,6 +159,30 @@
         (should (> (length (tf-ts-input)) (length before)))))
     (traceforge-actions-unregister tf-tv-terminal)))
 
+(ert-deftest tf-tv-run-tool ()
+  "只保留已登記的 Run 工具窗入口，執行和停止相關鍵位留在終端。"
+  (tf-tv-with 'wire
+    (let ((id "ActivateRunToolWindow") calls)
+      (dolist (pair '(("Run" "S-<f10>") ("RunClass" "C-S-<f10>") ("Stop" "C-<f2>") ("Rerun" "C-<f5>")))
+        (traceforge-actions-register (car pair) (lambda () (interactive) (ert-fail "不應執行工作台動作"))
+                                     (list :keys (cdr pair))))
+      (tf-tv-open)
+      (setq tf-ts-sends nil)
+      (execute-kbd-macro (kbd "M-4"))
+      (should (equal (tf-ts-input) "\e4"))
+      (traceforge-actions-register id (lambda () (interactive) (push 'run calls)) '(:keys ("M-4")))
+      (tf-tv-refocus)
+      (execute-kbd-macro (kbd "M-4"))
+      (should (equal calls '(run)))
+      (traceforge-actions-copy "終端改鍵")
+      (traceforge-actions-bind id '("M-9"))
+      (tf-tv-refocus)
+      (setq tf-ts-sends nil)
+      (execute-kbd-macro (kbd "M-4 M-9"))
+      (should (equal calls '(run run)))
+      (execute-kbd-macro [S-f10 C-S-f10 C-f2 C-f5])
+      (should (equal (tf-ts-input) "\e4\e[21;2~\e[21;6~\e[1;5Q\e[15;5~")))))
+
 (ert-deftest tf-tv-keys ()
   (tf-tv-with 'wire
     (tf-tv-check-kept)

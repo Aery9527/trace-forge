@@ -71,6 +71,7 @@
     - [本機程式執行器](../native/sd-leaf-runner.md): 啟動採用一般管線的程式並管理其程序樹。
     - [Go 測試事件](../lisp/sd-leaf-test-go-events.md): 解析合併輸出，記錄套件、測試與子測試的狀態及輸出。
     - [Go 測試設定](../lisp/sd-leaf-test-go.md): 依游標和檔案選取測試，準備執行引數及暫存位置。
+    - [測試執行分頁](../lisp/sd-leaf-test-tab.md): 管理測試程序、左右窗格、事件結算、畫面更新與清理。
     - [測試結果樹](../lisp/sd-leaf-tests.md): 顯示測試狀態與所選項目的輸出，提供導覽及操作入口。
     - [偵錯](../lisp/sd-leaf-debug.md) (planned): 管理偵錯工作階段、斷點與變數。
     - [終端工作階段](../lisp/sd-leaf-terminal-session.md): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
@@ -154,15 +155,18 @@ flowchart LR
     RunConsole -->|啟動與輸入| Runner[本機程式執行器]
     Runner -->|輸出與結束碼| RunConsole
     RunConsole -->|執行狀態| Run
-    RunConsole -.->|顯示前的輸出片段| Run
+    Run -.->|測試設定、啟動與停止| TestTab[測試執行分頁]
+    TestTab -.->|窗格、操作與結束通知| Run
+    TestTab -->|準備、啟動與停止| RunConsole
+    RunConsole -->|已解碼的輸出與結束狀態| TestTab
     Run -.->|要求測試設定| TestGo[Go 測試設定]
     TestGo -->|取得套件目錄、Go 工具與建置環境| GoRun
     TestGo -.->|測試名稱、來源位置、執行與清理資料| Run
-    Run -.->|轉送顯示前的輸出及結束狀態| Events[Go 測試事件]
-    Events -.->|結算狀態| Run
-    Run -.->|測試分頁、事件狀態與更新通知| Tests[測試結果樹]
+    TestTab -->|轉送輸出、結算| Events[Go 測試事件]
+    Events -->|變動與結算結果| TestTab
+    TestTab -->|窗格、事件狀態與更新通知| Tests[測試結果樹]
     Tests -->|查詢摘要、子項及輸出| Events
-    Tests -.->|重跑、停止或跳轉| Run
+    Tests -->|重跑、停止或跳轉| TestTab
     Run -->|程式名稱及執行狀態| RunView[Run 操作介面]
     RunView -->|重跑、停止、關閉、收合或切換焦點| Run
     RunView -->|送出輸入及檔案結尾| RunConsole
@@ -227,7 +231,7 @@ flowchart LR
 
 依[本機試驗](go-test-trial.md)，先支援在受信任的工作台手動執行一個 Go 套件內的測試。開啟 `_test.go` 後按 Ctrl+Shift+F10，游標在支援的測試函式內時執行該函式，其他位置執行該檔案的測試。沒有可用測試時提示原因，不退回執行整個套件。手動重跑須重新執行，不重播快取。
 
-Go 測試設定已共用 Go 執行設定的工具環境，測試結果樹直接查詢 Go 測試事件。圖中與 Run 的測試接線仍以虛線標示，尚未接入。沿用 Run 的信任檢查、儲存、單一分頁、停止和重跑。執行主控台在處理顯示文字前交付原始輸出片段，結束時以執行器的完整回報為準。測試結果樹須能區分通過、失敗、略過、無測試、停止及結果不完整，保留可讀診斷。未驗收 GoLand 並排操作。
+Go 測試設定已共用 Go 執行設定的工具環境，測試結果樹直接查詢 Go 測試事件。圖中與 Run 的測試接線仍以虛線標示，尚未接入。沿用 Run 的信任檢查、儲存、單一分頁、停止和重跑。執行主控台向測試執行分頁交付已解碼、未經顯示處理的輸出片段，結束時由測試執行分頁依執行器回報結算。測試結果樹須能區分通過、失敗、略過、無測試、停止及結果不完整，保留可讀診斷。未驗收 GoLand 並排操作。
 
 ## Maven 匯入目標
 

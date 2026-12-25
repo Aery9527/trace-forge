@@ -47,7 +47,7 @@
     - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
     - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
     - [背景目標準備](../lisp/sd-leaf-edit-targets.md): 核對目標路徑，等待背景分頁加入原服務，清理暫開分頁。
-    - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 協調查詢與重查，最後確認路徑與文件狀態，交付整批編輯。
+    - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對分頁與快照，必要時重查建議和路徑，交付整批編輯。
     - [純 Java 來源目錄涵蓋](../lisp/sd-leaf-java-coverage.md) (planned): 核對可能含有舊名稱的 Java 檔案是否都在服務已知的來源目錄內。
     - [符號重新命名](../lisp/sd-leaf-rename.md) (planned): 在游標處更改名稱，更新服務辨識的用法。
     - [快速修正](../lisp/sd-leaf-quick-fix.md) (planned): 列出目前位置可用的修正，套用選取的文字修改。
@@ -114,11 +114,11 @@ flowchart LR
     Service -->|預計回傳文字建議| Edit
     Edit -->|解析與換算| Review[編輯回應驗證]
     Review -->|目標或已核對的修改| Edit
-    Edit -->|需要開檔再重查| Targets
+    Edit -->|第一輪全部目標| Targets
     Targets -->|開檔前| Paths["workspace.#lt;paths#gt;"]
     Targets -->|要求原服務核准| Service
-    Edit -->|已核准後重查一次| Service
-    Edit -->|套用前| Paths
+    Edit -->|缺少快照時核准後重查一次| Service
+    Edit -->|第二輪套用前| Paths
     Edit -->|全部通過| Batch["edit.#lt;batch#gt;"]
     Batch -->|整批結果| UI
     Action -->|依工作區分派| Build[Java 建置專案操作]

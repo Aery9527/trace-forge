@@ -1344,6 +1344,160 @@
        (should (equal eglot-ignored-server-capabilities tf-lq-hidden))
        (tf-lq-deliver :textDocument/codeAction ,args [(:title "無編輯" :command "never")]))))
 
+(defun tf-lq-line-raw (start end &optional severity)
+  "以原始行欄 START 至 END 建立 SEVERITY 的診斷。"
+  (let ((range (list :start (list :line (car start) :character (cdr start))
+                     :end (list :line (car end) :character (cdr end)))))
+    (append (list :range range :message "缺少匯入" :data '(:arguments ["List"]))
+            (when severity (list :severity severity)))))
+
+(defun tf-lq-line-put (beg end raw)
+  "將 RAW 放到 BEG 至 END 的 Flymake 顯示範圍。"
+  (let ((tf-lq-diagnostic raw))
+    (tf-lq-diag beg end 7)))
+
+(ert-deftest tf-lq-line-order ()
+  "依欄位順序取前三個不同的錯誤，未附嚴重度也算錯誤。"
+  (tf-lq-actions
+    (goto-char 1)
+    (let ((a (tf-lq-line-raw '(0 . 6) '(0 . 7)))
+          (b (tf-lq-line-raw '(0 . 7) '(0 . 8) 1))
+          (c (tf-lq-line-raw '(0 . 8) '(0 . 9)))
+          (d (tf-lq-line-raw '(0 . 9) '(0 . 10))))
+      (tf-lq-line-put 4 5 b)
+      (tf-lq-line-put 6 7 d)
+      (tf-lq-line-put 3 4 a)
+      (tf-lq-line-put 5 6 c)
+      (tf-lq-line-put 4 5 (copy-tree b))
+      (should (equal (traceforge-lsp-query-line-errors) (list a b c)))
+      (should (= (point) 1))
+      (should-not tf-lq-sent))))
+
+(ert-deftest tf-lq-line-scope ()
+  "只取本行起始的錯誤，縮限後仍採絕對行號。"
+  (tf-lq-actions
+    (let ((prev (tf-lq-line-raw '(0 . 9) '(1 . 3)))
+          (next (tf-lq-line-raw '(1 . 9) '(2 . 3))))
+      (tf-lq-line-put 6 9 prev)
+      (tf-lq-line-put 13 16 next)
+      (goto-char 11)
+      (narrow-to-region 8 15)
+      (should (equal (traceforge-lsp-query-line-errors) (list next)))
+      (should (equal (list (point-min) (point-max) (point)) '(8 15 11))))))
+
+(ert-deftest tf-lq-line-end ()
+  "行尾零長度錯誤保留原始範圍，不包含下一行。"
+  (tf-lq-actions
+    (let ((raw (tf-lq-line-raw '(0 . 10) '(0 . 10) 1)))
+      (tf-lq-line-put 7 8 raw)
+      (tf-lq-line-put 8 9 (tf-lq-line-raw '(1 . 0) '(1 . 3)))
+      (should (equal (traceforge-lsp-query-line-errors) (list raw))))))
+
+(ert-deftest tf-lq-line-last ()
+  "追溯 Eglot 標在前一行的末行錯誤，略過前文真正的錯誤。"
+  (dolist (text '("abc\n" "abc\n\n   "))
+    (tf-lq-actions
+      (erase-buffer)
+      (insert text)
+      (let* ((origin (point)) (pos (cons (1- (line-number-at-pos)) (current-column)))
+             (raw (tf-lq-line-raw pos pos 1))
+             (expected (copy-tree raw))
+             (diag (eglot--flymake-make-diag raw 7 (cons origin origin))))
+        (setf (flymake--diag-backend diag) #'eglot-flymake-backend)
+        (flymake--highlight-line diag)
+        (tf-lq-line-put (line-beginning-position 0) (line-beginning-position)
+                        (tf-lq-line-raw (cons (1- (car pos)) 0) (cons (car pos) 0)))
+        (should (equal (traceforge-lsp-query-line-errors) (list expected)))
+        (should (= (point) origin))))))
+
+(ert-deftest tf-lq-line-caret ()
+  "游標或左鄰錯誤阻止補查，游標有警告時不再檢查左鄰。"
+  (tf-lq-actions
+    (let ((left (tf-lq-line-raw '(0 . 6) '(0 . 7)))
+          (right (tf-lq-line-raw '(0 . 9) '(0 . 10))))
+      (tf-lq-line-put 6 7 right)
+      (tf-lq-line-put 3 4 left)
+      (should-not (traceforge-lsp-query-line-errors))
+      (tf-lq-line-put 4 5 (tf-lq-line-raw '(0 . 7) '(0 . 8) 2))
+      (should (equal (traceforge-lsp-query-line-errors) (list left right)))
+      (goto-char 6)
+      (should-not (traceforge-lsp-query-line-errors)))))
+
+(ert-deftest tf-lq-line-selection ()
+  "有效選區只查選區本身。"
+  (tf-lq-actions
+    (tf-lq-line-put 1 2 (tf-lq-line-raw '(0 . 0) '(0 . 3)))
+    (push-mark 6 t t)
+    (should-not (traceforge-lsp-query-line-errors))
+    (should (use-region-p))))
+
+(ert-deftest tf-lq-line-invalid ()
+  "排除非錯誤、舊版本、其他後端與無效範圍。"
+  (tf-lq-actions
+    (let ((tf-lq-diagnostic (tf-lq-line-raw '(0 . 0) '(0 . 3))))
+      (tf-lq-diag 1 2 6)
+      (setf (flymake--diag-backend (tf-lq-diag 1 2 7)) #'ignore))
+    (dolist (severity '(0 2 3 4 "1"))
+      (tf-lq-line-put 1 2 (tf-lq-line-raw '(0 . 0) '(0 . 3) severity)))
+    (dolist (raw (list tf-lq-diagnostic (tf-lq-line-raw '(0 . 3) '(0 . 0))
+                       (tf-lq-line-raw '(0 . -1) '(0 . 3))
+                       (tf-lq-line-raw '(0 . 3) '(0 . 2147483648))))
+      (tf-lq-line-put 1 2 raw))
+    (should-not (traceforge-lsp-query-line-errors))))
+
+(defun tf-lq-line-request (diag)
+  "補查單筆 DIAG。"
+  (traceforge-lsp-query-fix-error diag #'tf-lq-resolve #'tf-lq-receiver))
+
+(ert-deftest tf-lq-line-request ()
+  "中文及 emoji 後直接使用原始 UTF-8 範圍，游標不移位。"
+  (tf-lq-actions
+    (goto-char 3)
+    (insert "😀")
+    (goto-char 1)
+    (let* ((raw (tf-lq-line-raw '(0 . 11) '(0 . 14) 1))
+           (expected (list :textDocument (eglot--TextDocumentIdentifier)
+                           :range (copy-tree (plist-get raw :range))
+                           :context (list :diagnostics (vector (copy-tree raw))
+                                          :only ["quickfix"] :triggerKind 1))))
+      (tf-lq-line-put 5 8 raw)
+      (should (equal (traceforge-lsp-query-line-errors) (list raw)))
+      (should (tf-lq-line-request raw))
+      (should (equal seen (list (remq :codeActionProvider tf-lq-hidden))))
+      (tf-lq-deliver :textDocument/codeAction expected (vector tf-lq-fix))
+      (should (= (point) 1)))))
+
+(ert-deftest tf-lq-line-bad-input ()
+  "錯誤以外的診斷或無效範圍不得取代現有查詢。"
+  (tf-lq-actions
+    (should (tf-lq-ask))
+    (dolist (raw (list nil 1 [] tf-lq-diagnostic (tf-lq-line-raw '(0 . 0) '(0 . 3) 2)
+                       (tf-lq-line-raw '(0 . 3) '(0 . 0))))
+      (should-error (tf-lq-line-request raw) :type 'wrong-type-argument))
+    (tf-lq-deliver tf-lq-token tf-lq-position tf-lq-result)))
+
+(ert-deftest tf-lq-line-lost ()
+  "補查期間出現選區，捨棄遲到回覆。"
+  (tf-lq-actions
+    (let (lost)
+      (should (tf-lq-line-request (tf-lq-line-raw '(0 . 0) '(0 . 3))))
+      (should (traceforge-lsp-query-watch #'tf-lq-receiver (lambda () (setq lost t))))
+      (push-mark 6 t t)
+      (tf-lq-complete)
+      (tf-lq-drain)
+      (should lost)
+      (should-not tf-lq-received)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-line-failure ()
+  "補查失敗時交付原始服務錯誤一次。"
+  (tf-lq-actions
+    (should (tf-lq-line-request (tf-lq-line-raw '(0 . 0) '(0 . 3))))
+    (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+    (tf-lq-complete)
+    (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
+    (tf-lq-clear)))
+
 (ert-deftest tf-lq-fix-start ()
   "游標在診斷起點，真值能力足以查詢。"
   (tf-lq-actions

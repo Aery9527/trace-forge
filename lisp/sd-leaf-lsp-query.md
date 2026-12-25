@@ -36,8 +36,11 @@ flowchart LR
 - `traceforge-lsp-query-class` 接受單一 `jdt://contents/` URI、目前服務查詢函式和接收者。以 `java/classFileContents` 要求類別內容，只傳入原始 URI，不套用標準位置查詢的能力判斷。沿用相同的來源、信任、取消、逾時與交付規則。位置解析本身仍只接受本機檔案。
 - `prepareRename` 只在服務明示 `renameProvider.prepareProvider` 為真時要求可改名範圍。`traceforge-lsp-query-rename` 接受新名稱、目前服務查詢函式和接收者。新名稱須為非空字串，不含空白或控制字元，格式不符直接報錯，不取消既有要求。語言的命名規則另由呼叫端及服務判斷。只傳送文件、游標位置和去除文字屬性的新名稱 `newName`。
 - `quickfix` 在同步後傳送文件及有效選區，沒有選區時起訖皆為游標。只要求 `context.only` 的 `quickfix` 類別，`triggerKind` 為 1。用 Eglot 的 `eglot--flymake-sniff-diagnostics` 取得目前文件在選區內相交或游標處的診斷，原樣傳送其中的 `eglot-lsp-diag`。無選區且游標處沒有合格診斷時，若非行首，再查前一個字元以包含緊接診斷終點的情況。要求範圍仍在游標處。沒有診斷就傳空陣列。只接受 Eglot 後端且版本相符或未附版本的診斷。Flymake 的資料沒有連線識別，無法獨立證明診斷來自哪一次連線。
+- `traceforge-lsp-query-line-errors` 供第一次快速修正回覆後呼叫。若有有效選區，或依同樣的游標與左鄰規則取得的診斷中已有錯誤，回傳 nil。警告不阻擋補查。只將嚴重度為 1 或未附嚴重度的診斷當作錯誤。
+- 搜尋本行至行尾的有效 Eglot 診斷。空白末行的零長度診斷可能由 Flymake 標在前一行，因此末行從前一行開始搜尋。以整份文件的行號判斷，僅保留原始範圍起點在本行的錯誤。範圍須符合位置解析的行欄界限與順序，允許零長度及跨行。依原始起始欄排序，相同診斷只取一次，回傳最多三筆原始診斷組成的清單。
+- `traceforge-lsp-query-fix-error` 接受上述一筆診斷、目前服務查詢函式和接收者。沿用 `quickfix`，以診斷的原始範圍與僅含該筆診斷的陣列補查，不移動游標。診斷不是錯誤或範圍無效時直接報錯，不取消已有要求。補查不重新列舉診斷，由呼叫端在每次補查前後核對首次查詢的文件快照。
 - `traceforge-lsp-query-can-resolve-p` 在已核對的來源分頁檢查服務是否明示 `codeActionProvider.resolveProvider` 為真。只有此時才能以 `traceforge-lsp-query-resolve-action` 送出所選項目、目前服務查詢函式和接收者。要求參數就是解碼後的原項目，須為非空屬性清單，否則直接報錯，不取消既有要求。查詢與解析均不執行回傳命令。呼叫端負責篩選建議、驗證解析結果和修改內容。
-- 這兩種要求在同步與交付前及命令後另核對來源的有效選區。選區改變、出現或消失皆失效。由呼叫端核對兩次要求之間的來源和選區。
+- 快速修正、補查與解析在同步與交付前及命令後另核對來源的有效選區。選區改變、出現或消失皆失效。由呼叫端核對兩次要求之間的來源和選區。
 - `traceforge-lsp-query-java-roots` 接受目前服務查詢函式和接收者。限 `java-mode` 且服務的 `executeCommandProvider.commands` 含 `java.project.getSettings`。只以 `workspace/executeCommand` 要求該命令，參數固定為目前文件的 URI 和只含 `org.eclipse.jdt.ls.core.sourcePaths` 的陣列。不接受外部指定的命令或設定鍵。
 - 這些要求共用相同的信任、同步、撤銷及交付規則。查詢模組不管理原地輸入。呼叫端若曾暫改文件，必須先還原原文、修改狀態和游標，再要求改名建議。
 - 除快速修正外，標準查詢均傳送文件和游標位置。只有用法查詢附加 `context.includeDeclaration`，不修改原始位置參數。預設為 `false`，要求排除宣告。Python 使用 `true`，因為實測 basedpyright 1.40.3 在 `false` 時會漏掉游標所在的呼叫。

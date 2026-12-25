@@ -210,17 +210,21 @@
            when (eq (flymake-diagnostic-backend diag) 'eglot-flymake-backend)
            collect (alist-get 'eglot-lsp-diag (flymake-diagnostic-data diag))))
 
-(defun traceforge-lsp-query--quickfix ()
-  "同步後依目前文件與游標建立手動快速修正要求。"
+(defun traceforge-lsp-query--at-point ()
+  "找出游標處的診斷。剛打完錯誤文字時，游標可能緊接在診斷終點。"
+  (or (traceforge-lsp-query--diagnostics (point))
+      (unless (bolp) (traceforge-lsp-query--diagnostics (1- (point))))))
+
+(defun traceforge-lsp-query--quickfix (diagnostic)
+  "同步後建立快速修正要求。補查 DIAGNOSTIC 時沿用服務的原始範圍。"
   (let* ((region (use-region-p))
          (beg (if region (region-beginning) (point)))
-         (end (and region (region-end)))
-         ;; 剛打完錯誤文字時，游標已在診斷範圍外。保留原本的要求位置。
-         (diagnostics (or (traceforge-lsp-query--diagnostics beg end)
-                          (unless (or region (bolp))
-                            (traceforge-lsp-query--diagnostics (1- beg))))))
+         (end (if region (region-end) beg))
+         (diagnostics (cond (diagnostic (list diagnostic))
+                            (region (traceforge-lsp-query--diagnostics beg end))
+                            (t (traceforge-lsp-query--at-point)))))
     (list :textDocument (eglot--TextDocumentIdentifier)
-          :range (eglot-region-range beg (or end beg))
+          :range (if diagnostic (plist-get diagnostic :range) (eglot-region-range beg end))
           :context (list :diagnostics (vconcat diagnostics) :only ["quickfix"] :triggerKind 1))))
 
 (defun traceforge-lsp-query--params (spec)
@@ -231,7 +235,7 @@
      (list :command traceforge-lsp-query--settings
            :arguments (vector (eglot-path-to-uri buffer-file-name)
                               ["org.eclipse.jdt.ls.core.sourcePaths"])))
-    ('quickfix (traceforge-lsp-query--quickfix))
+    ('quickfix (traceforge-lsp-query--quickfix (nth 4 spec)))
     ('rename (append (eglot--TextDocumentPositionParams) (nth 4 spec)))
     ('references
      (let ((include (if (eq major-mode 'python-mode) t :json-false)))
@@ -389,22 +393,69 @@ hover、signatureHelp、quickfix 或 prepareRename。
            (natnump column) (<= column traceforge-lsp-query--max-coordinate)
            (cons line column)))))
 
+(defun traceforge-lsp-query--range (range)
+  "解析 RANGE，依序回傳起點與終點的配對，無效時回傳 nil。"
+  (when-let* (((plistp range))
+              (start (traceforge-lsp-query--position (plist-get range :start)))
+              (end (traceforge-lsp-query--position (plist-get range :end)))
+              ((or (< (car start) (car end))
+                   (and (= (car start) (car end)) (<= (cdr start) (cdr end))))))
+    (cons start end)))
+
+(defun traceforge-lsp-query--error-p (diagnostic)
+  "檢查 DIAGNOSTIC 是否為錯誤。Eglot 把未標示嚴重度的診斷視為錯誤。"
+  (and diagnostic (plistp diagnostic)
+       (or (not (plist-member diagnostic :severity))
+           (eq (plist-get diagnostic :severity) 1))))
+
+(defun traceforge-lsp-query--error-start (diagnostic)
+  "回傳有效錯誤 DIAGNOSTIC 的原始起點，保留服務的欄位編碼。"
+  (and (traceforge-lsp-query--error-p diagnostic)
+       (car (traceforge-lsp-query--range (plist-get diagnostic :range)))))
+
+(defun traceforge-lsp-query--first-errors (entries)
+  "依 ENTRIES 的起始欄排序，取出前三筆不同的診斷。"
+  (let ((sorted (cl-stable-sort entries #'< :key #'car)) result)
+    (while (and sorted (length< result 3))
+      (cl-pushnew (cdr (pop sorted)) result :test #'equal))
+    (nreverse result)))
+
+(defun traceforge-lsp-query-line-errors ()
+  "在首次查詢回覆後取得本行其他錯誤。有選區或游標處已有錯誤時不補查。"
+  (unless (or (use-region-p)
+              (seq-some #'traceforge-lsp-query--error-p (traceforge-lsp-query--at-point)))
+    (save-restriction
+      (widen)
+      (let* ((line (1- (line-number-at-pos nil t)))
+             (eol (line-end-position))
+             ;; Flymake 可能把空白末行的零長度診斷標在前一行。
+             (beg (line-beginning-position (if (= eol (point-max)) 0 1)))
+             (items (traceforge-lsp-query--diagnostics beg (min (point-max) (1+ eol)))))
+        (traceforge-lsp-query--first-errors
+         (cl-loop for item in items
+                  for start = (traceforge-lsp-query--error-start item)
+                  when (eq line (car start)) collect (cons (cdr start) item)))))))
+
+(defun traceforge-lsp-query-fix-error (diagnostic resolve callback)
+  "透過 RESOLVE 補查 DIAGNOSTIC，將結果交給 CALLBACK。呼叫端核對文件快照。"
+  (unless (traceforge-lsp-query--error-start diagnostic)
+    (signal 'wrong-type-argument (list 'error-diagnostic diagnostic)))
+  (traceforge-lsp-query--start
+   (append (assq 'quickfix traceforge-lsp-query--kinds) (list diagnostic))
+   resolve callback))
+
 (defun traceforge-lsp-query--location (item coding previous)
   "解析 ITEM 的範圍並保留 CODING，僅重用 PREVIOUS 中完全相同 URI 的檔名。"
   (when-let* (((plistp item))
               (linked (if (plist-member item :targetUri) 'link 'plain))
               (range (plist-get item (if (eq linked 'link) :targetSelectionRange :range)))
-              ((plistp range))
-              (start (traceforge-lsp-query--position (plist-get range :start)))
-              (end (traceforge-lsp-query--position (plist-get range :end)))
-              ((or (< (car start) (car end))
-                   (and (= (car start) (car end)) (<= (cdr start) (cdr end)))))
+              (bounds (traceforge-lsp-query--range range))
               (uri (plist-get item (if (eq linked 'link) :targetUri :uri)))
               (file (if (equal uri (car previous)) (cdr previous)
                       (traceforge-lsp-query--file uri))))
     (setcar previous uri)
     (setcdr previous file)
-    (make-traceforge-location :file file :start start :end end :coding coding)))
+    (make-traceforge-location :file file :start (car bounds) :end (cdr bounds) :coding coding)))
 
 (defun traceforge-lsp-query-locations (raw coding)
   "解析 RAW 並保留欄位換算函式 CODING，回傳 (目標清單 . 略過筆數)。

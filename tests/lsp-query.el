@@ -902,7 +902,7 @@
                   (lambda (server)
                     (should (eq server tf-lq-server))
                     (push (copy-sequence eglot-ignored-server-capabilities) seen)
-                    (append (unless (eq provider 'absent) (list :renameProvider provider))
+                    (append (unless (eq provider 'absent) (list :renameProvider provider :codeActionProvider provider))
                             (list :executeCommandProvider (list :commands commands)
                                   :definitionProvider t :hoverProvider t))))
                  ((symbol-function 'eglot-server-capable) tf-lq-capable))
@@ -1306,6 +1306,195 @@
       (should reported)
       (tf-lq-complete)
       (should (length= tf-lq-received 1)))))
+
+(defconst tf-lq-fix '(:title "匯入 List" :kind "quickfix" :data (:pid "1" :rid "3"))
+  "需要解析的原始建議。")
+(defconst tf-lq-diagnostic '(:code 11 :message "缺少匯入" :data (:arguments ["List"]))
+  "傳送時必須保留資料的診斷。")
+
+(defmacro tf-lq-actions (&rest body)
+  "用原生 Flymake 診斷和 Eglot 的範圍、能力、版本篩選執行 BODY。"
+  (declare (indent 0))
+  `(tf-lq-providers
+     (let ((eglot--docver 7)
+           (eglot-current-linepos-function #'eglot-utf-8-linepos)
+           (eglot-move-to-linepos-function tf-lq-code)
+           (transient-mark-mode t))
+       (setq provider '(:resolveProvider t))
+       (goto-char 4)
+       ,@body)))
+
+(defun tf-lq-diag (beg end version)
+  "在 BEG 到 END 加入版本 VERSION 的診斷。"
+  (let* ((data (list (cons 'eglot-lsp-diag tf-lq-diagnostic) (cons 'eglot--doc-version version)))
+         (diag (flymake-make-diagnostic (current-buffer) beg end :error "缺少匯入" data)))
+    (setf (flymake--diag-backend diag) #'eglot-flymake-backend)
+    (overlay-put (make-overlay beg end) 'flymake-diagnostic diag)
+    diag))
+
+(defmacro tf-lq-expect-actions (start end diagnostics)
+  "核對第一行 START 到 END 的修正要求與 DIAGNOSTICS，不執行回覆內的命令。"
+  (let ((args (make-symbol "args")))
+    `(let ((,args (list :textDocument (eglot--TextDocumentIdentifier)
+                        :range (list :start (list :line 0 :character ,start)
+                                     :end (list :line 0 :character ,end))
+                        :context (list :diagnostics ,diagnostics :only ["quickfix"] :triggerKind 1))))
+       (should (tf-lq-request 'quickfix))
+       (should (equal seen (list (remq :codeActionProvider tf-lq-hidden))))
+       (should (equal eglot-ignored-server-capabilities tf-lq-hidden))
+       (tf-lq-deliver :textDocument/codeAction ,args [(:title "無編輯" :command "never")]))))
+
+(ert-deftest tf-lq-fix-start ()
+  "游標在診斷起點，真值能力足以查詢。"
+  (tf-lq-actions
+    (setq provider t)
+    (tf-lq-diag 4 6 7)
+    (tf-lq-expect-actions 7 7 (vector tf-lq-diagnostic))))
+
+(ert-deftest tf-lq-fix-inside ()
+  "游標在診斷內，允許未附版本的診斷。"
+  (tf-lq-actions
+    (forward-char)
+    (tf-lq-diag 4 6 nil)
+    (tf-lq-expect-actions 8 8 (vector tf-lq-diagnostic))))
+
+(ert-deftest tf-lq-fix-end ()
+  "緊接診斷終點仍附上診斷，要求不移位。"
+  (tf-lq-actions
+    (goto-char 6)
+    (tf-lq-diag 4 6 7)
+    (tf-lq-expect-actions 9 9 (vector tf-lq-diagnostic))))
+
+(ert-deftest tf-lq-fix-neighbor ()
+  "游標所在診斷優先，不合併左側診斷。"
+  (tf-lq-actions
+    (tf-lq-diag 4 6 7)
+    (let ((tf-lq-diagnostic '(:message "左邊"))) (tf-lq-diag 1 4 7))
+    (tf-lq-expect-actions 7 7 (vector tf-lq-diagnostic))))
+
+(ert-deftest tf-lq-fix-after ()
+  "終點後隔一字元不再附上診斷，空能力物件仍可查詢。"
+  (tf-lq-actions
+    (setq provider nil)
+    (goto-char 7)
+    (tf-lq-diag 4 6 7)
+    (tf-lq-expect-actions 10 10 [])))
+
+(ert-deftest tf-lq-fix-line ()
+  "行首不取得上一行診斷。"
+  (tf-lq-actions
+    (forward-line)
+    (tf-lq-diag 4 (point) 7)
+    (should (tf-lq-request 'quickfix))
+    (should (equal [] (plist-get (plist-get (caddar tf-lq-sent) :context) :diagnostics)))
+    (tf-lq-complete)))
+
+(ert-deftest tf-lq-fix-selection ()
+  "反向選區採整段範圍，只附相交的診斷。"
+  (tf-lq-actions
+    (push-mark 7 t t)
+    (tf-lq-diag 5 6 7)
+    (tf-lq-diag 2 4 7)
+    (tf-lq-expect-actions 7 10 (vector tf-lq-diagnostic))))
+
+(ert-deftest tf-lq-fix-other ()
+  "其他後端即使具有相同診斷資料也排除。"
+  (tf-lq-actions
+    (setf (flymake--diag-backend (tf-lq-diag 4 6 7)) 'other)
+    (tf-lq-expect-actions 7 7 [])))
+
+(ert-deftest tf-lq-fix-stale ()
+  "同步推進來源版本後不帶舊診斷。"
+  (tf-lq-actions
+    (tf-lq-diag 4 6 7)
+    (cl-letf (((symbol-function 'eglot--signal-textDocument/didChange)
+               (lambda ()
+                 (when (eq (current-buffer) file) (cl-incf eglot--docver))
+                 (push (current-buffer) tf-lq-sync))))
+      (tf-lq-expect-actions 7 7 []))
+    (should (= 8 eglot--docver))))
+
+(defun tf-lq-resolve-fix ()
+  "要求解析原始建議。"
+  (traceforge-lsp-query-resolve-action tf-lq-fix #'tf-lq-resolve #'tf-lq-receiver))
+
+(ert-deftest tf-lq-fix-unsupported ()
+  "未宣告或明確關閉能力時不查詢。"
+  (tf-lq-actions
+    (dolist (value '(absent :json-false))
+      (setq provider value tf-lq-received nil)
+      (should-not (tf-lq-request 'quickfix))
+      (tf-lq-no-wire "快速修正"))))
+
+(ert-deftest tf-lq-fix-resolve ()
+  "明示支援解析時送出原項目並交付完整結果。"
+  (tf-lq-actions
+    (should (traceforge-lsp-query-can-resolve-p))
+    (should (equal eglot-ignored-server-capabilities tf-lq-hidden))
+    (should (tf-lq-resolve-fix))
+    (should (equal seen (make-list 2 (remq :codeActionProvider tf-lq-hidden))))
+    (tf-lq-deliver :codeAction/resolve (copy-tree tf-lq-fix)
+                   (append tf-lq-fix '(:edit (:changes nil) :command (:command "never"))))))
+
+(ert-deftest tf-lq-fix-no-resolve ()
+  "解析需要明示能力，單有查詢能力不夠。"
+  (tf-lq-actions
+    (dolist (value '(absent :json-false nil t (:resolveProvider :json-false) (:resolveProvider 1)))
+      (setq provider value tf-lq-received nil)
+      (should-not (traceforge-lsp-query-can-resolve-p))
+      (should-not (tf-lq-resolve-fix))
+      (tf-lq-no-wire "解析修正"))))
+
+(ert-deftest tf-lq-fix-invalid ()
+  "非法解析參數保留既有要求。"
+  (tf-lq-actions
+    (should (tf-lq-ask))
+    (dolist (value '(nil 1 [] "bad" (:title)))
+      (should-error (traceforge-lsp-query-resolve-action value #'tf-lq-resolve #'tf-lq-receiver)
+                    :type 'wrong-type-argument))
+    (tf-lq-deliver tf-lq-token tf-lq-position tf-lq-result)))
+
+(ert-deftest tf-lq-fix-mark-add ()
+  "游標未動，回覆前出現選區，捨棄結果並通知失效。"
+  (tf-lq-actions
+    (let (lost)
+      (should (tf-lq-request 'quickfix))
+      (should (traceforge-lsp-query-watch #'tf-lq-receiver (lambda () (setq lost t))))
+      (push-mark 6 t t)
+      (tf-lq-complete)
+      (tf-lq-drain)
+      (should lost)
+      (should-not tf-lq-received)
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-fix-mark-change ()
+  "游標未動，選區另一端變動後發出取消。"
+  (tf-lq-actions
+    (push-mark 7 t t)
+    (should (tf-lq-request 'quickfix))
+    (set-mark 6)
+    (run-hooks 'post-command-hook)
+    (should (equal tf-lq-notes (list (list tf-lq-server tf-lq-cancel '(:id 1)))))
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-fix-mark-clear ()
+  "解析期間選區消失也不交付。"
+  (tf-lq-actions
+    (push-mark 6 t t)
+    (should (tf-lq-resolve-fix))
+    (deactivate-mark)
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-fix-mark-other ()
+  "一般位置查詢不因選區出現而失效。"
+  (tf-lq-actions
+    (should (tf-lq-ask))
+    (push-mark 6 t t)
+    (tf-lq-deliver tf-lq-token tf-lq-position tf-lq-result)))
 
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"

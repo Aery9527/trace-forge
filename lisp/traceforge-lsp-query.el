@@ -9,6 +9,11 @@
 (declare-function eglot-path-to-uri "eglot" (path &rest options))
 (declare-function eglot--managed-buffers "eglot" (server))
 (declare-function eglot--signal-textDocument/didChange "eglot" ())
+(declare-function eglot--TextDocumentIdentifier "eglot" ())
+(declare-function eglot-region-range "eglot" (from to))
+(declare-function eglot--flymake-sniff-diagnostics "eglot" (beg &optional end))
+(declare-function flymake-diagnostic-backend "flymake" (diag))
+(declare-function flymake-diagnostic-data "flymake" (diag))
 (declare-function eglot--TextDocumentPositionParams "eglot" ())
 (declare-function jsonrpc-running-p "jsonrpc" (connection))
 (declare-function jsonrpc-notify "jsonrpc" (connection method params))
@@ -19,6 +24,7 @@
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
   buffer window file mode tick point session resolve server coding callback id spec
+  mark                                   ; 修正查詢另記錄有效選區的另一端。
   receiver                               ; 呼叫端原本交付的函式，供登記時比對。
   lost                                   ; 尚未失效或取消的觀察者。
   timer)                                 ; 等候下一輪事件處理的失效通知。
@@ -32,6 +38,7 @@
     (typeDefinition :typeDefinitionProvider :textDocument/typeDefinition "型別宣告")
     (hover :hoverProvider :textDocument/hover "快速文件")
     (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示")
+    (quickfix :codeActionProvider :textDocument/codeAction "快速修正")
     (prepareRename :renameProvider :textDocument/prepareRename "重新命名範圍"))
   "標準查詢的能力、要求名稱與提示用語。專用查詢可在第五欄提供參數。")
 
@@ -41,6 +48,10 @@
        (eq (window-buffer) (current-buffer))
        (memq (current-buffer) (traceforge-workbench-tabs))
        buffer-file-name))
+
+(defun traceforge-lsp-query--mark (spec)
+  "只有修正要求 SPEC 使用選區，回傳游標以外的端點或 nil。"
+  (and (memq (car spec) '(quickfix resolveAction)) (use-region-p) (mark)))
 
 (defun traceforge-lsp-query--valid-p (job)
   "確認 JOB 仍可在原分頁交付。查詢服務狀態失敗也視為無效。"
@@ -54,6 +65,8 @@
                   (eq (traceforge-query-mode job) major-mode)
                   (= (traceforge-query-tick job) (buffer-chars-modified-tick))
                   (= (traceforge-query-point job) (point))
+                  (equal (traceforge-query-mark job)
+                         (traceforge-lsp-query--mark (traceforge-query-spec job)))
                   (eq (funcall (traceforge-query-resolve job)) (traceforge-query-server job))
                   (jsonrpc-running-p (traceforge-query-server job)))))
     ((error quit) nil)))
@@ -162,11 +175,12 @@
   (let* ((capability (nth 1 spec))
          (eglot-ignored-server-capabilities
           (if (memq capability '(:hoverProvider :signatureHelpProvider :renameProvider
-                                 :executeCommandProvider))
+                                 :executeCommandProvider :codeActionProvider))
               (remq capability eglot-ignored-server-capabilities)
             eglot-ignored-server-capabilities))
          (value (eglot-server-capable capability)))
     (pcase (car spec)
+      ('resolveAction (and (plistp value) (eq t (plist-get value :resolveProvider))))
       ('prepareRename (and (plistp value) (eq t (plist-get value :prepareProvider))))
       ('java-roots
        (let ((commands (and (plistp value) (plist-get value :commands))))
@@ -186,17 +200,38 @@
     (make-traceforge-query
      :buffer (current-buffer) :window (selected-window) :file buffer-file-name
      :mode major-mode :tick (buffer-chars-modified-tick) :point (point)
+     :mark (traceforge-lsp-query--mark spec)
      :session session :resolve resolve :server server
      :coding eglot-move-to-linepos-function :callback callback :spec spec)))
+
+(defun traceforge-lsp-query--diagnostics (beg &optional end)
+  "取得 BEG 所在或與 BEG 至 END 相交的有效服務診斷。"
+  (cl-loop for diag in (eglot--flymake-sniff-diagnostics beg end)
+           when (eq (flymake-diagnostic-backend diag) 'eglot-flymake-backend)
+           collect (alist-get 'eglot-lsp-diag (flymake-diagnostic-data diag))))
+
+(defun traceforge-lsp-query--quickfix ()
+  "同步後依目前文件與游標建立手動快速修正要求。"
+  (let* ((region (use-region-p))
+         (beg (if region (region-beginning) (point)))
+         (end (and region (region-end)))
+         ;; 剛打完錯誤文字時，游標已在診斷範圍外。保留原本的要求位置。
+         (diagnostics (or (traceforge-lsp-query--diagnostics beg end)
+                          (unless (or region (bolp))
+                            (traceforge-lsp-query--diagnostics (1- beg))))))
+    (list :textDocument (eglot--TextDocumentIdentifier)
+          :range (eglot-region-range beg (or end beg))
+          :context (list :diagnostics (vconcat diagnostics) :only ["quickfix"] :triggerKind 1))))
 
 (defun traceforge-lsp-query--params (spec)
   "同步文件後依 SPEC 產生查詢參數。Python 查用法時保留宣告，以免漏掉查詢處。"
   (pcase (car spec)
-    ('class (nth 4 spec))
+    ((or 'class 'resolveAction) (nth 4 spec))
     ('java-roots
      (list :command traceforge-lsp-query--settings
            :arguments (vector (eglot-path-to-uri buffer-file-name)
                               ["org.eclipse.jdt.ls.core.sourcePaths"])))
+    ('quickfix (traceforge-lsp-query--quickfix))
     ('rename (append (eglot--TextDocumentPositionParams) (nth 4 spec)))
     ('references
      (let ((include (if (eq major-mode 'python-mode) t :json-false)))
@@ -246,7 +281,7 @@
 (defun traceforge-lsp-query-request (kind resolve callback)
   "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
 KIND 限於 definition、references、implementation、typeDefinition、
-hover、signatureHelp 或 prepareRename。
+hover、signatureHelp、quickfix 或 prepareRename。
 送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
 同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
   (let ((spec (assq kind traceforge-lsp-query--kinds)))
@@ -276,6 +311,21 @@ hover、signatureHelp 或 prepareRename。
    (list 'rename :renameProvider :textDocument/rename "重新命名"
          (list :newName (substring-no-properties name)))
    resolve callback))
+
+(defconst traceforge-lsp-query--resolve-action
+  '(resolveAction :codeActionProvider :codeAction/resolve "解析修正")
+  "取得選定修正詳細內容所需的能力與方法。")
+
+(defun traceforge-lsp-query-can-resolve-p ()
+  "從已核對的來源分頁查詢目前服務是否明示支援解析修正。"
+  (traceforge-lsp-query--capable traceforge-lsp-query--resolve-action))
+
+(defun traceforge-lsp-query-resolve-action (action resolve callback)
+  "以 RESOLVE 取得服務，解析 ACTION，交付 CALLBACK。"
+  (unless (and action (plistp action))
+    (signal 'wrong-type-argument (list 'nonempty-plist action)))
+  (traceforge-lsp-query--start
+   (append traceforge-lsp-query--resolve-action (list action)) resolve callback))
 
 (defun traceforge-lsp-query-java-roots (resolve callback)
   "以 RESOLVE 取得服務，要求 Java 來源目錄並交給 CALLBACK。"

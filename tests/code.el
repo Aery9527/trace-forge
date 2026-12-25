@@ -287,7 +287,7 @@
                   ((symbol-function 'traceforge-java-lsp-import-status) (lambda () (ert-fail "查詢匯入狀態")))
                   ((symbol-function 'traceforge-quick-fix-start) (lambda () (push 'start loaded))))
           (traceforge-code-quick-fix)
-          (should (equal (nreverse loaded) (append tf-code-edit-deps '(traceforge-quick-fix start)))))))))
+          (should (equal (nreverse loaded) (append tf-code-edit-deps '(traceforge-fix-recheck traceforge-quick-fix start)))))))))
 
 (defmacro tf-code-fixing (&rest body)
   "模擬正在等待編輯回覆，記錄 BODY 執行時的取消順序。"

@@ -297,6 +297,7 @@
   "在編輯區選取目前位置的快速修正。"
   (interactive)
   (traceforge-code--prepare-edit)
+  (traceforge-code--load 'traceforge-fix-recheck)
   (traceforge-code--load 'traceforge-quick-fix)
   (traceforge-code--start-edit #'traceforge-quick-fix-start #'traceforge-code--fixing-p))
 

@@ -36,7 +36,7 @@
     - [Java 建置專案操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並從動作表同步 Maven 或 Gradle。
     - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
-    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 查詢目前文件的位置、說明、參數、改名範圍與建議，以及 Java 來源目錄與類別內容。撤銷過期查詢。
+    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 查詢目前文件的位置、說明、參數、改名範圍與建議、快速修正與解析結果，以及 Java 來源目錄與類別內容。撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。
     - [位置清單](../lisp/sd-leaf-locations.md): 整理候選位置，顯示可供選取的程式碼摘要。
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。
@@ -50,7 +50,7 @@
     - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對分頁與快照，必要時重查建議和路徑，交付整批編輯。
     - [純 Java 來源目錄涵蓋](../lisp/sd-leaf-java-coverage.md): 核對可能含有舊名稱的 Java 檔案是否都在服務已知的來源目錄內。
     - [符號重新命名](../lisp/sd-leaf-rename.md): 在游標處更改名稱，更新服務辨識的用法。
-    - [快速修正](../lisp/sd-leaf-quick-fix.md) (planned): 列出目前位置可用的修正，套用選取的文字修改。
+    - [快速修正](../lisp/sd-leaf-quick-fix.md): 列出目前位置可用的修正，套用選取的文字修改。
     - [程式碼格式化](../lisp/sd-leaf-reformat.md) (planned): 依選取範圍向服務要求格式化。
     - [整理匯入](../lisp/sd-leaf-optimize-imports.md) (planned): 要求服務整理目前檔案的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
@@ -89,11 +89,13 @@
 | ReformatCode | Ctrl+Alt+L | 全檔與選段 | 全檔 | 未宣告 |
 | OptimizeImports | Ctrl+Alt+O | 回傳待解析動作 | 回傳文字修改 | 宣告，範例未回傳動作 |
 
-表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名，其餘三項尚待實作。
+表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名，其餘三項尚未接入工作台。
 
 預期由同一動作接收快捷鍵、搜尋與選單操作。依現有連線決定能否提供建議，缺少能力或沒有適用結果時提示原因。操作須保留未儲存內容，跨檔修改須整批成功，並提供一起復原的入口。拒絕服務主動要求改檔、執行命令或變更檔案結構。
 
 *符號重新命名*以原地輸入為優先。一般符號按 Enter 後直接套用通過檢查的整批修改，Esc 取消。參考 [IDEA 的預覽選項](https://www.jetbrains.com/help/idea/rename-refactorings.html)、[GoLand 的原地改名](https://www.jetbrains.com/help/go/rename-refactorings.html)及 [PyCharm 的套用與確認](https://www.jetbrains.com/help/pycharm/rename-refactorings.html)。需要改檔名或目錄的操作先拒絕。下一項缺口為 Java 公開類別與檔名一起重新命名，另待補上預覽、其他選項及衝突處理。
+
+*快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。初期只處理語言服務提供的目前文件文字修正。同列其他位置的錯誤、跨檔修正、完整意圖動作、子選單及預覽仍有差異。
 
 ## 組合與資料流
 
@@ -107,6 +109,10 @@ flowchart LR
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
+    Action -. 編輯區 Alt+Enter .-> Fix[快速修正]
+    Fix -->|查詢與解析| Service
+    Fix -->|修正清單| UI
+    Fix -->|選定的來源修改| Edit
     Action -->|編輯區 Shift+F6| Rename[符號重新命名]
     Rename -->|查詢改名範圍| Service
     Rename -->|換算原文位置| Review

@@ -2,7 +2,7 @@
 # 只接受隨附的輔助程式，來源與安裝檔名由此腳本決定。
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('conpty')][string]$Tool,
+    [Parameter(Mandatory)][ValidateSet('conpty','runner')][string]$Tool,
     [Parameter(Mandatory)][AllowEmptyString()][string]$Gcc
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,7 @@ function Invoke-Compiler([string]$Folder, [string[]]$Options) {
 
 # 使用固定的檔名與組建參數，避免路徑或時間戳改變摘要。
 function New-NativeHelper {
-    $folder = [IO.Directory]::CreateTempSubdirectory('TF-ConPTY-Build-').FullName
+    $folder = [IO.Directory]::CreateTempSubdirectory("TF-$Tool-Build-").FullName
     if ((Invoke-Compiler $folder '-dumpfullversion') -cne '15.2.0' -or
         (Invoke-Compiler $folder '-dumpmachine') -cne 'x86_64-w64-mingw32') {
         throw '需要 x86_64-w64-mingw32 GCC 15.2.0。'
@@ -60,7 +60,7 @@ if (![IO.Path]::IsPathFullyQualified($Gcc) -or ![IO.Path]::IsPathFullyQualified(
     throw 'GCC 與 LOCALAPPDATA 必須使用完整路徑。'
 }
 $Tool = $Tool.ToLowerInvariant()
-$label = '終端連線程式'
+$label = if ($Tool -eq 'runner') { '本機程式執行器' } else { '終端連線程式' }
 $digest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "$Tool.sha256")).Trim()
 if ($digest -cnotmatch '^[0-9A-F]{64}$') { throw '發行摘要格式錯誤。' }
 $name = "traceforge-$Tool.exe"

@@ -57,7 +57,13 @@
     - [整理匯入](../lisp/sd-leaf-optimize-imports.md): 要求服務整理目前檔案的匯入。
     - [Java 匯入檢查](../lisp/sd-leaf-imports-java.md): 核對整理前後的匯入與正文，攔下可能仍在使用的匯入遭移除的建議。
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
-    - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點與變數。
+    - [工具鏈與建置](../lisp/sd-leaf-toolchain.md) (planned): 管理工具鏈選擇與建置。
+    - [Run 工具窗](../lisp/sd-leaf-run.md) (planned): 協調專案信任、執行組態、手動執行、重跑與停止。
+    - [Python 執行設定](../lisp/sd-leaf-run-python.md) (planned): 選擇直譯器並建立目前檔案的執行設定。
+    - [執行主控台](../lisp/sd-leaf-run-console.md) (planned): 顯示輸出、接受輸入並管理執行器。
+    - [本機程式執行器](../native/sd-leaf-runner.md): 啟動採用一般管線的程式並管理其程序樹。
+    - [測試執行](../lisp/sd-leaf-tests.md) (planned): 執行測試並顯示結果樹。
+    - [偵錯](../lisp/sd-leaf-debug.md) (planned): 管理偵錯工作階段、斷點與變數。
     - [終端工作階段](../lisp/sd-leaf-terminal-session.md): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
     - [終端操作介面](../lisp/sd-leaf-terminal-view.md): 管理單一終端的按鍵、標題、顯示尺寸與關閉確認。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md): 在受信任專案手動開啟互動式終端，切換工具窗並管理工作階段的存續。
@@ -117,6 +123,14 @@ flowchart LR
     Project["workspace.#lt;project#gt;"] -->|檔案、焦點與選取| UI
     UI -->|輸入| Action["action.#lt;context#gt;"]
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
+    Action -->|受信任專案手動執行| Run[Run 工具窗]
+    Run -->|要求執行設定| PyRun[Python 執行設定]
+    PyRun -->|工具與引數| Run
+    Run -->|執行或停止| RunConsole[執行主控台]
+    RunConsole -->|啟動與輸入| Runner[本機程式執行器]
+    Runner -->|輸出與結束碼| RunConsole
+    RunConsole -->|執行狀態| Run
+    Run -->|顯示或收合| UI
     Action -->|受信任專案手動開啟| Terminal[終端機工具窗]
     Terminal -->|開啟及聚焦| TerminalView[終端操作介面]
     TerminalView -->|開啟、按鍵及尺寸| Session[終端工作階段]

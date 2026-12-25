@@ -1030,6 +1030,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [編輯回應驗證](lisp/sd-leaf-edit-response.md) 核對語言服務回覆的目標、版本與修改範圍。[測試](tests/edit-response.el) 涵蓋不同欄位編碼、混合換行與過期快照。
 - [背景目標準備](lisp/sd-leaf-edit-targets.md) 在工作台背景開啟文件，核對同一服務並清理暫開分頁。[測試](tests/edit-targets.el) 涵蓋分批準備、逾時、取消與保留草稿。
 - [語言服務編輯](lisp/sd-leaf-workspace-edit.md) 依分頁快照決定是否重查修改建議，在記憶體中整批套用。[測試](tests/workspace-edit.el) 涵蓋跨檔修改、失效、取消和復原。
+- [符號改名效能](lisp/sd-leaf-rename-perf.md) 在 Windows Emacs 31.1、Go 1.27.3 與 gopls 0.22.0，以 [PowerShell 腳本](lisp/benchmark-rename.ps1) 指定 `-Go`、`-Gopls` 完整路徑執行。版本 `3a908c7` 的 25 輪測試每輪修改 32 份文件共 96 處。最大同步停頓 106.563 毫秒，從按鍵到完成最長 2.420 秒。每檔 300 行且大多是註解，結果不能推及大型文件、Python 或 Java。
 - [純 Java 來源目錄涵蓋](lisp/sd-leaf-java-coverage.md) 在改名前搜尋含舊名稱的文件，必要時讓服務在背景辨認其他來源目錄。[測試](tests/java-coverage.el) 涵蓋多個來源目錄、未儲存分頁、搜尋不完整及中止清理。
 - [符號重新命名](lisp/sd-leaf-rename.md) 提供原地名稱欄與整批套用流程。[43 項測試](tests/rename.el) 核對連續按鍵、焦點、取消與修改。可從[工作台](#重新命名符號)按 Shift+F6 啟動。在 Windows Emacs 31.1 以啟動器副本、隔離範例及合成按鍵驗證 Go、Python、純 Java、離線 Maven 與 Gradle 的跨檔改名。五組都確認整批復原、重做及磁碟原文不變。另以 Go 確認選單事件和動作搜尋可開啟改名欄，等候修改時按 Esc 可取消。在改名欄輸入後，向主視窗送出合成側鍵 4 事件，已確認欄位關閉並返回上一份檔案。尚待實機目視確認深淺主題的邊框與裁切、欄位加寬是否閃動，以及實體鍵盤注音選字的 Enter 是否會誤送改名。輸入期間不會同步預覽其他用法。沒有候選名稱、預覽與衝突選項，不額外更新註解或字串。需要同時改檔名的 Java 公開類別會遭拒。純 Java 在核對來源目錄時可能取代快速文件查詢。三個來源目錄、四份文件的隔離樣本中，從開始核對到套用完成首次約 10.8 秒，其中約 7.8 秒用於核對目錄。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。

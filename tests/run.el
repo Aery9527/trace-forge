@@ -1611,6 +1611,71 @@
       (tf-rx-with 'trusted (tf-rx-start)))
     (should-not calls)))
 
+(ert-deftest tf-rx-maven-external-first ()
+  "首次準備失敗後，其他視窗撤權，下一次被拒時清除許可。"
+  (tf-rx-maven
+    (let ((traceforge-trust-changed-hook nil) (token (traceforge-trust-ui-session)))
+      (funcall go)
+      (funcall done nil tf-rx-maven-failure)
+      (should-not traceforge-run--token)
+      (should (zerop reset))
+      (tf-rx-trust 'preview)
+      (should (eq token (traceforge-trust-ui-session)))
+      (should-error (traceforge-run-current) :type 'user-error)
+      (should (= started reset 1)))))
+
+(ert-deftest tf-rx-maven-external-restore ()
+  "模擬準備模組保留已核准的許可，外部恢復信任後仍須重新詢問。"
+  (tf-rx-maven
+    (let ((traceforge-trust-changed-hook nil) approved (asked 0))
+      (setq immediate (lambda (ask finish)
+                        (unless approved
+                          (cl-incf asked)
+                          (funcall ask nil (lambda (yes)
+                                             (setq approved yes)
+                                             (funcall finish nil tf-rx-maven-failure))))))
+      (cl-letf (((symbol-function 'traceforge-maven-prepare-reset) (lambda () (setq approved nil))))
+        (funcall go)
+        (funcall prompt t)
+        (should approved)
+        (tf-rx-trust 'preview)
+        (should-error (traceforge-run-current) :type 'user-error)
+        (tf-rx-trust 'trusted)
+        (setq prompt nil)
+        (funcall go)
+        (should (= 2 asked))
+        (should (functionp prompt))))))
+
+(ert-deftest tf-rx-maven-external-cold ()
+  "未曾載入準備模組時拒絕執行，不額外載入或呼叫該模組。"
+  (tf-rx-with 'trusted
+    (let ((traceforge-trust-changed-hook nil))
+      (should-not (featurep 'traceforge-maven-prepare))
+      (tf-rx-trust 'preview)
+      (should-error (traceforge-run-current) :type 'user-error)
+      (should-not (featurep 'traceforge-maven-prepare)))))
+
+(ert-deftest tf-rx-maven-external-result ()
+  "已有執行分頁時拒絕重跑，仍須清掉分頁與執行記憶。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)) (traceforge-trust-changed-hook nil))
+      (tf-rx-trust 'preview)
+      (should-error (traceforge-run-rerun) :type 'user-error)
+      (should-not (buffer-live-p old))
+      (should-not traceforge-run--last)
+      (should (= reset 1)))))
+
+(ert-deftest tf-rx-maven-external-stale ()
+  "先前工作階段的啟動要求失效時，不得重設其他期間的準備。"
+  (tf-rx-maven
+    (funcall go)
+    (should-error (traceforge-run--authorize tf-rx-root (make-symbol "stale")) :type 'user-error)
+    (should (zerop reset))
+    (should-not cancelled)
+    (should (tf-rx-status-p))
+    (funcall done config nil)
+    (tf-rx-visible tf-rx-second)))
+
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"
   (and (zerop (ert-stats-completed-unexpected stats))

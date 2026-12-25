@@ -143,7 +143,10 @@
                (equal root (traceforge-workbench-root))
                (eq token (traceforge-trust-ui-session))
                (eq 'trusted (car (traceforge-trust-choice root))))
-    (when (traceforge-run--owns-p token) (traceforge-run--clear))
+    ;; 首次建置失敗後還沒有分頁，但可能已核准建置。不可重設其他工作正在使用的許可。
+    (cond
+     ((traceforge-run--owns-p token) (traceforge-run--clear))
+     ((not traceforge-run--preparing) (traceforge-run--reset-permit)))
     (user-error "請先信任目前專案再執行程式")))
 
 (defun traceforge-run--continue (owner action)

@@ -58,7 +58,7 @@
     - [Java 匯入檢查](../lisp/sd-leaf-imports-java.md): 核對整理前後的匯入與正文，攔下可能仍在使用的匯入遭移除的建議。
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點與變數。
-    - [終端工作階段](../lisp/sd-leaf-terminal-session.md) (planned): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
+    - [終端工作階段](../lisp/sd-leaf-terminal-session.md): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md) (planned): 在受信任專案手動開啟互動式終端，管理畫面、焦點與工作階段。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

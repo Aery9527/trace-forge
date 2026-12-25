@@ -1625,8 +1625,9 @@
 
 (defun traceforge-workbench--bottom-killed ()
   "下方任一面板消失時一併收合其餘面板。"
+  ;; 收合會聚焦編輯區，後續刪除掛鉤仍須在原工具的緩衝區執行。
   (when (traceforge-workbench--bottom-uses-p (current-buffer))
-    (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id)))
+    (save-current-buffer (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id))))
 
 (defun traceforge-workbench--release-bottom (keep)
   "移除下方窗格的監聽，保留 KEEP 中的窗格供新內容使用。"

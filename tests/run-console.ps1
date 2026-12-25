@@ -5,12 +5,15 @@ param(
     [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$ToolWindow,
     [switch]$Empty,
     [switch]$View,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if ($View -and $Empty) { throw '請只指定 -View 或 -Empty' }
+if ([int]$View.IsPresent + [int]$Empty.IsPresent + [int]$ToolWindow.IsPresent -gt 1) {
+    throw '請只指定 -View、-Empty 或 -ToolWindow 其中之一'
+}
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $lab = [IO.Directory]::CreateTempSubdirectory('TF-Console-').FullName
 $lab
@@ -18,12 +21,18 @@ $project = [IO.Directory]::CreateDirectory("$lab/專案 [A] 😀").FullName
 $init = [IO.Directory]::CreateDirectory("$lab/init").FullName
 $lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
 $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
-$suite = if ($Empty) { 'run-empty' } elseif ($View) { 'run-view' } else { 'run-console' }
-$source = if ($Empty -or $View) { 'traceforge-run-view.el' } else { 'traceforge-run-console.el' }
-if ($Empty -or $View) {
-    foreach ($unit in 'actions','appearance','run-console') {
-        [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
-    }
+$suite = 'run-console'
+$units = @()
+if ($ToolWindow) {
+    $suite = 'run'
+    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-console'
+} elseif ($Empty -or $View) {
+    $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
+    $units = 'actions','appearance','run-console'
+}
+$source = if ($Empty) { 'traceforge-run-view.el' } else { "traceforge-$suite.el" }
+foreach ($unit in $units) {
+    [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
 }
 [IO.File]::Copy("$root/lisp/$source", "$lib/$source")
 if (!$Empty) {
@@ -58,7 +67,7 @@ function New-TestEmacs {
     return $info
 }
 
-if (!$Empty) {
+if (!$Empty -and !$ToolWindow) {
     [IO.File]::WriteAllText("$project/主程式 😀.py", @'
 import ctypes, os, sys, threading, time
 from pathlib import Path

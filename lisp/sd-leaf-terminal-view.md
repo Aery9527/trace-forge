@@ -2,10 +2,10 @@
 
 - `parts`:
 - `depends`:
-    - [外觀](sd-leaf-appearance.md): 依工作台主題顯示標題、分頁及確認按鈕。
+    - [外觀](sd-leaf-appearance.md): 依工作台主題顯示標題及分頁。
     - [終端工作階段](sd-leaf-terminal-session.md): 開啟專屬終端，轉送按鍵、文字和尺寸，取得純文字與結束通知。
     - [動作與快捷鍵](sd-leaf-actions.md): 讓出鍵位，取得目前方案並執行保留的全域動作。
-    - [共用彈窗](sd-leaf-popup.md): 以強制回應視窗確認是否結束工作階段。
+    - [共用彈窗](sd-leaf-popup.md): 以共用的兩按鈕確認窗詢問是否結束工作階段。
 - `tags`:
 
 ## 職責與邊界

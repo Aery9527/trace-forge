@@ -1383,6 +1383,148 @@
                                     :type 'user-error)))))
     (should-not unread-command-events)))
 
+(defconst tf-popup-yes "Stop and Rerun")
+(defconst tf-popup-no "Cancel")
+(defconst tf-popup-question "Already running.\nWould you like to stop it?")
+(defvar tf-popup-replies nil "收到的選擇。")
+
+(defun tf-popup-confirm-options (default)
+  "提供預選 DEFAULT 的完整設定。"
+  (list :default default :accept tf-popup-yes :cancel tf-popup-no
+        :callback (lambda (yes) (push yes tf-popup-replies))))
+
+(defun tf-popup-confirm (default &optional callback)
+  "顯示兩行確認，預選 DEFAULT，接受選用的 CALLBACK。"
+  (let ((options (tf-popup-confirm-options default)))
+    (when callback (setq options (plist-put options :callback callback)))
+    (car (push (traceforge-popup-confirm tf-popup-title tf-popup-question options) tf-popup-frames))))
+
+(ert-deftest tf-popup-confirm-next ()
+  (tf-popup
+    (let* ((frame (tf-popup-confirm 'accept
+                                   (lambda (ok)
+                                     (should (and ok (eq (selected-window) origin)))
+                                     (cl-incf calls)
+                                     (tf-popup-confirm 'cancel))))
+           (dialog (window-buffer (frame-selected-window frame))))
+      (execute-kbd-macro [return])
+      (should (= calls 1))
+      (should-not (buffer-live-p dialog))
+      (should-not (frame-live-p frame))
+      (should (eq (selected-frame) (car tf-popup-frames)))
+      (should-not (eq (selected-frame) home)))))
+
+(ert-deftest tf-popup-confirm-default-cancel ()
+  (tf-popup
+    (let (tf-popup-replies)
+      (tf-popup-confirm 'cancel)
+      (execute-kbd-macro [return])
+      (should (equal tf-popup-replies '(nil)))
+      (should (eq (selected-window) origin)))))
+
+(ert-deftest tf-popup-confirm-switch ()
+  (tf-popup
+    (dolist (keys '([left 32] [right return] [tab 32] [backtab return] [S-tab return]))
+      (let (tf-popup-replies)
+        (tf-popup-confirm 'cancel)
+        (execute-kbd-macro keys)
+        (should (equal tf-popup-replies '(t)))))))
+
+(ert-deftest tf-popup-confirm-escape ()
+  (tf-popup
+    (dolist (keys '([escape] [M-f4]))
+      (let (tf-popup-replies)
+        (tf-popup-confirm 'accept)
+        (execute-kbd-macro keys)
+        (should (equal tf-popup-replies '(nil)))
+        (should (eq (selected-window) origin))))))
+
+(ert-deftest tf-popup-confirm-withdraw ()
+  (tf-popup
+    (let* ((tf-popup-replies nil) (frame (tf-popup-confirm 'accept)))
+      (traceforge-popup-close frame)
+      (traceforge-popup-close frame)
+      (should (equal tf-popup-replies '(nil)))
+      (should (eq (selected-window) origin)))))
+
+(ert-deftest tf-popup-confirm-invalid ()
+  (tf-popup
+    (let ((frame (tf-popup-ready)) tf-popup-replies)
+      (dolist (key '(:accept :cancel :default :callback))
+        (let ((options (plist-put (tf-popup-confirm-options 'accept) key nil)))
+          (should-error (traceforge-popup-confirm tf-popup-title tf-popup-question options)
+                        :type 'user-error)))
+      (dolist (bad '(" " "a\nb\nc" nil))
+        (should-error (traceforge-popup-confirm tf-popup-title bad (tf-popup-confirm-options 'cancel))
+                      :type 'user-error))
+      (should (eq traceforge-popup--frame frame))
+      (should-not tf-popup-replies)
+      (should (zerop calls)))))
+
+(ert-deftest tf-popup-confirm-failure ()
+  (tf-popup
+    (let (tf-popup-replies dialog child)
+      (cl-letf (((symbol-function 'traceforge-popup-show)
+                 (lambda (frame &rest _)
+                   (setq child frame dialog (window-buffer (frame-selected-window frame)))
+                   (user-error "%s" tf-popup-failure))))
+        (should-error (tf-popup-confirm 'accept) :type 'user-error))
+      (should (and child dialog))
+      (should-not (frame-live-p child))
+      (should-not (buffer-live-p dialog))
+      (should-not traceforge-popup--response)
+      (should-not traceforge-popup--release)
+      (should-not tf-popup-replies))))
+
+(ert-deftest tf-popup-confirm-exclusive ()
+  (tf-popup
+    (let* ((tf-popup-replies nil) (frame (tf-popup-confirm 'accept)))
+      (execute-kbd-macro [tab])
+      (should-error (tf-popup-confirm 'accept) :type 'user-error)
+      (should (eq frame (selected-frame)))
+      (should-not tf-popup-replies)
+      (execute-kbd-macro [return])
+      (should (equal tf-popup-replies '(nil))))))
+
+(defun tf-popup-confirm-point (label)
+  "找出按鈕 LABEL 在子視窗內的起點。"
+  (save-excursion
+    (goto-char (point-min))
+    (search-forward label)
+    (match-beginning 0)))
+
+(ert-deftest tf-popup-confirm-click ()
+  (tf-popup
+    (dolist (choice (list tf-popup-yes tf-popup-no))
+      (let* ((tf-popup-replies nil)
+             (yes (equal choice tf-popup-yes))
+             (frame (tf-popup-confirm (if yes 'cancel 'accept)))
+             (win (frame-selected-window frame))
+             (pos (tf-popup-confirm-point choice)))
+        (execute-kbd-macro (vector (list 'mouse-1 (tf-popup-pos win))))
+        (should (and (frame-live-p frame) (not tf-popup-replies)))
+        (execute-kbd-macro (vector (list 'mouse-1 (list win pos '(0 . 0) 0))))
+        (should (equal tf-popup-replies (list yes)))))))
+
+(ert-deftest tf-popup-confirm-resize ()
+  (tf-popup
+    (let* ((tf-popup-replies nil) (frame (tf-popup-confirm 'accept))
+           (width (frame-width home)) (height (frame-height home)))
+      (unwind-protect
+          (progn
+            (execute-kbd-macro [right])
+            (set-frame-size home (- width 5) height)
+            (traceforge-popup--resized home)
+            (redisplay t)
+            (should (string-search tf-popup-question (buffer-string)))
+            (dolist (label (list tf-popup-yes tf-popup-no))
+              (let ((start (tf-popup-confirm-point label)))
+                (should (pos-visible-in-window-p start (frame-selected-window frame)))
+                (should (pos-visible-in-window-p (+ start (1- (length label))) (frame-selected-window frame)))))
+            (execute-kbd-macro [return])
+            (should (equal tf-popup-replies '(nil))))
+        (set-frame-size home width height)))))
+
 (defun tf-popup-run ()
   "在原生視窗中執行共用彈窗測試。"
   (prefer-coding-system 'utf-8)

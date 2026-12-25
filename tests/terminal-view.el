@@ -308,6 +308,26 @@
   (mapcar (lambda (var) (list (copy-sequence (symbol-value var)) (copy-sequence (default-value var))))
           '(emulation-mode-map-alists window-size-change-functions window-selection-change-functions)))
 
+(ert-deftest tf-tv-other-owner ()
+  "從另一個終端停止確認中的工作階段，只撤回原本的確認。"
+  (tf-tv-with 'wire
+    (tf-tv-open)
+    (let ((first (current-buffer)) (second (generate-new-buffer " *其他終端*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer second)
+            (tf-tv-open)
+            (switch-to-buffer first)
+            (tf-tv-confirm)
+            (let ((frame (selected-frame)))
+              (with-current-buffer second
+                (with-current-buffer first (traceforge-terminal-view-stop))
+                (should (eq second (current-buffer)))
+                (should (traceforge-terminal-session-live-p)))
+              (should-not (frame-live-p frame))
+              (should-not tf-tv-events)))
+        (when (buffer-live-p second) (kill-buffer second))))))
+
 (ert-deftest tf-tv-stop-confirming ()
   (dolist (action '(stop kill))
     (tf-tv-with 'wire

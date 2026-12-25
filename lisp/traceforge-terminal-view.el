@@ -149,107 +149,27 @@
             (propertize (traceforge-terminal-view--button "  −  " "Hide" #'traceforge-terminal-view--hide)
                         'face traceforge-terminal-view--font))))
 
-(defvar traceforge-terminal-view--frame nil "目前的關閉確認窗。")
-(defvar traceforge-terminal-view--dialog nil "確認窗專用的緩衝區。")
-(defvar traceforge-terminal-view--owner nil "開啟確認的緩衝區和識別子。")
-(defvar traceforge-terminal-view--terminate nil "確認窗中是否選取 Terminate。")
-(defconst traceforge-terminal-view--title "Process 'Local' Is Running" "單一分頁的確認標題。")
+(defvar-local traceforge-terminal-view--frame nil "本終端正在等候回應的確認窗。")
 
-(defun traceforge-terminal-view--choice (name terminate)
-  "顯示名為 NAME 的按鈕。TERMINATE 表示要結束工作階段。"
-  (let* ((selected (eq terminate traceforge-terminal-view--terminate))
-         (accent (face-foreground 'traceforge-appearance-warning-link nil t))
-         (face (if selected
-                   `(:foreground ,(face-background 'header-line nil t) :background ,accent
-                     :box (:line-width 5 :color ,accent))
-                 `(:inherit tab-line-tab-current
-                   :box (:line-width 5 :color ,(face-background 'tab-line-tab-current nil t))))))
-    (propertize (concat "   " name "   ") 'face (list face traceforge-terminal-view--font)
-                'traceforge-terminal-choice (if terminate 'terminate 'cancel)
-                'mouse-face 'highlight 'pointer 'hand)))
-
-(defun traceforge-terminal-view--paint ()
-  "重排關閉確認內容與按鈕。"
-  (traceforge-popup-size traceforge-terminal-view--frame '(430 . 146))
-  (with-current-buffer traceforge-terminal-view--dialog
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (insert "\n     " (propertize traceforge-terminal-view--title 'face 'bold)
-              "\n\n     Do you want to terminate the process 'Local'?\n\n"
-              (propertize " " 'display `(space :align-to (- right (,(traceforge-popup-px 200)))))
-              (traceforge-terminal-view--choice "Terminate" t)
-              "     " (traceforge-terminal-view--choice "Cancel" nil))
-      (goto-char 1))))
-
-(defun traceforge-terminal-view--cleanup ()
-  "外部關閉也只釋放確認窗，不授權停止。"
-  (let ((buffer traceforge-terminal-view--dialog))
-    (setq traceforge-terminal-view--frame nil traceforge-terminal-view--dialog nil
-          traceforge-terminal-view--owner nil traceforge-terminal-view--terminate nil)
-    (when (buffer-live-p buffer) (kill-buffer buffer))))
-
-(defun traceforge-terminal-view--cancel ()
-  "取消確認，恢復原焦點。"
-  (interactive)
-  (when traceforge-terminal-view--frame (traceforge-popup-close traceforge-terminal-view--frame)))
-
-(defun traceforge-terminal-view--move ()
-  "在兩個決定之間切換焦點。"
-  (interactive)
-  (setq traceforge-terminal-view--terminate (not traceforge-terminal-view--terminate))
-  (traceforge-terminal-view--paint))
-
-(defun traceforge-terminal-view--choose ()
-  "關閉確認後，只對原本的工作階段套用決定。"
-  (interactive)
-  (let ((owner traceforge-terminal-view--owner)
-        (terminate traceforge-terminal-view--terminate))
-    (traceforge-terminal-view--cancel)
-    (when (and terminate (buffer-live-p (car owner)))
-      (with-current-buffer (car owner)
-        (when (eq (cdr owner) traceforge-terminal-view--active)
-          (traceforge-terminal-view--end nil))))))
-
-(defun traceforge-terminal-view--click ()
-  "依點擊處執行所選的決定。"
-  (interactive)
-  (let ((index (posn-point (event-end last-input-event))))
-    (when (integerp index)
-      (when-let* ((choice (get-text-property index 'traceforge-terminal-choice traceforge-terminal-view--dialog)))
-        (setq traceforge-terminal-view--terminate (eq choice 'terminate))
-        (traceforge-terminal-view--choose)))))
-
-(defconst traceforge-terminal-view--response
-  (define-keymap "<escape>" #'traceforge-terminal-view--cancel "M-<f4>" #'traceforge-terminal-view--cancel
-                 "<left>" #'traceforge-terminal-view--move "<right>" #'traceforge-terminal-view--move
-                 "<tab>" #'traceforge-terminal-view--move "<backtab>" #'traceforge-terminal-view--move
-                 "S-<tab>" #'traceforge-terminal-view--move "<return>" #'traceforge-terminal-view--choose
-                 "SPC" #'traceforge-terminal-view--choose "<mouse-1>" #'traceforge-terminal-view--click)
-  "只接受確認所需的按鍵與點擊。")
+(defun traceforge-terminal-view--answer (buffer session terminate)
+  "只對 BUFFER 原本的 SESSION 套用 TERMINATE 決定。"
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (eq session traceforge-terminal-view--active)
+        (setq traceforge-terminal-view--frame nil)
+        (when terminate (traceforge-terminal-view--end nil))))))
 
 (defun traceforge-terminal-view--ask ()
-  "要求使用者確認是否結束目前終端。"
+  "確認是否結束目前終端。"
   (interactive)
   (when (and traceforge-terminal-view--active (not traceforge-terminal-view--frame))
-    (let ((frame (traceforge-popup-create traceforge-terminal-view--title
-                                          #'traceforge-terminal-view--cleanup
-                                          #'traceforge-terminal-view--paint))
-          ready)
-      (unwind-protect
-          (progn
-            (setq traceforge-terminal-view--frame frame traceforge-terminal-view--terminate t
-                  traceforge-terminal-view--owner (cons (current-buffer) traceforge-terminal-view--active)
-                  traceforge-terminal-view--dialog (generate-new-buffer " *Terminal Close*"))
-            (with-current-buffer traceforge-terminal-view--dialog
-              (special-mode)
-              (setq-local cursor-type nil mode-line-format nil header-line-format nil
-                          display-line-numbers nil truncate-lines t)
-              (face-remap-add-relative 'default traceforge-terminal-view--font 'mode-line))
-            (set-window-buffer (frame-selected-window frame) traceforge-terminal-view--dialog)
-            (traceforge-terminal-view--paint)
-            (traceforge-popup-show frame traceforge-terminal-view--response)
-            (setq ready t))
-        (unless ready (traceforge-terminal-view--cancel))))))
+    (let* ((buffer (current-buffer))
+           (session traceforge-terminal-view--active)
+           (answer (lambda (yes) (traceforge-terminal-view--answer buffer session yes)))
+           (frame (traceforge-popup-confirm
+                   "Process 'Local' Is Running" "Do you want to terminate the process 'Local'?"
+                   (list :accept "Terminate" :cancel "Cancel" :default 'accept :callback answer))))
+      (with-current-buffer buffer (setq traceforge-terminal-view--frame frame)))))
 
 (define-derived-mode traceforge-terminal-view-mode special-mode "Terminal"
   "在專用緩衝區顯示互動終端。"
@@ -266,7 +186,8 @@
 (defun traceforge-terminal-view-stop ()
   "撤回確認並釋放目前緩衝區的終端，不通知呼叫端。"
   (when traceforge-terminal-view--active
-    (let ((owner (eq traceforge-terminal-view--active (cdr traceforge-terminal-view--owner))))
+    (let ((frame traceforge-terminal-view--frame))
+      (setq traceforge-terminal-view--frame nil)
       (setq traceforge-terminal-view--active nil traceforge-terminal-view--maps nil
             traceforge-terminal-view--notify nil traceforge-terminal-view--size nil)
       (remove-hook 'kill-buffer-hook #'traceforge-terminal-view-stop t)
@@ -276,7 +197,7 @@
       (kill-local-variable 'emulation-mode-map-alists)
       (traceforge-actions-suspend nil)
       (traceforge-terminal-session-stop)
-      (when owner (save-current-buffer (traceforge-terminal-view--cancel))))))
+      (when frame (save-current-buffer (traceforge-popup-close frame))))))
 
 (defun traceforge-terminal-view--end (reason)
   "釋放所有資源後通知呼叫端結束原因 REASON。"

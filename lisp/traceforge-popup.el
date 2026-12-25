@@ -355,5 +355,102 @@ ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"
     (dolist (entry commands) (traceforge-popup--bind map (car entry) (cdr entry)))
     map))
 
+(defconst traceforge-popup--confirm-font '(:family "Segoe UI" :height 105)
+  "確認窗使用的介面字型。")
+
+(defun traceforge-popup--choice (spec key)
+  "使用 SPEC 的選取狀態繪製 KEY 所指的按鈕。"
+  (let* ((selected (eq (plist-get spec :selected) key))
+         (link (if (facep 'traceforge-appearance-warning-link) 'traceforge-appearance-warning-link 'link))
+         (normal (if (facep 'tab-line-tab-current) 'tab-line-tab-current 'mode-line-inactive))
+         (accent (face-foreground link nil t))
+         (face (if selected
+                   `(:foreground ,(face-background 'header-line nil t) :background ,accent
+                     :box (:line-width 5 :color ,accent))
+                 `(:inherit ,normal
+                   :box (:line-width 5 :color ,(face-background normal nil t))))))
+    (propertize (concat "   " (plist-get spec key) "   ") 'face (list face traceforge-popup--confirm-font)
+                'traceforge-popup-choice key 'mouse-face 'highlight 'pointer 'hand)))
+
+(defun traceforge-popup--draw-confirm (frame buffer spec)
+  "在 FRAME 的 BUFFER 繪製 SPEC 的標題、訊息與按鈕。"
+  (traceforge-popup-size frame (if (string-search "\n" (plist-get spec :text)) '(430 . 166) '(430 . 146)))
+  (with-current-buffer buffer
+    (let* ((inhibit-read-only t)
+           (buttons (concat (traceforge-popup--choice spec :accept) "     "
+                            (traceforge-popup--choice spec :cancel)))
+           (space (max (traceforge-popup-px 200) (+ (string-pixel-width buttons) (traceforge-popup-px 18)))))
+      (erase-buffer)
+      (insert "\n     " (propertize (plist-get spec :title) 'face 'bold)
+              "\n\n     " (plist-get spec :text) "\n\n"
+              (propertize " " 'display `(space :align-to (- right (,space)))) buttons)
+      (goto-char (point-min)))))
+
+(defun traceforge-popup--confirm-keys (buffer move choose)
+  "為 BUFFER 建立切換 MOVE 與決定 CHOOSE 的回應表。"
+  (let ((cancel (lambda () (interactive) (funcall choose :cancel)))
+        (click (lambda ()
+                 (interactive)
+                 (let ((position (posn-point (event-end last-input-event))))
+                   (when-let* (((integerp position))
+                               (key (get-text-property position 'traceforge-popup-choice buffer)))
+                     (funcall choose key))))))
+    (define-keymap "<escape>" cancel "M-<f4>" cancel "<left>" move "<right>" move
+                   "<tab>" move "<backtab>" move "S-<tab>" move "<return>" choose
+                   "SPC" choose "<mouse-1>" click)))
+
+(defun traceforge-popup--confirm-spec (title text options)
+  "建窗前檢查 TITLE、TEXT、OPTIONS，複製本次確認需要的文字。"
+  (unless (and (proper-list-p options) (plistp options)
+               (memq (plist-get options :default) '(accept cancel))
+               (functionp (plist-get options :callback)))
+    (user-error "請指定確認窗的預選按鈕與回呼"))
+  (let ((accept (plist-get options :accept)) (cancel (plist-get options :cancel)))
+    (dolist (s (list title text accept cancel))
+      (unless (and (stringp s) (not (string-blank-p s))) (user-error "確認窗需要標題、訊息與兩個按鈕")))
+    (when (or (string-match-p "[\r\n]" (concat title accept cancel))
+              (string-match-p "\r\\|\n.*\n" text))
+      (user-error "確認訊息最多兩行，標題和按鈕限單行"))
+    (list :title (substring-no-properties title) :text (substring-no-properties text)
+          :accept (substring-no-properties accept) :cancel (substring-no-properties cancel)
+          :selected (if (eq (plist-get options :default) 'accept) :accept :cancel))))
+
+(defun traceforge-popup-confirm (title text options)
+  "以 TITLE 與 TEXT 顯示確認，回傳可撤回的 frame。
+OPTIONS 須提供 :accept 和 :cancel 文字、:default 選項 accept 或 cancel
+及 :callback 函式。確認時在焦點還原後通知 t，取消時在清理中通知 nil。"
+  (let* ((spec (traceforge-popup--confirm-spec title text options))
+         (callback (plist-get options :callback))
+         frame buffer ready accepted
+         (cleanup (lambda ()
+                    (when (buffer-live-p buffer) (kill-buffer buffer))
+                    (when (and ready (not accepted)) (funcall callback nil))))
+         (draw (lambda () (traceforge-popup--draw-confirm frame buffer spec)))
+         (move (lambda ()
+                 (interactive)
+                 (plist-put spec :selected (if (eq :accept (plist-get spec :selected)) :cancel :accept))
+                 (funcall draw)))
+         (choose (lambda (&optional key)
+                   (interactive)
+                   (when (and ready (eq frame traceforge-popup--frame))
+                     (setq accepted (eq :accept (or key (plist-get spec :selected))))
+                     (traceforge-popup-close frame)
+                     (when accepted (funcall callback t))))))
+    (setq frame (traceforge-popup-create (plist-get spec :title) cleanup draw))
+    (unwind-protect
+        (progn
+          (setq buffer (generate-new-buffer " *Confirm*"))
+          (with-current-buffer buffer
+            (special-mode)
+            (setq-local cursor-type nil mode-line-format nil header-line-format nil
+                        display-line-numbers nil truncate-lines t)
+            (face-remap-add-relative 'default traceforge-popup--confirm-font 'mode-line))
+          (set-window-buffer (frame-selected-window frame) buffer)
+          (funcall draw)
+          (traceforge-popup-show frame (traceforge-popup--confirm-keys buffer move choose))
+          (setq ready t)
+          frame)
+      (unless ready (traceforge-popup-close frame)))))
+
 (provide 'traceforge-popup)
 ;;; traceforge-popup.el ends here

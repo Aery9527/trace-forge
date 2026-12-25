@@ -251,7 +251,7 @@ LSP Workspace Root 不一定等於 Git Repository Root。在 Monorepo 中，Trac
 
 - 另備 JDK 21 以上供 JDT LS 1.61.0 使用。
 - 工作台用 Emacs Lisp 組合 `java.exe`、啟動 jar 和 Windows 共用設定的完整路徑，無須 `jdtls.exe`。
-- [Maven 離線匯入](#離線載入-maven-專案)已用兩個子模組驗證載入、更新相依與跨模組查詢。[Gradle 離線匯入](#離線載入-gradle-專案)限 JDK 21、Gradle 8.5 和已開啟的 Java 來源檔。Lombok 支援待實作。
+- [Maven 離線匯入](#離線載入-maven-專案)已用兩個子模組驗證載入、更新相依、跨模組查詢和[主類別執行](#maven-主類別)。[Gradle 離線匯入](#離線載入-gradle-專案)限 JDK 21、Gradle 8.5 和已開啟的 Java 來源檔。Lombok 支援待實作。
 - [服務快取](#java-快取與重連)依工作區和 JDK 位置區分。Maven 另依儲存庫與鏡像識別區分，Gradle 另依分發目錄、相依快取和根檔名區分。同一快取一次只供一個 TraceForge 使用。
 
 [Back to top](#quick-navigation)
@@ -574,7 +574,7 @@ pwsh -NoProfile -File .\tests\terminal-view.ps1 -ToolWindow -Compile
 
 ### 安裝本機程式執行器
 
-[執行器](native/sd-leaf-runner.md)透過一般管線啟動 Windows 程式。使用 Run 工具窗執行 Python、Go 或純 Java 前須先安裝。執行器不提供沙箱，只應執行受信任的程式。
+[執行器](native/sd-leaf-runner.md)透過一般管線啟動 Windows 程式。使用 Run 工具窗執行 Python、Go、純 Java 或 Maven 主類別前須先安裝。執行器不提供沙箱，只應執行受信任的程式。
 
 使用與終端連線程式相同的 Windows x64、PowerShell 7.6 及 GCC 15.2.0。兩個命令均可用 `-Gcc` 指定可信任的編譯器完整路徑。第一行在暫存目錄測試，預設使用 `%LOCALAPPDATA%\Programs\Python\Python312\python.exe`，可用 `-Python` 指定 Python 3.12 的完整路徑。第二行才安裝到 `%LOCALAPPDATA%\TraceForge\native\<摘要>\traceforge-runner.exe`。建置與安裝結果都須符合[發行摘要](native/runner.sha256)。
 
@@ -583,7 +583,7 @@ pwsh -NoProfile -File .\tests\runner.ps1
 pwsh -NoProfile -File .\native\install-runner.ps1
 ```
 
-安裝執行器後，可單獨測試[執行主控台](lisp/sd-leaf-run-console.md)。測試用 Python 3.12 在暫存專案建立腳本，並以隔離的 Windows Emacs 31.1 原生視窗測試互動、輸出和停止。加上 `-Empty` 可在不啟動執行器的情況下測試 Run 空窗。加上 `-ToolWindow` 可測試執行控制與工具窗，需要 Python、Go 和 JDK 21 以上。可用 `-Go` 指定 `go.exe` 完整路徑，用 `-JavaHome` 指定 JDK 完整目錄路徑。測試會隔離 Go 快取與模組目錄。加上 `-View` 可單獨測試 [Run 操作介面](lisp/sd-leaf-run-view.md) 的按鍵、標題列與待送文字編輯。可用 `-Python` 指定直譯器完整路徑。主控台每次執行累計接受 1 MiB 的 UTF-8 輸入，包含換行，保留最近 1,048,576 個輸出與已送出字元。
+安裝執行器後，可單獨測試[執行主控台](lisp/sd-leaf-run-console.md)。測試用 Python 3.12 在暫存專案建立腳本，並以隔離的 Windows Emacs 31.1 原生視窗測試互動、輸出和停止。加上 `-Empty` 可在不啟動執行器的情況下測試 Run 空窗。加上 `-ToolWindow` 可測試執行控制與工具窗，需要 Python、Go 和 JDK 21 以上。可用 `-Go` 指定 `go.exe` 完整路徑，用 `-JavaHome` 指定 JDK 完整目錄路徑。測試會隔離 Go 快取與模組目錄。Maven 執行控制案例以替身模擬服務和建置，真實 JDT LS 的驗證另見 [Run 接入驗證](scripts/sd-leaf-launch.md#run-接入驗證)。加上 `-View` 可單獨測試 [Run 操作介面](lisp/sd-leaf-run-view.md) 的按鍵、標題列與待送文字編輯。可用 `-Python` 指定直譯器完整路徑。主控台每次執行累計接受 1 MiB 的 UTF-8 輸入，包含換行，保留最近 1,048,576 個輸出與已送出字元。
 
 ```powershell
 pwsh -NoProfile -File .\tests\run-console.ps1
@@ -598,18 +598,18 @@ pwsh -NoProfile -File .\tests\run-console.ps1 -ToolWindow -Compile
 
 ### Run 工具窗與 Python 檔案
 
-在受信任的專案開啟 `hello.py`，輸入 `print("Hello")`，按 `Ctrl+Shift+F10`。工作台會先儲存所有已修改的檔案。下方 [Run 工具窗](lisp/sd-leaf-run.md)會顯示執行命令、`Hello` 和 `Process finished with exit code 0`。焦點留在編輯區。下表的快捷鍵也適用於 Go 套件與純 Java 主類別。安全預覽可開啟 Run 提示，不能執行。開啟專案或選擇信任都不會自動執行。
+在受信任的專案開啟 `hello.py`，輸入 `print("Hello")`，按 `Ctrl+Shift+F10`。工作台會先儲存所有已修改的檔案。下方 [Run 工具窗](lisp/sd-leaf-run.md)會顯示執行命令、`Hello` 和 `Process finished with exit code 0`。焦點留在編輯區。下表的快捷鍵也適用於 Go 套件、純 Java 與已載入的 Maven 主類別。安全預覽可開啟 Run 提示，不能執行。開啟專案或選擇信任都不會自動執行。
 
 | 操作 | 預設鍵 | 行為 |
 | --- | --- | --- |
-| Run Current File | Ctrl+Shift+F10 | 執行目前的 Python 腳本、Go 檔案所在的套件或純 Java 主類別。也可按右鍵選 Run 'hello'、Run 'go build server' 或 Run 'Main'。 |
+| Run Current File | Ctrl+Shift+F10 | 執行目前的 Python 腳本、Go 檔案所在的套件、純 Java 或已載入的 Maven 主類別。也可按右鍵選 Run 'hello'、Run 'go build server' 或 Run 'Main'。 |
 | Run | Shift+F10 | 執行上次成功啟動的檔案。第一次使用中央編輯區的檔案。主選單位置為 Run → Run。 |
-| Rerun | Ctrl+F5 | 在 Find 內處理重查，其他位置重跑現有分頁。若仍在執行，通過儲存與檢查後直接停止舊程序，不再詢問。 |
-| Stop | Ctrl+F2 | 直接終止程序及其子程序，保留輸出。沒有程序時，主選單 Run → Stop 仍可選取，但不執行操作。 |
+| Rerun | Ctrl+F5 | 在 Find 內處理重查，其他位置重跑現有分頁。略過停止舊程序的詢問。Maven 仍須核對建置許可，準備成功才停止舊程序。 |
+| Stop | Ctrl+F2 | 準備 Maven 執行時，先取消準備。再按一次才停止舊程序。沒有準備工作時，直接停止程序及其子程序，保留輸出。 |
 | Run Tool Window | Alt+4 | 開啟並聚焦，已聚焦時收合。也可選 View → Tool Windows → Run。 |
 
 - 可用 `Ctrl+Shift+A` 搜尋表內名稱，或在 Settings → Keymap 改鍵。為區分執行與切換工具窗，搜尋和設定中的工具窗名稱使用 Run Tool Window。在終端內，表中的預設鍵只有 `Alt+4` 會交給工作台。
-- Go 建置或 Java 編譯時可先輸入文字，須等主程式啟動後才能送出。程式執行時，在 Run 分頁按 Enter 送出，`Ctrl+D` 結束輸入，上下鍵切換輸入歷史。`Esc` 回編輯區，`Shift+Esc` 收合但不中止程式。`Ctrl+F4` 關閉分頁，若仍在執行會先詢問。
+- Go 建置或純 Java 編譯時可先輸入文字，須等主程式啟動後才能送出。程式執行時，在 Run 分頁按 Enter 送出，`Ctrl+D` 結束輸入，上下鍵切換輸入歷史。`Esc` 回編輯區，`Shift+Esc` 收合但不中止程式。`Ctrl+F4` 關閉分頁，若仍在執行會先詢問。
 - [Python 執行設定](lisp/sd-leaf-run-python.md)只接受專案內已存在的本機 `.py`，以腳本所在目錄為工作目錄，將專案根目錄加入 `PYTHONPATH` 開頭。從腳本目錄逐層向上到專案根目錄，使用最近的 `.venv\Scripts\python.exe`。沒有 `.venv` 目錄才取用 `TRACEFORGE_PYTHON`，未設定或空白時使用 `%LOCALAPPDATA%\Programs\Python\Python312\python.exe`。環境不完整或指定的路徑無效時停止。環境變數中的非系統字碼頁字元可能變成問號。
 - 目前只有一個執行分頁。程式仍在執行時，再用 Run 或 Run Current File 會先詢問是否替換。尚無自訂引數、持久化執行組態、並行執行或偵錯。尚未驗收實體 Shift+F10 是否同時觸發 Windows 右鍵選單，以及原生選單是否正確顯示檔名中的 `&`。
 
@@ -636,6 +636,8 @@ func main() {
 
 ### 執行 Java 檔案
 
+#### 純 Java
+
 在不使用建置工具的專案中建立 `src/sample/Main.java`。套件名稱須與來源根下的目錄相符。
 
 ```java
@@ -651,10 +653,24 @@ public class Main {
 信任專案後開啟這份檔案，按 `Ctrl+Shift+F10` 或按右鍵選 `Run 'Main'`。工作台先儲存所有修改，在 `src` 編譯，再以工作台根目錄為工作目錄執行 `sample.Main`。Run 分頁顯示 `Hello` 和 `Process finished with exit code 0`。編譯失敗時不啟動主程式，修正後按 `Ctrl+F5` 重新編譯並執行。
 
 - [純 Java 執行設定](lisp/sd-leaf-run-java.md)需要專案外可信任的 JDK 21 以上。可用 `TRACEFORGE_JAVA_HOME` 指定 JDK 完整目錄路徑，指定無效時停止。未指定時先查 `JAVA_HOME`，不合用才從 `%USERPROFILE%\.jdks` 第一層選版本最高的 JDK 21。
-- 只執行與檔名相同的頂層類別。檔案副檔名須為小寫 `.java`，排除 `module-info.java` 和 `package-info.java`。右鍵選單只檢查檔名，沒有主方法時仍會顯示，執行時由 Java 回報。遇到 Maven、Gradle、Eclipse 或 Java 模組的專案標記也會顯示選項，選取後才提示尚不支援。
+- 只執行與檔名相同的頂層類別。檔案副檔名須為小寫 `.java`，排除 `module-info.java` 和 `package-info.java`。右鍵選單只檢查檔名，沒有主方法時仍會顯示，執行時由 Java 回報。有專案標記時也會顯示選項。Maven 須先載入，Gradle、Eclipse 和 Java 模組專案目前不支援執行。
 - 使用 UTF-8 原始碼，只編譯本檔及編譯器需要的同一來源根下的相依類別。不執行註解處理器、不複製資源檔，也不讀取 `.iml` 或外部函式庫設定。只透過反射使用的類別可能不會編譯。
 - 專案根目錄可含中文和表情符號。從來源根算起的相對檔名、主類別全名與暫存目錄須能以 Windows 系統字碼頁表示。JDK 和暫存路徑不可含分號。
 - 編譯時排除使用者的 Java 選項與 `CLASSPATH`。主程式保留 Java 環境選項，沒有沙箱。每次執行使用獨立的暫存目錄，結束時清理類別檔。提前停止或檔案遭占用時可能留下暫存檔。
+
+#### Maven 主類別
+
+1. [安裝執行器](#安裝本機程式執行器)並備妥[離線匯入所需的 Java 服務與本機儲存庫](#離線載入-maven-專案)。信任專案後，開啟模組的 `src/main/java/sample/Main.java`，內容可用上面的範例。
+2. 按 **Load Maven Project** 並確認載入。等服務就緒後，按 `Ctrl+Shift+F10` 或在編輯區按右鍵選 **Run 'Main'**。請保持來源分頁開啟，直到新程序啟動。
+3. 首次執行會顯示 **Build and Run Maven Project**。核對專案與 JDK 後，按 `Tab` 從預選的 **Cancel** 切到 **Build and Run**，等視窗開啟滿一秒再按 `Enter`。按 `Esc` 可取消。成功後 Run 分頁會顯示 `Hello`。
+
+**只執行可信任的專案。** 每次執行通過預檢後，工作台會儲存全部修改，取得許可後同步 POM 並要求 JDT LS 增量建置。過程可能執行外掛和註解處理器，寫入 `target` 與本機儲存庫。離線匯入不提供沙箱。主程式使用 Java 服務的 JDK，工作目錄是工作台根目錄。
+
+- **重跑與取消**　準備時，文件狀態列顯示「取消  ·  正在準備 Maven 執行…」。點「取消」或按 `Ctrl+F2` 只撤回準備。舊 Run 分頁的紅色停止按鈕只停止舊程序，準備會繼續。已送出的同步或建置仍可能繼續，若提示「Maven 同步中」，等同步完成再試。
+- **編譯失敗**　取消準備或建置失敗都保留舊程序和輸出。測試來源的編譯錯誤也可能阻止啟動。修正 Java 程式碼後按 `Ctrl+Shift+F10` 再執行目前檔案。`Ctrl+F5` 重跑的是現有 Run 分頁的檔案。
+- **匯入失敗**　若 POM 或外掛錯誤阻擋匯入，Run 會在儲存和同步前停止。先排除錯誤、儲存 POM，保留 Java 分頁並按 `Ctrl+Shift+O` 重新同步，等服務就緒後再執行。快捷鍵無反應時，可按 `Ctrl+Shift+A` 搜尋 **Sync Maven Changes**。
+- **再次確認**　只保留最近一次[執行許可](lisp/sd-leaf-maven-prepare.md)。同一信任期間內，服務、匯入選項、執行所需的模組及這些模組到專案根的 POM 均未變時，不再詢問。其他模組或範圍外的父 POM 也可能執行外掛，單獨變更這些檔案不會觸發確認。新增模組後若同步結果與先前不同，須再執行一次。其他視窗撤權在重新核對時才會發現，兩次核對之間撤權又恢復則無法偵測。
+- **支援範圍**　[執行路徑](lisp/sd-leaf-maven-paths.md)只接受標準的 `src/main/java` 與 `target/classes`，不支援測試來源、自訂輸出目錄或非空的 Java 模組路徑。主類別全名和類別路徑須能用 Windows 系統字碼頁表示。啟動前會確認主類別的 `.class` 存在，無法判定它是否由本次建置更新。
 
 ### 安裝 Go 編輯套件
 
@@ -1183,7 +1199,7 @@ pwsh -NoProfile -File .\tests\launch.ps1
 
 ```powershell
 $env:TRACEFORGE_SHELL = Join-Path $PSHOME 'pwsh.exe'
-foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'reformat', 'optimize-imports', 'java-coverage', 'rename', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'maven-prepare', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'reformat', 'optimize-imports', 'java-coverage', 'rename', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -1205,7 +1221,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [專案信任提示](lisp/sd-leaf-trust-ui.md) 已通過 [60 項 GUI 測試](tests/trust-ui.el)。確認窗保存信任期間及報錯時，不提供本次信任的識別子。撤銷後重新信任會產生新識別子。在 Windows 獨立工作台以滑鼠和鍵盤驗證兩種主題、窄窗、最小化還原、說明與模擬的長錯誤。從取代欄開窗，取消或成功保存後都能繼續輸入。從動作搜尋連續送出六次 Enter，確認窗仍在且沒有寫入選擇，未做實體長按驗收。圖示、按鈕形狀、焦點框和內文仍與 IDEA 有差異。
 
   啟動器在還原設定和處理本機外掛後才要求首次詢問。用獨立設定目錄實測損壞的設定不妨礙首次詢問，Esc 退出沒有寫入選擇。另以淺色主題選擇安全預覽後，用方向鍵和 Enter 從 Project 開檔。重開後能用自訂雙段快捷鍵叫出確認窗，信任該專案後再重開，警告與首次詢問都不再出現。在獨立的工作階段以桌面工具核對 637 × 180 的三個選項、上層勾選、兩種主題的焦點外框、長中文路徑和模擬保存失敗。已確認重開後沿用上層信任或目前專案的安全預覽。從說明頁按 Alt+F4 可退出，點 Don't Open 後取消存檔詢問可保留未存文件和安全提示。Tab 略過 IDEA 實測中兩處看不到焦點的位置。未提供 Defender 選項或單獨信任外部檔案的操作。
-- [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。背景開檔保留原分頁和尋找列，暫開分頁第一次顯示後不再自動清理。2026-12-25 以 Windows Emacs 31.1 執行，原始碼及嚴格編譯版各通過 [193 項原生視窗測試](tests/workbench.el)。
+- [工作台](lisp/sd-leaf-workbench.md) 管理工具列、專案樹、分頁與焦點。背景開檔保留原分頁和尋找列，暫開分頁第一次顯示後不再自動清理。2026-12-25 以 Windows Emacs 31.1 執行，原始碼及嚴格編譯版各通過 [199 項原生視窗測試](tests/workbench.el)。
   模組可用 `traceforge-workbench-set-notice` 設定專案根後綴與文件提示列，傳入兩個 `nil` 即清除。已在隔離的 IDEA 2026.3.2 安全模式與 Windows Emacs 測試視窗核對順序，從上到下依序為分頁、提示、尋找或取代欄、正文。已實測拖曳提示空白處不會改變欄高，點擊測試按鈕可清除提示。自動測試核對重繪前的空間、最終欄高與捲動位置。另以桌面實測在切離文件期間新增或調整提示，切回後無需按鍵，取代欄沒有重疊或殘影。視窗過小時收合輸入列並保留提示。[啟動量測](scripts/sd-leaf-launch-perf.md)包含沿用安全預覽的情況，未單獨量測提示列或首次詢問窗。
 - [位置清單](lisp/sd-leaf-locations.md) 提供游標旁的候選位置和程式碼摘要。[清單測試](tests/locations.el) 核對範圍、欄位編碼、選取和焦點。
 - [專案用法](lisp/sd-leaf-usages.md) 將語言服務回覆分批轉為 Find 結果。[用法測試](tests/usages.el) 核對去重、範圍、截斷、預覽與跳轉。
@@ -1241,7 +1257,8 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [工作區檢查](lisp/sd-leaf-workspace.md)可在文件忙碌時保留既有檢查，並讓呼叫端只取消自己的要求。[測試](tests/workspace.el)涵蓋忙碌、重試和跨分頁取消。
 - [共用服務](lisp/sd-leaf-service.md)按語言與工作區管理 Eglot 連線。[服務測試](tests/service.el)核對同一目錄的兩種語言分別取得已核准的工具，信任結束後不再提供工具資料。
 - [Python 工作區](lisp/sd-leaf-python-workspace.md)與 [Python 服務](lisp/sd-leaf-python-lsp.md)按需載入。[工作區測試](tests/python-workspace.el)核對設定檔、套件目錄、版本與工具路徑。[服務測試](tests/python-lsp.el)核對環境、設定回覆、診斷與共用連線。
-- [Maven 與 Gradle 操作](lisp/sd-leaf-maven.md)通過 [96 項 GUI 測試](tests/maven.el)，以替身模擬工作區檢查與 Java 服務，核對提示、確認、滾輪捲動、信任變更、動作搜尋和鍵位。
+- [Maven 與 Gradle 操作](lisp/sd-leaf-maven.md)通過 [113 項 GUI 測試](tests/maven.el)，以替身模擬工作區檢查與 Java 服務，核對提示、確認、滾輪捲動、信任變更、動作搜尋和鍵位。
+- [Run 工具窗](lisp/sd-leaf-run.md)在手動執行 Maven 主類別時才載入[執行準備](lisp/sd-leaf-maven-prepare.md)、[建置請求](lisp/sd-leaf-maven-requests.md)與[執行路徑](lisp/sd-leaf-maven-paths.md)。[準備測試](tests/maven-prepare.el)涵蓋許可、同步、撤權、取消和啟動前檢查，原始碼與嚴格編譯版各通過 37 項。
 - [Java 工作區](lisp/sd-leaf-java-workspace.md)與 [Java 服務](lisp/sd-leaf-java-lsp.md)按需載入。[工作區測試](tests/java-workspace.el)核對建置標記與工具位置。[服務測試](tests/java-lsp.el)核對啟動命令、設定封包、診斷、快取互斥及重連。[類別原始碼測試](tests/java-source.el)核對位置辨識、檔名、容量限制、快取與失敗處理。
 - [Go 編輯](lisp/sd-leaf-go.md) 在開檔時啟用指定套件。[編輯測試](tests/go.el) 核對語法、鍵位與外部程式呼叫。
 - [Go 模組目錄檢查](lisp/sd-leaf-go-workspace.md) 已接入開檔流程。只在已信任的工作台處理專案內的本機 Go 檔案，查詢期間可繼續編輯。專案內有安全預覽記錄，或來源目錄到專案根之間有 `go.work` 時，不提供模組目錄。透過接合點、符號連結或替代磁碟機記錄的預覽，不會自動套用到其實際位置。檢查範圍不含其他來源檔與外部相依套件。
@@ -1343,9 +1360,9 @@ C:\Users\User\Documents\程式專案\
 | --- | --- | --- |
 | 1 | 隔離啟動、專案與檔案、繁中路徑 | 已驗證 Emacs 31.1 原生視窗與 138 個啟動案例。在隔離專案中實測 PATH 含空項目、`.` 與相對目錄時，略過專案內的空白同名檔案，以完整路徑啟動 Emacs，並將 ripgrep 解析為完整路徑。工作台啟動時將記憶體回收門檻設為至少 32 MiB，保留更高的值。版本 `e35200d` 的[小型專案啟動量測](scripts/sd-leaf-launch-perf.md)涵蓋 24 個核心模組。使用已有快取，預設、個人、啟用一個外掛各 20 筆，就緒 P95 依序為 1262.81、1273.34、1322.58 毫秒，Emacs 尖峰工作集最高 128.29 MiB。本次未重測首次編譯。另以 `22a13de` 在已信任的 Go 模組開啟一個分頁，工作台就緒 P95 為 1,468 毫秒。從就緒到診斷取樣，最長取樣間隔的 P95 為 126 毫秒，通過 150 毫秒上限，尚未達到 100 毫秒目標。若上層目錄有數萬個項目，連線時處理其他分頁仍可能停頓。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |
 | 2 | 動作、鍵盤與滑鼠、主題、字型與配色 | 已通過 23 個 GUI 外觀、76 個動作與 100 個文字編輯測試。兩種介面主題與三種編輯器配色的六種搭配皆已確認目前行只設底色。在淺色介面搭配 Darcula-Aery 的 Java 檔實測移動游標，關鍵字、字串和註解保留原色，跨檔搜尋預覽仍可讀。已用桌面工具送出 Alt+F4，確認主視窗取消關閉會保留修改、無修改時可退出、Settings 關閉會撤銷未套用的主題預覽。實體鍵盤操作尚未驗證。已實測剪貼、復原、重做、連續鍵、Tab 與 Enter。Ctrl+Space 和 Ctrl+左鍵僅確認 Emacs 內的快捷鍵事件，未確認 Windows 實體輸入。用桌面工具送出 Ctrl+Space 時，本機微軟注音會切換中英輸入。已在 Windows Emacs 31.1 的安全預覽實測連按 Shift 開啟 All、注音組字抑制、專案樹焦點、設定反查、解除快捷鍵與重啟。Ctrl+[、完整鍵位與視覺比對尚未完成 |
-| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 193 個工作台、89 個設定與 21 個本機擴充測試。在獨立的 Windows Emacs 視窗實測停用工作台，一個模組清理失敗後，另一個仍能在工具窗卸下前收到通知並註銷入口。重開後聚焦原文件，測試入口未殘留。底部工具窗已用暫存工具測試兩欄顯示、深淺主題、入口聚焦與收合、最大化與還原、拖曳調高、退出搜尋後恢復焦點，以及與雙列取代欄和 Project 共用畫面。重開時高度回到主區約 35%，尚未比對 IDEA 是否記住手動高度。狀態列仍在編輯區下方。已確認預覽淺色介面及取消時，失焦的入口底色跟著介面變化。Find 的測試結果與差異列在[工具窗比對](#find-工具窗比對)。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
+| 3 | 工具列、工具視窗、專案樹、分頁、狀態列、Settings 與擴充 | 已通過 199 個工作台、89 個設定與 21 個本機擴充測試。在獨立的 Windows Emacs 視窗實測停用工作台，一個模組清理失敗後，另一個仍能在工具窗卸下前收到通知並註銷入口。重開後聚焦原文件，測試入口未殘留。底部工具窗已用暫存工具測試兩欄顯示、深淺主題、入口聚焦與收合、最大化與還原、拖曳調高、退出搜尋後恢復焦點，以及與雙列取代欄和 Project 共用畫面。重開時高度回到主區約 35%，尚未比對 IDEA 是否記住手動高度。狀態列仍在編輯區下方。已確認預覽淺色介面及取消時，失焦的入口底色跟著介面變化。Find 的測試結果與差異列在[工具窗比對](#find-工具窗比對)。已實測展開目錄、雙擊開檔、開啟主選單、關閉分頁並取消、捨棄或儲存。已實測 Ctrl+Alt+S、雙擊動作、設定連續鍵、重啟後使用、切換主題與取消。Settings 開啟時關閉主視窗，已確認會提示儲存，取消後保留兩個視窗與未儲存內容。已實測兩種主題下的外掛開關、重啟後的欄位、Tools 選單、側欄、連續鍵與收合。已實測磁碟安裝、滑鼠與 Enter 確認、移除後取消、缺檔停用及重裝相同版本。已在 Emacs 31.1 實測重載、切換主模式和背景分頁重載。分頁列仍可見，插入文字後檔內計數更新，背景重載不改最近順序。Emacs 30 的重載相容性尚未實測。尚未逐項比對全部控制項和鍵盤焦點 |
 | 4 | Search Everywhere、搜尋取代、多語言編輯、導覽、重構、診斷 | 編輯路徑通過 30 項[原生視窗測試](tests/edit-paths.el)及 5 項[模擬屬性測試](tests/edit-paths.ps1)。[工作區檢查](lisp/sd-leaf-workspace.md)通過 9 項[要求與取消測試](tests/workspace.el)。[整批編輯](lisp/sd-leaf-edit-batch.md) 已通過 72 項原生視窗測試。已接上工作台的復原與重做動作。已在 Windows Emacs 視窗用 gopls、basedpyright、JDT LS 核對指定的背景檔案可加入來源的同一服務，另一個 Go 模組的檔案未獲通過。在離線 Maven 範例中，新分頁等待原服務確認來源後才回報就緒。在純 Java 範例中，依序在背景開啟另外兩個來源目錄的檔案後，JDT LS 回報的來源目錄由 1 個增至 3 個，重新命名建議由 2 檔增至 4 檔。只開啟主檔時會漏掉這兩個目錄的用法。[編輯回應驗證](lisp/sd-leaf-edit-response.md) 已通過 77 項[原生視窗測試](tests/edit-response.el)，包括將兩份合成文件的修改交給整批編輯。[背景目標準備](lisp/sd-leaf-edit-targets.md) 已通過 49 項原生視窗測試。[語言服務編輯](lisp/sd-leaf-workspace-edit.md) 已通過 104 項原生視窗測試。以真實服務將範例中的 Greet 改成 Hello，Go 修改 2 檔 2 處、Python 2 檔 3 處、純 Java 4 檔 4 個範圍。三者都通過單輪與開檔後重查、整批復原與重做，磁碟原文不變。純 Java 測試先指定另外兩個來源目錄的檔案。目前已接入[工作台 Shift+F6 重新命名](#重新命名符號)，純 Java 會自動檢查來源目錄。另已接入 [Alt+Enter 快速修正](#套用快速修正)，可修改同一服務已接管的其他工作台分頁，部分建議支援背景開檔重查。已在含中文、空白及方括號的暫存目錄與預設位置安裝 [JDT LS 1.61.0](#安裝-java-語言服務)，再次執行均核對通過。通過 10 項[共用工具路徑](tests/workspace-paths.ps1)及 171 項[Java 工作區](tests/java-workspace.el)測試。已接入[Java 語言服務](#使用-java-語言服務)，通過 167 項[服務測試](tests/java-lsp.el)。純 Java 在 Windows Emacs 31.1 原生視窗以合成按鍵驗證跨檔宣告、實作、型別宣告、返回、兩種用法清單、快速文件、參數提示、手動補全、F2 與 Problems。已確認撤銷信任會停止服務。在工作台內以測試程式建立並儲存新類別後，其他分頁可查到定義。未開過的來源目錄有漏列用法的情況。已通過 20 項[Java 類別原始碼測試](tests/java-source.el)，用合成按鍵確認 JDK 原始碼與反編譯內容的唯讀跳轉、返回及前進，並在向服務要求原始碼後按 Esc 取消。版本 `44cc264` 的[Java 量測](lisp/sd-leaf-java-lsp-perf.md)通過 60 輪導覽與補全、20 輪混合實作清單。專案跨檔、JDK 首次寫入與重開的回應 P95 分別為 43.057、137.471 和 127.682 毫秒。`Character.java` 兩次回應均超過 165 毫秒。補全十種操作達標。在 `Comparable` 上按 Ctrl+Alt+B，等待服務的 P95 為 6.252 秒，收到回覆到重繪的 P95 為 93.391 毫秒。每輪都能選取 `Job` 並返回。混合清單預熱時服務啟動最大間隔為 154.065 毫秒，超過 150 毫秒，正式各輪均在上限內。版本 `f2d069a` 限制 Java 服務的主機名稱解析後，20 輪正式導覽均達標，啟動最大取樣間隔為 146.492 毫秒，另有預熱輪為 155.085 毫秒。[Maven 離線匯入](#離線載入-maven-專案)已在兩個子模組驗證相依更新與跨模組查詢。首次開窗計時器間隔 157.997 毫秒，未達 150 毫秒目標。實體 Ctrl+Shift+O 與滾輪、Emacs 30、大型專案、公司鏡像、認證、增刪模組與 IDEA 操作比對尚未驗收。[Gradle 離線試驗](docs/java-gradle-trial.md)已核對跨模組導覽、快取與錯誤恢復。工作區測試在 Emacs 31.1 的原始碼版與位元組編譯版均通過，涵蓋 Gradle 8.5、JDK 21、相依快取與許可撤銷。[Java 語言服務](lisp/sd-leaf-java-lsp.md#gradle-匯入)已接入 Gradle，Emacs 31.1 原始碼與編譯版各通過 167 項測試。已在隔離 GUI 驗證重啟同步、子模組相依更新及保留未儲存內容的診斷恢復。已接入工作台載入與共用同步動作。[小型專案量測](lisp/sd-leaf-maven-perf.md)的 Gradle 連續同步至查詢命中 P95 為 1045.180 毫秒。已核對[IDEA 資源與文件](docs/java-gradle-trial.md#idea-操作對照)，實體輸入與並排操作尚未驗收。已接入[Python 語言服務](#使用-python-語言服務)。通過 6 項共用服務、30 項 Python 工作區與 10 項 Python 服務測試。以中文、空白與方括號的工具路徑啟動 basedpyright 時，修正前行程以結束碼 1 退出。修正後在 Windows 字碼頁 950 收到含「中文測試」的型別診斷。另以模擬服務確認 UTF-8 設定可傳送 `套件😀`。以已收到診斷的 Python 分頁實測，撤銷信任或通知服務直接退出後，F2 與 Alt+6 都顯示對應原因。已模擬 `.venv` 帶有不改指其他位置的重解析標記，並以實際接合點確認會略過改指其他位置的目錄。在 Windows Emacs 31.1 原生視窗用合成按鍵實測 basedpyright 1.40.3。已確認 Problems、F2、跨檔定義、用法、實作、型別宣告和 `.pyi` 跳轉。自動補全列出 `greet`，手動選取 `my_unique_func` 同時插入匯入，按一次 Ctrl+Z 可恢復原文。在 `helper.py` 開頭加入兩行後儲存並關閉，回到 `main.py` 按 Ctrl+B 會跳到新的第 3 行。切換到 Go 分頁可收到 gopls 診斷，回到 Python 仍使用原連線。[Python 量測](lisp/sd-leaf-python-lsp-perf.md)中，版本 `7f60997` 的跨檔宣告回應 P95 為 31.596 毫秒。版本 `c04b6a5` 的首次手動與自動補全 P95 分別為 628.470 和 772.944 毫秒。Go 導覽達標。與 PyCharm 的視覺、操作、候選順序及檢查結果尚未逐一比對。已實測安裝 go-mode 1.6.0 與重跑略過，通過 16 項安裝測試。已通過 10 項 Go GUI 測試與 89 項[模組目錄與工具路徑測試](tests/go-workspace.el)。調整共用路徑檢查後，Go 工作區原始碼測試首次通過 80／89 項。清除 `TRACEFORGE_GO` 並保留 `TRACEFORGE_GOPLS` 的 9 項均回報找不到 gopls。同一份測試重跑及嚴格編譯版均通過 89／89 項。另以兩個變數有無設定的四種組合各跑 35 項工具測試，均未重現，原因未明。另以獨立工作台確認可查得 gopls v0.22.0 和 Scoop 的 Go 1.27.3 實際位置。已實測長短檔名、接合點、巢狀模組、改名、撤銷與逾時。已通過 77 項 [Go 語言服務測試](tests/go-lsp.el)。已用 gopls 實測另一分頁的未儲存定義可供查詢，該分頁改為純文字後，原分頁恢復缺少定義的診斷。在獨立工作台手動呼叫連線和停止介面，確認真實 gopls 能回報與清除型別錯誤、查詢跨檔定義、反映外部檔案異動、重新連線，並在模組要求 Go 1.99.0 時回報版本不足。已用 `start.ps1 -NoPlugins` 在中文路徑的隔離專案確認自動啟動。首次詢問時選擇信任，或沿用信任記錄後，gopls 都能回報型別錯誤。兩個分頁共用連線，重新載入後仍共用。撤銷信任後停止服務並清除診斷，重新信任和檔案改名後恢復連線。啟動工作區檢查後立即關窗，未觀察到檢查行程殘留。已接入[程式導覽快捷鍵](#跳到-go-宣告)。已通過 156 項語言服務查詢、60 項文件跳轉、39 項位置清單、15 項專案用法、176 項程式開發測試和 17 項問題清單測試。已接入 [Ctrl+Alt+L 格式化](#格式化程式碼)。已在 Windows Emacs 31.1 原生視窗以合成按鍵驗證[快速文件與參數提示](#快速文件與參數提示)，深色 Python 與淺色 Go 均確認只有第二個參數加粗。版本 `38c7b79` 的 [Go 短文件量測](lisp/sd-leaf-code-perf.md)中，快速文件與參數提示的回應 P95 各為 42.937 與 39.803 毫秒，按 Esc 收起各為 9.371 與 9.262 毫秒。等待服務另計。已在隔離工作台指定不存在的 gopls 路徑，清單在同一分頁依序顯示準備中、檢查中和找不到工具的原因。已在獨立工作台以桌面工具實測 Alt+6、單擊選取、雙擊跳轉、返回、F4、Enter、標題收合及左側重開。在未儲存的 Go 檔案修正兩處錯誤後，問題數從 2 降至 1，再降至 0。版本 `f116569` 的[問題清單量測](lisp/sd-leaf-problems-perf.md)使用 500 筆合成診斷，首次開啟、更新和切換分頁的 P95 分別為 67.394、13.470 和 22.349 毫秒。另通過 7 項[補全安裝測試](tests/completion-install.ps1)與 18 項[基本補全測試](tests/completion.el)，包含切換主題與配色後重新開啟清單。以隔離工作台實測 `fmt.` 自動顯示 29 筆，續打 `Pri` 後剩 3 筆。已確認候選開啟時微軟注音能輸入「你」，在註解末尾按 Enter 仍會換行。版本 `c04b6a5` 的 [Go 逐鍵量測](lisp/sd-leaf-completion-perf.md)中，首次與再次手動補全的 P95 各為 110.053 和 18.895 毫秒，首次與再次自動補全含 120 毫秒停頓，P95 各為 245.722 和 155.401 毫秒。Go 與 Python 的續打 P95 各為 22.238 和 31.397 毫秒，移動、翻頁與取消也都低於 50 毫秒。記憶體回收發生的時點會影響結果。在 Windows Emacs 31.1 透過 gopls 實測兩處未儲存的錯誤，F2 依序到第 4、6、4 行，Shift+F2 回到第 6 行。確認 Ctrl+F1、返回、Navigate 選單及復原兩次編輯後的空結果。[錯誤導覽](#在目前檔案巡覽問題)尚待逐產品比對。已透過查詢介面實測 gopls 回傳零筆、單筆、多筆及另一分頁未儲存的用法，並核對介面與具體型別雙向的實作位置、變數及內建型別的宣告位置。Go 的 `Ctrl+B` 可跳到宣告，在宣告處改查用法。用法、實作及型別宣告已接入動作搜尋、按鍵和選單。已用桌面工具確認 Find 空白頁的 Find Usages、編輯區 Alt+F7 和 Edit 選單都能列出兩處呼叫。選取第二筆後按 Enter 跳到第 13 行第 13 欄，返回第 12 行第 16 欄，再用 Alt+F7、Ctrl+F5 和 Esc 查詢、重查並回到編輯區。另以真實 gopls 查詢 551 筆用法，跳到末筆後返回，插入一行未儲存的呼叫，重查得到 552 筆並預覽新內容。分批整理時按 Esc 後仍可輸入。用法標題仍有差異，Find Options、Ctrl 懸停和實體滑鼠驗收尚未完成。版本 `c04b6a5` 的[程式導覽量測](lisp/sd-leaf-code-perf.md)中，首次跨檔、重訪同一分頁與首次進入 SDK 的回應 P95 各為 25.581、19.111 和 59.441 毫秒。以 Ctrl+Alt+F7 查詢 551 筆用法，顯示前 500 筆的回應 P95 為 87.764 毫秒，向下移動與翻頁各為 3.302 和 22.197 毫秒。各組另計語言服務等待時間。另在 `b278122` 以 500 個不同檔案的臨時探針量測首次開啟，回應 P95 為 151.10 毫秒，超過 150 毫秒上限，此情境尚未重測。缺少建立符號連結的權限。符號連結、網路磁碟和替代磁碟機只測試模擬回報，尚未實機驗證。在安全預覽與 `-NoPlugins` 下實測深淺主題、行註解、符號跳轉、換行縮排及開啟 `go.mod`，未安裝時顯示原文與提示。本機未提供原生編譯，尚未實測排除 Go 背景原生編譯。已在 200% 縮放的 Windows 視窗測試彈窗依指定錨點定位、邊界和調整視窗大小後重排，其他顯示縮放比例尚未驗證。已通過 98 個共用彈窗、99 個全域導覽、51 個文字搜尋、21 個文件符號和 65 個檔內尋找與取代測試。在 IDEA 2026.3.2 的安全模式暫存專案，用桌面工具確認 Alt+F4 在 All、Classes、Files、Symbols、Actions 和 Recent Files 都會關閉專案視窗，在 Find in Files 和 Settings 則只關閉各自的視窗。TraceForge 已實測在空白 Files、點擊結果區空白處、滑鼠切到 Actions 和開啟 Recent Files 後按 Alt+F4，取消退出均保留未儲存文字。左鍵點擊 Files 底部路徑後可繼續輸入，在 Files 與 Recent Files 點擊路徑後也能按 Alt+F4 叫出儲存提示。用桌面工具拖曳 Files 結果後可繼續輸入，拖曳結果或兩種導覽的標頭後也能用 Alt+F4 關窗並取消。在 Windows Emacs 31.1 以桌面工具測試跨檔搜尋，快速按 Esc、Ctrl+Shift+F 重開 40 輪、用 Alt+Tab 返回 20 輪，接著輸入的 `he` 全部進入查詢欄，原文件未變動。以實體滑鼠直接點擊背景查詢欄尚未驗證。跨檔搜尋視窗已通過 96 項測試，共用命中預覽已通過 27 項。檔案消失時標頭仍顯示所選檔名與目錄，檔案恢復後重新選取即可預覽。已用桌面工具在查詢欄及歷史清單展開時按 Alt+F4，確認原分頁選取和未儲存內容均保留。預覽與開檔前核對支援 UTF-8 及帶 BOM 的 UTF-16LE、UTF-16BE。在暫存專案另行載入模組後，實測 Ctrl+Shift+F、從 Project 帶入目錄、遮罩、大小寫、正規式錯誤、Windows 目錄選擇、清單與預覽各自捲動、雙擊跳到 Python 檔第 2 行，以及 Enter 跳到文字檔第 1,501 行。已接入啟動器。用 `start.ps1` 開啟 Java 檔後實測 Ctrl+Shift+F 搜尋 `greet`，更新完成後按 Enter 跳到 Python 檔第 1 行第 5 欄。共用預覽接入後，以啟動器另開隔離專案，在相同查詢按向下鍵切到第二筆，預覽移到第 4 行，按 Enter 跳到 `問候.py` 第 4 行第 7 欄。只查磁碟內容，預覽無語法上色。在 Windows 桌面實測用鍵盤及滑鼠套用查詢歷史、切換四個篩選及一次清除。以注音輸入「中」時亦確認歷史清單收起。Find 工具窗另設 10,000 處命中和 16 MiB 的原文與路徑上限，超限時會標明截斷。尚未支援逐批顯示、繼續搜尋確認、按註解、字串與方法分類。未儲存的內容、進階篩選及跨檔取代待實作。查詢框與圖示間距、歷史清單位置、空查詢啟用正規式時的提示與 IDEA 不同。版本 `c04b6a5` 的[跨檔搜尋量測](lisp/sd-leaf-find-in-path-perf.md)在五萬個小檔查常見文字與唯一文字，首筆預覽 P95 分別為 227.909 和 1388.545 毫秒。連續選取 99 步，每步重繪 P95 為 2.397 毫秒。跨檔搜尋的輸入法候選與取消、極長路徑、跨螢幕縮放與實際大型專案效能尚未驗收。在 Windows 繁體中文配置（zh-TW，1028）以桌面工具送鍵驗證 Ctrl+N 和 Ctrl+Alt+Shift+N，並實測滑鼠切換分頁和開著尋找列跨檔跳轉。Ctrl+Alt+Shift+N 的人工實體鍵盤操作及 AltGr 配置尚未驗證。已在 Files 實測注音組字、候選窗、取消和確認。含 `😀` 的專案可經短路徑列舉並用原名開檔，本機已在專案樹、頂端專案名稱、檔案分頁、編輯區與終端確認 `😀` 的字形。使用 Segoe UI Emoji 回退，在 200% 縮放下以 Consolas 9、10、14 點驗證。其他編輯字型、螢幕縮放、組合字元與連續表情字元的欄位對齊尚未完整驗收。[十萬行合成文件](lisp/sd-leaf-find-perf.md)一萬筆符合時，首批重繪 P95 為 27.70 毫秒，完整計數重繪為 474.60 毫秒。已實測深淺主題、按鈕巡覽、長查詢游標移動、跳至第 1,501 行、全部取代後一次復原、分頁與視窗縮放。檔內尋找的中文輸入法組字、跨省略區滑鼠選取、多行輸入、歷史、篩選、保留大小寫、欄框與焦點細節尚未驗收。其餘功能待實作 |
-| 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 本機終端連線通過 44 項[安裝及通訊測試](tests/conpty.ps1)，畫面套件通過 25 項[安裝測試](tests/eat-install.ps1)，工作階段通過 22 項[原生視窗測試](tests/terminal-session.el)，[終端操作介面](lisp/sd-leaf-terminal-view.md)通過 21 項[按鍵與關閉確認測試](tests/terminal-view.el)。[終端機工具窗](lisp/sd-leaf-terminal.md)通過 13 項[信任、切換、設定與清理測試](tests/terminal.el)，已接入啟動流程。終端機的注音輸入、實體鍵盤、個人 PowerShell 設定與四款 IDE 畫面對照待驗收。尚未支援多分頁、分割及工作階段還原。[Python 執行設定](lisp/sd-leaf-run-python.md)在原始碼與嚴格編譯版各通過 32 項[路徑、虛擬環境與引數測試](tests/run-python.el)。本機程式執行器通過 39 項[安裝、管線、結束碼與程序樹測試](tests/runner.ps1)。已驗證透過獨立管線取得完整 32 位元結束碼，包含 Emacs 會截短的 256 和 3221225477。已從隔離的 Windows Emacs 31.1 視窗核對含中文及表情字元的路徑、輸入、結束碼、圖形視窗、持續輸出時停止和正常結束時保留背景程序。2026-12-25 在 Windows Emacs 31.1 驗證，執行主控台在原始碼及嚴格編譯版各通過 56 項[原生視窗測試](tests/run-console.el)。Run 操作介面在兩種模式下各通過 28 項[分頁與輸入測試](tests/run-view.el)及 9 項[空窗測試](tests/run-empty.el)。[Go 執行設定](lisp/sd-leaf-run-go.md)在兩種模式各通過 44 項[套件、工具與清理測試](tests/run-go.el)。[純 Java 執行設定](lisp/sd-leaf-run-java.md)在兩種模式各通過 49 項[編譯設定與清理測試](tests/run-java.el)。[Run 工具窗](lisp/sd-leaf-run.md)使用本機 Python 3.12、Go 1.27.3 與 JDK 21，在兩種模式各通過 58 項[執行控制測試](tests/run.el)，已接入啟動流程。另指定 IDEA 隨附的 JDK 25，嚴格編譯版同樣通過 58 項。建置專案匯入及同步見第 4 階段，Maven 與 Gradle 專案執行、測試工具窗、偵錯、框架及部署等功能待實作。 |
+| 5 | 工具鏈、建置、執行、測試、偵錯、終端機、框架與部署 | 本機終端連線通過 44 項[安裝及通訊測試](tests/conpty.ps1)，畫面套件通過 25 項[安裝測試](tests/eat-install.ps1)，工作階段通過 22 項[原生視窗測試](tests/terminal-session.el)，[終端操作介面](lisp/sd-leaf-terminal-view.md)通過 21 項[按鍵與關閉確認測試](tests/terminal-view.el)。[終端機工具窗](lisp/sd-leaf-terminal.md)通過 13 項[信任、切換、設定與清理測試](tests/terminal.el)，已接入啟動流程。終端機的注音輸入、實體鍵盤、個人 PowerShell 設定與四款 IDE 畫面對照待驗收。尚未支援多分頁、分割及工作階段還原。[Python 執行設定](lisp/sd-leaf-run-python.md)在原始碼與嚴格編譯版各通過 32 項[路徑、虛擬環境與引數測試](tests/run-python.el)。本機程式執行器通過 39 項[安裝、管線、結束碼與程序樹測試](tests/runner.ps1)。已驗證透過獨立管線取得完整 32 位元結束碼，包含 Emacs 會截短的 256 和 3221225477。已從隔離的 Windows Emacs 31.1 視窗核對含中文及表情字元的路徑、輸入、結束碼、圖形視窗、持續輸出時停止和正常結束時保留背景程序。2026-12-25 在 Windows Emacs 31.1 驗證，執行主控台在原始碼及嚴格編譯版各通過 56 項[原生視窗測試](tests/run-console.el)。Run 操作介面在兩種模式下各通過 28 項[分頁與輸入測試](tests/run-view.el)及 9 項[空窗測試](tests/run-empty.el)。[Go 執行設定](lisp/sd-leaf-run-go.md)在兩種模式各通過 44 項[套件、工具與清理測試](tests/run-go.el)。[純 Java 執行設定](lisp/sd-leaf-run-java.md)在兩種模式各通過 49 項[編譯設定與清理測試](tests/run-java.el)。[Run 工具窗](lisp/sd-leaf-run.md)使用本機 Python 3.12、Go 1.27.3 與 JDK 21，原始碼及嚴格編譯版各通過 91 項[執行控制測試](tests/run.el)。指定 IDEA 隨附的 JDK 25，嚴格編譯版亦通過 91 項。另用 JDK 21 和真實 JDT LS 驗證[雙模組 Maven 執行、重跑與取消](scripts/sd-leaf-launch.md#run-接入驗證)。尚待實體鍵盤驗證執行與停止快捷鍵，並用滑鼠驗證點擊及拖曳狀態列的取消按鈕。建置專案匯入及同步見第 4 階段。Gradle 專案執行、測試工具窗、偵錯、框架及部署等功能待實作。 |
 | 6 | Git、Markdown、Mermaid 與資料庫工作流程 | 待實作 |
 | 7 | 逐產品比對全部操作、視覺、設定持久化、相容性及錯誤恢復 | 待驗收 |
 

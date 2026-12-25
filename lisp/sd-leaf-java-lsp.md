@@ -37,6 +37,11 @@ flowchart LR
     Update -->|送出要求| Await[等待更新訊息]
     Await -->|更新中| Sync[等待專案狀態]
     Sync -->|OK 或 WARNING| Done[同步完成]
+    Manage --> Context[查詢 Gradle 建置資料]
+    Done --> Context
+    Context -->|重查通過且選項不變| Token[取得建置令牌]
+    Token -->|拒絕新 Gradle 服務或重新載入| Fail
+    Token -->|交接或結束| Free[釋放令牌]
     Await -->|逾時| Expired[無法確認同步結果]
     Sync -->|逾時| Expired
     Manage --> Event[狀態通知與診斷]
@@ -106,6 +111,26 @@ flowchart LR
 | 送出失敗 | `failed`，可重新同步 |
 | 超過同步時限 | `expired`，遲到的通知不改變進度 |
 | 新舊要求無法區分 | `ambiguous`，後續通知不改變進度 |
+
+### Gradle 建置前查詢與互斥
+
+`traceforge-java-lsp-gradle-context` 只查目前分頁，不啟動服務、不讀寫建置設定、不要求更新或另取快取鎖。依表列順序決定回傳值。建置由 Gradle 核對模組與來源集，因此不等待 JDT LS 的來源歸屬，也不因來源在匯入範圍外或建置診斷錯誤而拒絕。
+
+| 條件 | 回傳值 |
+| --- | --- |
+| 非 `java-mode`、檔名不符或沒有本次信任期間的 Gradle 連線 | nil |
+| 匯入許可失效 | 重新載入的提示 |
+| 正在建置 | 「Gradle 建置中」 |
+| 重查中 | 「正在核對 Gradle 工作區」 |
+| 初次匯入尚未就緒 | 匯入中或逾時提示 |
+| 正在更新、送出失敗、同步逾時或要求無法區分 | 同步中或失敗原因及恢復方式 |
+| 共用服務尚未接管 | 服務原因 |
+| 其餘 | 新的屬性表，含根目錄 `:root`、Java 執行檔 `:java`、唯讀選項 `:option` 和 Java 快取根目錄 `:cache` |
+
+- 建置前以查詢結果呼叫 `traceforge-java-lsp-gradle-acquire`。在目前分頁重新查詢，成功且兩次選項是同一物件才回傳令牌。否則以 `user-error` 拒絕。同步輪次不影響令牌取得。服務以同一選項重建後必須等初次就緒。工作台執行期間不支援變更資料目錄。
+- 每個工作台同時只接受一次建置。`traceforge-java-lsp-gradle-building-p` 查詢是否已有令牌。`traceforge-java-lsp-gradle-held-p` 只接受目前持有的非空令牌。令牌只用於互斥，不能代替信任或執行許可。
+- 持有令牌時，拒絕 Gradle 重新載入與新服務啟動，提示「Gradle 建置中，請在完成後重新同步」。在重查工作區或為新行程準備快取前分別攔下，不排隊或自動重試。新分頁仍可接上既有服務。純 Java 與 Maven 不受此限制。
+- 關閉分頁或停止服務不釋放令牌。建置端在交接、失敗、停止、關閉、撤權或退出時呼叫 `traceforge-java-lsp-gradle-release`。空令牌、舊令牌或重複釋放無作用。互斥不涵蓋其他工作台、IDEA、命令列或脫離控制的背景工作。
 
 ### 匯入失敗後恢復文件同步
 

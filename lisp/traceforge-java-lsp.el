@@ -333,8 +333,30 @@
                                      (traceforge-java-lsp--jvm-paths cache) " ")))
             (when deps (list (concat "GRADLE_RO_DEP_CACHE=" deps))))))
 
+(defvar traceforge-java-lsp--build-token nil "工作台目前的 Gradle 建置令牌，與服務生命週期無關。")
+(defconst traceforge-java-lsp--building "Gradle 建置中" "目前不能啟動另一份 Gradle 工作。")
+
+(defun traceforge-java-lsp-gradle-building-p ()
+  "工作台是否持有建置令牌。"
+  (not (null traceforge-java-lsp--build-token)))
+
+(defun traceforge-java-lsp-gradle-held-p (token)
+  "TOKEN 是否仍為工作台持有的建置令牌。"
+  (and token (eq token traceforge-java-lsp--build-token)))
+
+(defun traceforge-java-lsp-gradle-release (token)
+  "建置結束或交接後釋放 TOKEN，重複釋放不影響其他建置。"
+  (when (traceforge-java-lsp-gradle-held-p token)
+    (setq traceforge-java-lsp--build-token nil)))
+
+(defun traceforge-java-lsp--guard-import (option)
+  "持有令牌時阻止 OPTION 啟動新的 Gradle 匯入。"
+  (when (and (traceforge-gradle-option-p option) (traceforge-java-lsp-gradle-building-p))
+    (user-error "%s，請在完成後重新同步" traceforge-java-lsp--building)))
+
 (defun traceforge-java-lsp--environment (tools)
   "以 TOOLS 的核准位置和專用資料目錄建立 Java 行程環境。"
+  (traceforge-java-lsp--guard-import (nth 4 tools))
   (let* ((root (car tools)) (jdk (traceforge-java-lsp--jdk tools))
          (cache (traceforge-java-lsp--directory tools))
          (coding (traceforge-service-check-string "Java 快取" cache))
@@ -929,6 +951,40 @@
       ('failed (concat label " 更新要求失敗，請重新同步"))
       ((or 'awaiting 'updating) (traceforge-java-lsp--sync-busy-text server)))))
 
+(defun traceforge-java-lsp--gradle-wait (server)
+  "回報 SERVER 尚未完成的匯入或同步，不依賴建置診斷或來源歸屬。"
+  (cond
+   ((traceforge-java-lsp-gradle-building-p) traceforge-java-lsp--building)
+   ((oref server recheck) "正在核對 Gradle 工作區")
+   ((eq (oref server phase) 'initial)
+    (if (eq (oref server deadline) 'expired)
+        "Gradle 初次匯入逾時，請稍後再試或重開工作台"
+      (traceforge-java-lsp--loading server)))
+   (t (traceforge-java-lsp--sync-reason server))))
+
+(defun traceforge-java-lsp-gradle-context ()
+  "取得目前 Java 文件的 Gradle 建置資料或原因，無相符連線時回傳 nil。
+選項為唯讀。來源集由 Gradle 判斷，啟動前仍須取得建置令牌。"
+  (when-let* (((eq major-mode 'java-mode))
+              (server (traceforge-java-lsp--import-server))
+              (tools (traceforge-service-tools server))
+              (item (nth 4 tools))
+              ((traceforge-gradle-option-p item)))
+    (or (unless (traceforge-java-lsp--allowed-p item) (traceforge-java-lsp--expired item))
+        (traceforge-java-lsp--gradle-wait server)
+        (let ((current (traceforge-service-server traceforge-java-lsp--profile)))
+          (if (eq current server)
+              (list :root (car tools) :java (cadr tools) :option item :cache (traceforge-java-lsp--directory tools))
+            (and (stringp current) current))))))
+
+(defun traceforge-java-lsp-gradle-acquire (context)
+  "重查 CONTEXT 的選項並取得唯一的建置令牌，交接或結束後須釋放。"
+  (let ((current (traceforge-java-lsp-gradle-context)))
+    (when (stringp current) (user-error "%s" current))
+    (unless (and current (consp context) (eq (plist-get context :option) (plist-get current :option)))
+      (user-error "Gradle 建置設定或許可已變更，請重新執行"))
+    (setq traceforge-java-lsp--build-token (make-symbol "gradle-build"))))
+
 (defun traceforge-java-lsp-maven-context ()
   "取得目前文件的 Maven 建置資料或阻擋原因，沒有相符連線時為 nil。
 選項為唯讀。後續操作須重新比對 :server 和 :round 的身分。"
@@ -1174,6 +1230,7 @@ CALLBACK 可能立即收到建置資料與 nil，或 nil 與原因。回傳可�
   (let ((server (traceforge-java-lsp--import-server)))
     (unless (and server (eq server (traceforge-service-server traceforge-java-lsp--profile)))
       (user-error "請先載入 Maven 或 Gradle 專案"))
+    (traceforge-java-lsp--guard-import (nth 4 (traceforge-service-tools server)))
     (when (equal (traceforge-java-lsp--result server) (traceforge-java-lsp--loading server))
       (user-error "%s" (traceforge-java-lsp--loading server)))
     (traceforge-java-lsp--sync-busy server)

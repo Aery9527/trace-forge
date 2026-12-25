@@ -3062,6 +3062,8 @@
       (should (eq server (traceforge-java-lsp-server)))
       (tf-jl-context-reason tf-jl-restart))))
 
+(defconst tf-jl-g-syncing "Gradle 同步中" "更新中尚未完成的提示。")
+
 (defun tf-jl-g-early (server root)
   "模擬 SERVER 在同步中先收到 ROOT 的空診斷與來源回覆。"
   (traceforge-java-lsp-import-reload)
@@ -3076,14 +3078,14 @@
     (let ((server (tf-jl-g-loaded root)))
       (tf-jl-g-early server root)
       (should (eq 'updating (oref server maven-sync)))
-      (should (equal "Gradle 同步中" (traceforge-java-lsp--sync-reason server))))))
+      (should (equal tf-jl-g-syncing (traceforge-java-lsp--sync-reason server))))))
 
 (ert-deftest tf-jl-g-sync-busy ()
   "診斷先到也不可送第二次更新。"
   (tf-jl-gradle
     (tf-jl-g-early (tf-jl-g-loaded root) root)
     (let ((err (should-error (traceforge-java-lsp-import-reload) :type 'user-error)))
-      (should (equal "Gradle 同步中" (error-message-string err))))
+      (should (equal tf-jl-g-syncing (error-message-string err))))
     (should (= 1 (length tf-jl-updates)))))
 
 (ert-deftest tf-jl-g-sync-stop ()
@@ -3183,6 +3185,280 @@
       (tf-jl-signal server tf-jl-status)
       (should (eq 'done (oref server maven-sync)))
       (should-not (tf-jl-g-stop-warning)))))
+
+(defconst tf-jl-g-building "Gradle 建置中" "持有令牌時的狀態。")
+(defconst tf-jl-g-block (concat tf-jl-g-building "，請在完成後重新同步") "拒絕匯入時的提示。")
+
+(defun tf-jl-g-context-reason (text)
+  "確認目前的建置限制包含 TEXT。"
+  (let ((value (traceforge-java-lsp-gradle-context)))
+    (should (stringp value))
+    (should (string-search text value))))
+
+(defmacro tf-jl-g-hold (context &rest body)
+  "持有 CONTEXT 的建置令牌時執行 BODY，最後釋放。"
+  (declare (indent 1))
+  `(let ((token (traceforge-java-lsp-gradle-acquire ,context)))
+     (unwind-protect
+         (progn
+           (should token)
+           (should (traceforge-java-lsp-gradle-held-p token))
+           ,@body)
+       (traceforge-java-lsp-gradle-release token))))
+
+(ert-deftest tf-jl-g-run-none ()
+  "沒有 Gradle 連線或非 Java 分頁不交付資料。"
+  (tf-jl-gradle
+    (should-not (traceforge-java-lsp-gradle-context))
+    (tf-jl-g-loaded root)
+    (let ((major-mode 'fundamental-mode))
+      (should-not (traceforge-java-lsp-gradle-context)))
+    (let ((buffer-file-name (expand-file-name tf-jl-peer root)))
+      (should-not (traceforge-java-lsp-gradle-context)))))
+
+(ert-deftest tf-jl-g-run-query ()
+  "初次就緒後不等歸屬，重複查詢不改檔案、連線或建立新要求。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-ask))
+           (cache (tf-jl-cache-dir))
+           (expected (list :root root :java java :option item :cache cache)))
+      (cl-letf (((symbol-function 'write-region) (lambda (&rest _) (error "意外寫入")))
+                ((symbol-function 'lock-file) (lambda (&rest _) (error "意外取鎖"))))
+        (let ((info (traceforge-java-lsp-gradle-context)))
+          (should (equal info expected))
+          (should (eq item (plist-get info :option)))
+          (should-not (eq info (traceforge-java-lsp-gradle-context)))))
+      (should (= 1 (length tf-jl-commands)))
+      (should (= 1 (length tf-jl-queries)))
+      (should-not tf-jl-updates)
+      (should (eq server (eglot-current-server))))))
+
+(ert-deftest tf-jl-g-run-outside ()
+  "歸屬未涵蓋目前來源，由 Gradle 判斷能否建置。"
+  (tf-jl-gradle
+    (tf-jl-g-ask)
+    (tf-jl-answer (tf-jl-g-sources deps))
+    (should (stringp (traceforge-java-lsp-server)))
+    (should (eq item (plist-get (traceforge-java-lsp-gradle-context) :option)))))
+
+(ert-deftest tf-jl-g-run-failure ()
+  "同步已完成，腳本錯誤仍可交由 Gradle 建置。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-g-error server root tf-jl-g-failure)
+      (tf-jl-answer nil)
+      (should (stringp (traceforge-java-lsp-server)))
+      (should (eq item (plist-get (traceforge-java-lsp-gradle-context) :option))))))
+
+(ert-deftest tf-jl-g-run-unmanaged ()
+  "分頁失去接管時回報共用服務的原因。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (cl-letf (((symbol-function 'eglot-managed-p) (lambda () nil)))
+      (tf-jl-g-context-reason "未接管"))))
+
+(ert-deftest tf-jl-g-run-revoked ()
+  "匯入許可失效時不再交付資料。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (setq traceforge-java-workspace--allowed nil)
+    (tf-jl-g-context-reason "Gradle 許可已失效")))
+
+(ert-deftest tf-jl-g-run-late ()
+  "初次匯入逾時後遲到的就緒通知仍可解除等待。"
+  (tf-jl-gradle
+    (let* ((traceforge-java-lsp--gradle-timeout 0.2)
+           (server (tf-jl-g-connect)))
+      (tf-jl-until (lambda () (eq 'expired (oref server deadline))))
+      (tf-jl-g-context-reason "逾時")
+      (tf-jl-signal server tf-jl-started)
+      (should (eq item (plist-get (traceforge-java-lsp-gradle-context) :option))))))
+
+(ert-deftest tf-jl-g-run-recheck ()
+  "重查中與已送出尚未回報時都拒絕。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (let (deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check) (lambda (fn) (setq deliver fn))))
+        (traceforge-java-lsp-import-reload)
+        (tf-jl-g-context-reason "正在核對 Gradle 工作區")
+        (funcall deliver tf-jl-check nil))
+      (tf-jl-g-context-reason tf-jl-g-syncing))))
+
+(ert-deftest tf-jl-g-run-early ()
+  "提早確認歸屬時仍不可取得令牌。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root)) (info (traceforge-java-lsp-gradle-context)))
+      (tf-jl-g-early server root)
+      (tf-jl-g-context-reason tf-jl-g-syncing)
+      (should-error (traceforge-java-lsp-gradle-acquire info) :type 'user-error)
+      (should-not (traceforge-java-lsp-gradle-building-p)))))
+
+(ert-deftest tf-jl-g-run-unsure ()
+  "逾時或重疊時提示重開，送出失敗可重新同步。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (dolist (state '(expired ambiguous))
+        (oset server maven-sync state)
+        (tf-jl-g-context-reason tf-jl-restart))
+      (oset server maven-sync 'failed)
+      (tf-jl-g-context-reason "請重新同步"))))
+
+(ert-deftest tf-jl-g-run-round ()
+  "預檢後完成另一次同步仍可取得令牌。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root)) (info (traceforge-java-lsp-gradle-context)))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-g-hold info (should (traceforge-java-lsp-gradle-building-p))))))
+
+(ert-deftest tf-jl-g-run-restart ()
+  "服務以相同選項重建，初次就緒前拒絕，完成後接受。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (let ((info (traceforge-java-lsp-gradle-context)))
+      (traceforge-java-lsp-stop)
+      (should-error (traceforge-java-lsp-gradle-acquire info) :type 'user-error)
+      (let ((server (tf-jl-g-connect)))
+        (tf-jl-g-context-reason tf-jl-g-loading)
+        (should-error (traceforge-java-lsp-gradle-acquire info) :type 'user-error)
+        (tf-jl-signal server tf-jl-started)
+        (tf-jl-g-hold info (should (traceforge-java-lsp-gradle-building-p)))))))
+
+(ert-deftest tf-jl-g-run-options ()
+  "相同內容的副本、已變更的分發目錄或缺少選項都不能代替原物件。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (let ((other (copy-traceforge-gradle-option item)))
+      (dolist (value (list nil (list :option other)))
+        (should-error (traceforge-java-lsp-gradle-acquire value) :type 'user-error))
+      (setf (traceforge-gradle-option-home other) deps)
+      (should-error (traceforge-java-lsp-gradle-acquire (list :option other)) :type 'user-error)
+      (should-not (traceforge-java-lsp-gradle-building-p)))))
+
+(ert-deftest tf-jl-g-run-session ()
+  "撤權後重新信任不接受上次的建置選項。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (let ((info (traceforge-java-lsp-gradle-context)))
+      (traceforge-trust-update (list (cons root 'preview)))
+      (traceforge-java-lsp-stop)
+      (traceforge-trust-update (list (cons root 'trusted)))
+      (let ((new (copy-traceforge-gradle-option item)))
+        (setf (traceforge-gradle-option-session new) (traceforge-trust-ui-session))
+        (should-not (eq (traceforge-gradle-option-session item) (traceforge-gradle-option-session new)))
+        (setq traceforge-java-workspace--option new traceforge-java-workspace--allowed t
+              tf-jl-check (append (seq-take tf-jl-check 4) (list new)) tf-jl-queries nil)
+        (tf-jl-g-loaded root)
+        (should-error (traceforge-java-lsp-gradle-acquire info) :type 'user-error)
+        (should (eq new (plist-get (traceforge-java-lsp-gradle-context) :option)))))))
+
+(ert-deftest tf-jl-g-run-held ()
+  "重入不影響目前的令牌。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (let ((info (traceforge-java-lsp-gradle-context)))
+      (tf-jl-g-hold info
+        (tf-jl-g-context-reason tf-jl-g-building)
+        (should-error (traceforge-java-lsp-gradle-acquire info) :type 'user-error)
+        (should (traceforge-java-lsp-gradle-held-p token))))))
+
+(ert-deftest tf-jl-g-run-release ()
+  "空令牌與舊令牌不能影響新建置。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (should-not (traceforge-java-lsp-gradle-held-p nil))
+    (let ((info (traceforge-java-lsp-gradle-context)) previous)
+      (tf-jl-g-hold info (setq previous token))
+      (traceforge-java-lsp-gradle-release previous)
+      (should-not (traceforge-java-lsp-gradle-building-p))
+      (tf-jl-g-hold info
+        (traceforge-java-lsp-gradle-release nil)
+        (traceforge-java-lsp-gradle-release previous)
+        (should-not (traceforge-java-lsp-gradle-held-p previous))
+        (should (traceforge-java-lsp-gradle-held-p token))))))
+
+(ert-deftest tf-jl-g-run-reload ()
+  "持有令牌時拒絕重查，釋放後只在手動要求時重試。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check) (lambda (_) (ert-fail "不應重查"))))
+        (let ((err (should-error (traceforge-java-lsp-import-reload) :type 'user-error)))
+          (should (equal tf-jl-g-block (error-message-string err))))))
+    (should-not tf-jl-updates)
+    (traceforge-java-lsp-import-reload)
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-g-run-stop ()
+  "停止服務不會釋放令牌，新連線被拒絕時不得改寫設定。"
+  (tf-jl-gradle
+    (let* ((server (tf-jl-g-loaded root))
+           (file (expand-file-name tf-jl-g-props (tf-jl-cache-dir)))
+           (marker "org.gradle.workers.max=1"))
+      (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+        (traceforge-java-lsp-stop)
+        (should-not (jsonrpc-running-p server))
+        (should (traceforge-java-lsp-gradle-held-p token))
+        (with-temp-file file (insert marker))
+        (setq tf-jl-commands nil)
+        (tf-jl-denied tf-jl-g-block)
+        (should (equal marker (tf-jl-hosts-read file))))
+      (should-not tf-jl-commands)
+      (setq tf-jl-queries nil)
+      (tf-jl-g-loaded root)
+      (should (= 1 (length tf-jl-commands))))))
+
+(ert-deftest tf-jl-g-run-share ()
+  "建置期間其他分頁可使用既有服務。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+        (setq second (tf-jl-open root tf-jl-peer))
+        (should (eq server (tf-jl-g-connect)))
+        (should (= 1 (length tf-jl-commands)))
+        (tf-jl-g-context-reason tf-jl-g-building)))))
+
+(ert-deftest tf-jl-g-run-close ()
+  "關閉來源分頁仍持有令牌。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+      (kill-buffer first)
+      (should-not (buffer-live-p first))
+      (should (traceforge-java-lsp-gradle-held-p token)))))
+
+(ert-deftest tf-jl-g-run-pure ()
+  "持有令牌時仍能啟動純 Java。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+      (traceforge-java-lsp-stop)
+      (setq tf-jl-check (seq-take tf-jl-check 4))
+      (tf-jl-ready)
+      (should-not (traceforge-java-lsp-gradle-context))
+      (should (traceforge-java-lsp-gradle-held-p token)))))
+
+(ert-deftest tf-jl-g-run-maven ()
+  "持有令牌時仍能啟動 Maven 並手動同步。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (tf-jl-g-hold (traceforge-java-lsp-gradle-context)
+      (traceforge-java-lsp-stop)
+      (setq tf-jl-check (append (seq-take tf-jl-check 4)
+                                (list (make-traceforge-maven-option :root root :repository deps
+                                                                   :session (traceforge-trust-ui-session))))
+            tf-jl-queries nil)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-maven-allowed-p) #'identity))
+        (tf-jl-loaded root)
+        (should-not (traceforge-java-lsp-gradle-context))
+        (traceforge-java-lsp-import-reload)
+        (should (= 1 (length tf-jl-updates)))
+        (should (traceforge-java-lsp-gradle-held-p token))))))
 
 (defun tf-jl-run ()
   "在 Windows 原生視窗執行 Java 服務測試。"

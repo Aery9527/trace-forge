@@ -53,7 +53,7 @@
     - [快速修正](../lisp/sd-leaf-quick-fix.md): 列出目前位置可用的修正，套用選取的文字修改。
     - [快速修正重查](../lisp/sd-leaf-fix-recheck.md): 準備未開啟的目標，重新取得並比對完整修改。
     - [程式碼格式化](../lisp/sd-leaf-reformat.md): 依選區要求全檔或選段格式化，核對並套用單檔修改。
-    - [整理匯入](../lisp/sd-leaf-optimize-imports.md) (planned): 要求服務整理目前檔案的匯入。
+    - [整理匯入](../lisp/sd-leaf-optimize-imports.md): 要求服務整理目前檔案的匯入。
     - [Java 匯入檢查](../lisp/sd-leaf-imports-java.md): 核對整理前後的匯入與正文，攔下可能仍在使用的匯入遭移除的建議。
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。

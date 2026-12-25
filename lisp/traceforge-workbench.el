@@ -1178,13 +1178,16 @@
   (let ((name (file-name-nondirectory file)))
     (cond
      ((string-suffix-p ".py" name t) (file-name-base name))
+     ((and (string-suffix-p ".java" name)
+           (not (member name '("module-info.java" "package-info.java"))))
+      (file-name-base name))
      ((and (string-suffix-p ".go" name)
            (not (string-suffix-p "_test.go" name))
            (not (string-match-p "\\`[._]" name)))
       (concat "go build " (file-name-nondirectory (directory-file-name (file-name-directory file))))))))
 
 (defun traceforge-workbench--context-run ()
-  "以腳本或套件名稱顯示目前檔案的執行動作。"
+  "以腳本、主類別或套件名稱顯示目前檔案的執行動作。"
   (when-let* ((file buffer-file-name)
               (name (traceforge-workbench--run-name file)))
     (traceforge-workbench--context-item

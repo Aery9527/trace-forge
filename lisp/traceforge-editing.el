@@ -86,16 +86,31 @@
   (and (featurep 'traceforge-edit-batch)
        (traceforge-edit-batch-replay direction)))
 
+(declare-function traceforge-edit-batch-notify "traceforge-edit-batch" (action))
+
+(defun traceforge-editing--native (command)
+  "執行單檔復原或重做 COMMAND，歷史更新完畢後才回報掛鉤錯誤。"
+  (let ((undo-limit most-positive-fixnum)
+        (undo-strong-limit most-positive-fixnum)
+        (undo-outer-limit nil)
+        (inhibit-quit t))
+    (if (not (featurep 'traceforge-edit-batch))
+        (funcall command 1)
+      (when-let* ((err (traceforge-edit-batch-notify (lambda () (funcall command 1)))))
+        (signal (car err) (cdr err))))))
+
 (defun traceforge-editing-undo ()
   "復原最近一次編輯，忽略目前選取範圍。"
   (interactive "*")
   (deactivate-mark)
-  (unless (traceforge-editing--batch 'undo) (undo-only 1)))
+  (unless (traceforge-editing--batch 'undo)
+    (traceforge-editing--native #'undo-only)))
 
 (defun traceforge-editing-redo ()
   "重做一筆一般編輯或整批修改。"
   (interactive "*")
-  (unless (traceforge-editing--batch 'redo) (undo-redo 1)))
+  (unless (traceforge-editing--batch 'redo)
+    (traceforge-editing--native #'undo-redo)))
 
 (defun traceforge-editing-duplicate ()
   "複製並選取副本，沒有選取就複製目前行並移到相同位置。"

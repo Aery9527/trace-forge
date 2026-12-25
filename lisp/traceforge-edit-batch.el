@@ -70,37 +70,118 @@
           (when-let* ((edits (traceforge-edit-batch--edits (traceforge-batch-document-edits doc))))
             (push (cons (current-buffer) edits) plan)))))))
 
+(defconst traceforge-edit-batch--combine-limit 32 "單份文件開始合併變更通知的實際修改筆數。")
+
+(defun traceforge-edit-batch--replace (edits)
+  "從後往前寫入 EDITS，讓原文終點的標記跟著後文移動。"
+  (pcase-dolist (`(,beg ,end ,_ ,text) edits)
+    (goto-char end)
+    (insert-before-markers (substring-no-properties text))
+    (delete-region beg end)))
+
 (defun traceforge-edit-batch--write (part)
-  "在 PART 的緩衝區套用已核對的修改，讓原文終點的標記跟著後文移動。"
+  "在 PART 的緩衝區套用修改。大量修改只通知一次，並由 Emacs 合併復原紀錄。"
   (with-current-buffer (car part)
     (save-excursion
       (save-restriction
         (widen)
         (undo-boundary)
-        (pcase-dolist (`(,beg ,end ,_ ,text) (cdr part))
-          (goto-char end)
-          (insert-before-markers (substring-no-properties text))
-          (delete-region beg end))
+        (let ((edits (cdr part)))
+          (if (length< edits traceforge-edit-batch--combine-limit)
+              (traceforge-edit-batch--replace edits)
+            (combine-change-calls (caar (last edits)) (cadar edits)
+              (traceforge-edit-batch--replace edits))))
         (undo-boundary)))))
 
 (defvar traceforge-edit-batch--busy nil "正在修改文件或使用復原紀錄時為非空值。")
 
+(defun traceforge-edit-batch--hooks (name report)
+  "依 NAME 的區域與全域順序包裝掛鉤，將個別錯誤交給 REPORT。"
+  (let (hooks)
+    (run-hook-wrapped
+     name (lambda (fn)
+            ;; 合併修改會按函式名稱辨識語法快取掛鉤。
+            (push (if (eq fn #'syntax-ppss-flush-cache) fn
+                    (lambda (&rest args)
+                      (condition-case err (apply fn args)
+                        ((error quit) (funcall report err)))))
+                  hooks)
+            nil))
+    (nreverse hooks)))
+
+(defun traceforge-edit-batch-notify (action)
+  "在目前文件執行 ACTION，逐一通知變更掛鉤並回傳第一個掛鉤錯誤或 nil。
+ACTION 本身出錯時立即拋出。只供單檔重播與失敗還原使用。"
+  (let* ((buffer (current-buffer))
+         (local-before (local-variable-p 'before-change-functions))
+         (local-after (local-variable-p 'after-change-functions))
+         failure
+         (report (lambda (err) (unless failure (setq failure err))))
+         (before (traceforge-edit-batch--hooks 'before-change-functions report))
+         (after (traceforge-edit-batch--hooks 'after-change-functions report)))
+    (unwind-protect
+        (progn
+          (make-local-variable 'before-change-functions)
+          (make-local-variable 'after-change-functions)
+          (let ((before-change-functions before) (after-change-functions after))
+            (save-current-buffer (funcall action))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (unless local-before (kill-local-variable 'before-change-functions))
+          (unless local-after (kill-local-variable 'after-change-functions)))))
+    failure))
+
 (defun traceforge-edit-batch--windows (buffers)
-  "為 BUFFERS 的可見位置建立新標記，避免復原時沿用舊視窗的游標。"
+  "記下 BUFFERS 的可見位置。成功時依標記移動，失敗時使用原始座標。"
   (cl-loop for buf in buffers append
            (with-current-buffer buf
              (cl-loop for win in (get-buffer-window-list buf nil t)
                       collect (list win (copy-marker (window-point win))
-                                    (copy-marker (window-start win)))))))
+                                    (copy-marker (window-start win))
+                                    (window-point win) (window-start win))))))
 
-(defun traceforge-edit-batch--restore (positions)
-  "依 POSITIONS 還原仍顯示相同文件的視窗並釋放標記。"
-  (pcase-dolist (`(,win ,cursor ,start) positions)
-    (when (and (window-live-p win) (eq (window-buffer win) (marker-buffer cursor)))
-      (set-window-point win cursor)
-      (set-window-start win start t))
-    (set-marker cursor nil)
-    (set-marker start nil)))
+(defun traceforge-edit-batch--restore (positions done)
+  "按 DONE 決定是否跟隨變動還原 POSITIONS，無論成敗都釋放標記。"
+  (unwind-protect
+      (pcase-dolist (`(,win ,cursor ,start ,old-point ,old-start) positions)
+        (when (and (window-live-p win) (eq (window-buffer win) (marker-buffer cursor)))
+          (set-window-point win (if done cursor old-point))
+          (set-window-start win (if done start old-start) t)))
+    (dolist (entry positions)
+      (set-marker (nth 1 entry) nil)
+      (set-marker (nth 2 entry) nil))))
+
+(defun traceforge-edit-batch--snapshot (buf)
+  "記下 BUF 的游標、選區和變更掛鉤，供失敗還原使用。"
+  (with-current-buffer buf
+    (list (point) (mark t) mark-active
+          (mapcar (lambda (name)
+                    (list name (default-value name) (local-variable-p name) (symbol-value name)))
+                  '(before-change-functions after-change-functions)))))
+
+(defun traceforge-edit-batch--recover (hooks)
+  "只恢復 HOOKS 中因變更通知報錯而被清空的值。"
+  (pcase-dolist (`(,name ,global ,local ,value) hooks)
+    (when (and global (not (default-value name))) (set-default name global))
+    (when (and value (not (symbol-value name)))
+      (if local (set (make-local-variable name) value) (kill-local-variable name)))))
+
+(defun traceforge-edit-batch--cancel (entry saved)
+  "以 SAVED 還原單份文件的變更群組 ENTRY、游標與選區。"
+  (with-current-buffer (car entry)
+    (pcase-let ((`(,cursor ,anchor ,active ,hooks) saved))
+      (traceforge-edit-batch--recover hooks)
+      (traceforge-edit-batch-notify (lambda () (cancel-change-group (list entry))))
+      (goto-char cursor)
+      (set-marker (mark-marker) anchor)
+      (setq mark-active active))))
+
+(defun traceforge-edit-batch--rollback (handle saved)
+  "逐一取消 HANDLE 中的變更並還原 SAVED。保留觸發還原的原始錯誤。"
+  (cl-mapc (lambda (entry state)
+             (condition-case nil (traceforge-edit-batch--cancel entry state)
+               ((error quit) nil)))
+           handle saved))
 
 (defun traceforge-edit-batch--atomic (buffers action &optional finish)
   "將 ACTION 對 BUFFERS 的修改放入同一個 Emacs 變更群組。
@@ -110,6 +191,7 @@ FINISH 若非 nil，接受變更時以 ACTION 的結果完成歷史更新。"
         (undo-limit most-positive-fixnum)
         (undo-strong-limit most-positive-fixnum)
         (undo-outer-limit nil)
+        (saved (mapcar #'traceforge-edit-batch--snapshot buffers))
         (positions (traceforge-edit-batch--windows buffers))
         (handle (cl-mapcan #'prepare-change-group buffers))
         result done)
@@ -118,9 +200,11 @@ FINISH 若非 nil，接受變更時以 ACTION 的結果完成歷史更新。"
           (activate-change-group handle)
           (setq result (funcall action) done t))
       (let ((inhibit-quit t))
-        (if done (accept-change-group handle) (cancel-change-group handle))
-        (when (and done finish) (funcall finish result))
-        (traceforge-edit-batch--restore positions)))))
+        (unwind-protect
+            (if done
+                (progn (accept-change-group handle) (when finish (funcall finish result)))
+              (traceforge-edit-batch--rollback handle saved))
+          (traceforge-edit-batch--restore positions done))))))
 
 (defvar traceforge-edit-batch--history (make-hash-table :test 'eq :weakness 'key)
   "以 Emacs 原生復原紀錄為鍵，在紀錄仍存在時辨識同批文件。")

@@ -710,6 +710,114 @@ BODY 開頭可用 :type-first 在整批修改前先輸入 x。"
   "依序取得 A、B 的完整內容。"
   (list (with-current-buffer a (buffer-string)) (with-current-buffer b (buffer-string))))
 
+(defun tf-edit-limits ()
+  "目前的三個復原門檻。"
+  (list undo-limit undo-strong-limit undo-outer-limit))
+
+(ert-deftest tf-edit-replay-limits ()
+  "原生復原與重做的保護僅涵蓋單次操作，成功、出錯與中止時都會復原門檻。"
+  (dolist (kind '(nil error quit))
+    (dolist (op '((traceforge-editing-undo undo-only) (traceforge-editing-redo undo-redo)))
+      (tf-edit ""
+        (let* ((undo-limit 128) (undo-strong-limit 256) (undo-outer-limit 512)
+               (limits (tf-edit-limits)) inside)
+          (cl-letf (((symbol-function (cadr op))
+                     (lambda (_count)
+                       (setq inside (tf-edit-limits))
+                       (when kind (signal kind '("中止重播"))))))
+            (should (eq kind (condition-case err (funcall (car op)) ((error quit) (car err))))))
+          (should (equal limits (tf-edit-limits)))
+          (should (equal inside (list most-positive-fixnum most-positive-fixnum nil))))))))
+
+(defun tf-edit-replay-gc (key)
+  "執行 KEY。在合併修改重播途中回收，檢查紀錄未被截斷。"
+  (let* ((original (symbol-function 'undo--wrap-and-run-primitive-undo))
+        (undo-limit 128) (undo-strong-limit 256) (undo-outer-limit nil)
+        (message-log-max t) (log (get-buffer-create "*Messages*"))
+        (start (with-current-buffer log (point-max))) called)
+    (cl-letf (((symbol-function 'undo--wrap-and-run-primitive-undo)
+               (lambda (beg end items)
+                 (let* ((copy (copy-sequence items)) (tail (nthcdr (/ (length copy) 2) copy)))
+                   (push (list 'apply (lambda () (setq called t) (garbage-collect))) (cdr tail))
+                   (funcall original beg end copy)))))
+      (tf-edit-key key))
+    (should called)
+    (with-current-buffer log
+      (save-excursion
+        (goto-char start)
+        (should-not (search-forward "buffer-undo-list has been truncated" nil t))))
+    (should (equal '(128 256 nil) (tf-edit-limits)))))
+
+(ert-deftest tf-edit-replay-history ()
+  "原生合併編輯反覆重播與回收後，仍能復原更早的草稿。"
+  (tf-edit ""
+    (let ((pending-undo-list nil) (file (make-temp-file "tf-undo" nil ".txt" "程式"))
+          (vc-handled-backends nil) (create-lockfiles nil) source)
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (setq source (find-file-noselect file)))
+            (goto-char (point-max))
+            (insert "草稿")
+            (undo-boundary)
+            (combine-change-calls 1 1
+              (dotimes (_ 64) (goto-char 1) (insert-before-markers " ")))
+            (undo-boundary)
+            (garbage-collect)
+            (tf-edit-replay-gc "C-z")
+            (should (equal "程式草稿" (buffer-string)))
+            (garbage-collect)
+            (tf-edit-replay-gc "C-S-z")
+            (should (equal (concat (make-string 64 ?\s) "程式草稿") (buffer-string)))
+            (tf-edit-replay-gc "C-z")
+            (should (equal "程式草稿" (buffer-string)))
+            (tf-edit-key "C-z")
+            (should (equal "程式" (buffer-string))))
+        (when (buffer-live-p source)
+          (with-current-buffer source (set-buffer-modified-p nil))
+          (kill-buffer source))
+        (delete-file file)))))
+
+(defun tf-edit-replay-failure (kind)
+  "在每次變更後發出 KIND，連續復原與重做各兩筆。"
+  (tf-edit-batch
+    (let* ((pending-undo-list nil) (limits (tf-edit-limits)) (initial inhibit-quit)
+           (fail (lambda (&rest _) (signal kind '("拒絕重播"))))
+           (text (concat (make-string 32 ?x) "B草稿"))
+           seen)
+      (goto-char (point-max))
+      (insert "草稿")
+      (undo-boundary)
+      (traceforge-edit-batch-apply
+       (list (make-traceforge-batch-document
+              :buffer a :file buffer-file-name :tick (buffer-chars-modified-tick)
+              :edits (make-list 32 '(1 1 "" "x")))))
+      (add-hook 'after-change-functions (lambda (&rest _) (push (buffer-string) seen)) nil t)
+      (add-hook 'after-change-functions fail nil t)
+      (let ((hooks (copy-sequence after-change-functions)))
+        (dolist (step (list '("C-z" "B草稿") '("C-z" "B") '("C-S-z" "B草稿") (list "C-S-z" text)))
+          (setq seen nil)
+          (should (equal (condition-case err (tf-edit-key (car step)) ((error quit) err))
+                         (list kind "拒絕重播")))
+          (should (equal (cadr step) (buffer-string)))
+          (should (equal (car seen) (buffer-string)))
+          (should (equal hooks after-change-functions))
+          (should (equal limits (tf-edit-limits)))
+          (should (eq initial inhibit-quit))))
+      (remove-hook 'after-change-functions fail t)
+      (tf-edit-key "C-z")
+      (should (equal "B草稿" (buffer-string)))
+      (tf-edit-key "C-S-z")
+      (should (equal text (buffer-string)))
+      (should (equal "B" (with-current-buffer b (buffer-string)))))))
+
+(ert-deftest tf-edit-replay-persistent-error ()
+  "持續報錯時，單檔仍按原順序復原與重做。"
+  (tf-edit-replay-failure 'error))
+
+(ert-deftest tf-edit-replay-persistent-quit ()
+  "掛鉤持續發出中止時，單檔仍按原順序復原與重做。"
+  (tf-edit-replay-failure 'quit))
+
 (ert-deftest tf-edit-batch-undo ()
   "選取第一份文件的文字，從目前編輯區復原整批。"
   (tf-edit-batch

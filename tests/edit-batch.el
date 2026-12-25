@@ -120,6 +120,267 @@
         (insert-file-contents (buffer-file-name b))
         (should (equal "abc\n甲😀丁\n" (buffer-string)))))))
 
+(defun tf-batch-many (buf count)
+  "建立 BUF 的 COUNT 筆有效修改，含同位插入、取代、刪除及檔尾插入。"
+  (apply #'tf-batch-doc buf
+         (append (make-list (- count 4) '(1 1 "" "x"))
+                 '((1 1 "" "一") (1 2 "a" "二") (2 3 "b" "") (9 9 "" "!")))))
+
+(defun tf-batch-many-text (count)
+  "回傳 COUNT 筆修改後的完整文字。"
+  (concat (make-string (- count 4) ?x) "一二c\n甲😀丁\n!"))
+
+(ert-deftest tf-batch-combined-limit ()
+  "只計入實際修改，31 筆即使加上一筆未變動的修改也不合併。"
+  (tf-batch-test
+    (let ((doc (tf-batch-many a 31)) (before 0) (after 0))
+      (push '(5 6 "甲" "甲") (traceforge-batch-document-edits doc))
+      (add-hook 'before-change-functions (lambda (&rest _) (cl-incf before)) nil t)
+      (add-hook 'after-change-functions (lambda (&rest _) (cl-incf after)) nil t)
+      (should (equal '(1 . 31) (traceforge-edit-batch-apply (list doc))))
+      (should (equal (buffer-string) (tf-batch-many-text 31)))
+      (should (> before 1))
+      (should (= before after)))))
+
+(ert-deftest tf-batch-combined-cycle ()
+  "32 筆一次通知。套用、復原、重做與再復原的範圍、長度與全文都正確。"
+  (tf-batch-test
+    (let ((doc (tf-batch-many a 32)) (original (buffer-string))
+          (changed (tf-batch-many-text 32)) seen)
+      (add-hook 'before-change-functions (lambda (beg end) (push (list beg end) seen)) nil t)
+      (add-hook 'after-change-functions (lambda (beg end len) (push (list beg end len) seen)) nil t)
+      (dolist (op '(apply undo redo undo))
+        (setq seen nil)
+        (if (eq op 'apply)
+            (should (equal '(1 . 32) (traceforge-edit-batch-apply (list doc))))
+          (tf-batch-cycle a op))
+        (if (eq op 'undo)
+            (progn
+              (should (equal (buffer-string) original))
+              (should (equal (reverse seen) '((1 38) (1 9 37)))))
+          (should (equal (buffer-string) changed))
+          (should (equal (reverse seen) '((1 9) (1 38 8)))))))))
+
+(ert-deftest tf-batch-combined-inside ()
+  "只通知首末修改之間，原縮小範圍、標記、選區與捲動跟隨原文。"
+  (tf-batch-test
+    (let ((transient-mark-mode t) (pos (copy-marker 6))
+          (doc (apply #'tf-batch-doc a '(7 8 "丁" "末") (make-list 31 '(2 2 "" "x"))))
+          seen)
+      (narrow-to-region 5 8)
+      (goto-char 6)
+      (push-mark 7 t t)
+      (set-window-start (selected-window) 5)
+      (add-hook 'after-change-functions (lambda (&rest args) (push args seen)) nil t)
+      (traceforge-edit-batch-apply (list doc))
+      (should (equal seen '((2 39 6))))
+      (should (equal (buffer-string) "甲😀末"))
+      (should (= (point) (marker-position pos) 37))
+      (should (= (mark) 38))
+      (should (use-region-p))
+      (should (= (window-start) 36))
+      (set-marker pos nil))))
+
+(defun tf-batch-fault (location kind)
+  "在 LOCATION 第一次被呼叫時觸發 KIND，驗證文字、歷史與掛鉤都完整還原。"
+  (tf-batch-test
+    (goto-char (point-max))
+    (insert "草稿")
+    (undo-boundary)
+    (let* ((before (tf-batch-snapshot (list a))) fired
+           (fail (lambda (&rest _)
+                   (unless fired (setq fired t) (signal kind '("中止寫入")))))
+           (doc (tf-batch-many a 32))
+           (write (symbol-function 'insert-before-markers)) (calls 0))
+      (unless (eq location 'middle) (add-hook location fail nil t))
+      (let ((hooks (list (copy-sequence before-change-functions) (copy-sequence after-change-functions))))
+        (cl-letf (((symbol-function 'insert-before-markers)
+                   (lambda (&rest args)
+                     (when (and (eq location 'middle) (= 5 (cl-incf calls))) (funcall fail))
+                     (apply write args))))
+          (should (eq kind (condition-case err (traceforge-edit-batch-apply (list doc))
+                             ((error quit) (car err))))))
+        (should fired)
+        (should (equal before (tf-batch-snapshot (list a))))
+        (should (equal hooks (list before-change-functions after-change-functions)))))))
+
+(ert-deftest tf-batch-combined-error ()
+  "合併寫入前、中、後出錯時還原。"
+  (dolist (at '(before-change-functions middle after-change-functions))
+    (tf-batch-fault at 'error)))
+
+(ert-deftest tf-batch-combined-quit ()
+  "合併寫入前、中、後中止時還原。"
+  (dolist (at '(before-change-functions middle after-change-functions))
+    (tf-batch-fault at 'quit)))
+
+(defun tf-batch-view (buffers)
+  "記下 BUFFERS 的內容、歷史與可見位置。"
+  (list (tf-batch-snapshot buffers)
+        (mapcar (lambda (buf)
+                  (let ((win (get-buffer-window buf)))
+                    (with-current-buffer buf
+                      (list (window-point win) (window-start win) (point) (mark t) mark-active))))
+                buffers)))
+
+(defun tf-batch-persistent (phase kind size)
+  "讓最後一份文件在 PHASE 每次都發出 KIND。SIZE 為空時只修改第一份文件 32 處。"
+  (tf-batch-test
+    (when size (set-window-buffer (split-window-right) b))
+    (let* ((buffers (if size (list a b) (list a)))
+           (last (car (last buffers)))
+           (apply-batch (lambda ()
+                          (traceforge-edit-batch-apply
+                           (mapcar (lambda (buf) (tf-batch-many buf (or size 32))) buffers))))
+           (act (lambda () (if (eq phase 'apply) (funcall apply-batch)
+                             (traceforge-edit-batch-replay phase))))
+           (fail (lambda (&rest _) (signal kind '("掛鉤持續失敗"))))
+           seen)
+      (unless (eq phase 'apply) (funcall apply-batch))
+      (when (eq phase 'redo) (tf-batch-cycle a 'undo))
+      (dolist (buf buffers)
+        (let ((win (get-buffer-window buf)))
+          (set-window-start win 1)
+          (set-window-point win 2)
+          (with-current-buffer buf (push-mark 3 t t))))
+      (with-current-buffer last
+        (add-hook 'after-change-functions (lambda (&rest _) (push (buffer-string) seen)) nil t)
+        (add-hook 'after-change-functions fail nil t))
+      (let ((before (tf-batch-view buffers)))
+        (dotimes (_ 2)
+          (setq seen nil)
+          (should (equal (condition-case err (funcall act) ((error quit) err))
+                         (list kind "掛鉤持續失敗")))
+          (should (equal before (tf-batch-view buffers)))
+          (should (equal (car seen) (tf-batch-text last)))))
+      (with-current-buffer last
+        (should (memq fail after-change-functions))
+        (remove-hook 'after-change-functions fail t))
+      (should (funcall act))
+      (dolist (buf buffers)
+        (should (equal (tf-batch-text buf)
+                       (if (eq phase 'undo) (tf-batch-text c) (tf-batch-many-text (or size 32))))))
+      (deactivate-mark)
+      (let ((other (if (eq phase 'undo) 'redo 'undo)))
+        (tf-batch-cycle a other)
+        (tf-batch-cycle a (if (eq other 'redo) 'undo 'redo)))
+      (should (equal (tf-batch-text a)
+                     (if (eq phase 'undo) (tf-batch-text c) (tf-batch-many-text (or size 32))))))))
+
+(ert-deftest tf-batch-combined-persistent-apply ()
+  "持續報錯或中止不損壞套用前的單檔與跨檔紀錄。"
+  (dolist (kind '(error quit))
+    (dolist (size '(nil 32 31)) (tf-batch-persistent 'apply kind size))))
+
+(ert-deftest tf-batch-combined-persistent-undo ()
+  "跨檔復原的掛鉤持續報錯或中止，仍可完整回復並重試。"
+  (dolist (kind '(error quit))
+    (dolist (size '(32 31)) (tf-batch-persistent 'undo kind size))))
+
+(ert-deftest tf-batch-combined-persistent-redo ()
+  "跨檔重做的掛鉤持續報錯或中止，仍可完整回復並重試。"
+  (dolist (kind '(error quit))
+    (dolist (size '(32 31)) (tf-batch-persistent 'redo kind size))))
+
+(defun tf-batch-hooks (name local)
+  "在第二份文件的 NAME 報錯。LOCAL 指定使用區域掛鉤。"
+  (tf-batch-test
+    (let* ((original (default-value name))
+           (fail (lambda (&rest _) (when (eq b (current-buffer)) (error "拒絕修改"))))
+           (global (if local original (cons fail original)))
+           (apply-batch (lambda ()
+                          (traceforge-edit-batch-apply (list (tf-batch-many a 32) (tf-batch-many b 31)))))
+           (before (tf-batch-snapshot (list a b))))
+      (with-current-buffer a
+        (set-syntax-table (copy-syntax-table))
+        (modify-syntax-entry ?b "\"")
+        (should (nth 3 (syntax-ppss 3))))
+      (with-current-buffer b
+        (kill-local-variable name)
+        (when local (add-hook name fail nil t)))
+      (with-current-buffer c (kill-local-variable name))
+      (unwind-protect
+          (progn
+            (set-default name global)
+            (dotimes (_ 2)
+              (should (equal "拒絕修改" (error-message-string (should-error (funcall apply-batch)))))
+              (should (equal before (tf-batch-snapshot (list a b))))
+              (should (equal global (default-value name)))
+              (should (eq local (local-variable-p name b)))
+              (should (memq fail (buffer-local-value name b)))
+              (should (equal global (buffer-local-value name c)))
+              (should (nth 3 (syntax-ppss 3)))))
+        (set-default name original))
+      (when local (with-current-buffer b (remove-hook name fail t)))
+      (should (equal '(2 . 63) (funcall apply-batch))))))
+
+(ert-deftest tf-batch-combined-hooks ()
+  "原生變更通知清空報錯掛鉤後，區域與全域掛鉤都能還原。"
+  (dolist (name '(before-change-functions after-change-functions))
+    (dolist (local '(t nil)) (tf-batch-hooks name local))))
+
+(ert-deftest tf-batch-combined-cleanup ()
+  "取消一份文件時出錯，仍會處理其餘文件並釋放標記。"
+  (tf-batch-test
+    (let ((windows (symbol-function 'traceforge-edit-batch--windows))
+          (cancel (symbol-function 'cancel-change-group))
+          markers attempts)
+      (cl-letf (((symbol-function 'traceforge-edit-batch--windows)
+                 (lambda (buffers)
+                   (let ((positions (funcall windows buffers)))
+                     (setq markers (seq-filter #'markerp (apply #'append positions)))
+                     positions)))
+                ((symbol-function 'cancel-change-group)
+                 (lambda (handle)
+                   (push (caar handle) attempts)
+                   (funcall cancel handle)
+                   (when (eq (caar handle) a) (error "取消失敗")))))
+        (let ((err (should-error (traceforge-edit-batch--atomic
+                                  (list a b) (lambda () (error "初始錯誤"))))))
+          (should (equal "初始錯誤" (error-message-string err)))))
+      (should (equal (nreverse attempts) (list a b)))
+      (should markers)
+      (should-not (seq-some #'marker-buffer markers))
+      (should-not traceforge-edit-batch--busy)
+      (tf-batch-pair a b))))
+
+(defun tf-batch-replay-gc (buffer direction)
+  "跨檔重播中在 BUFFER 的一半修改完成時回收，核對 DIRECTION。"
+  (let ((original (symbol-function 'undo--wrap-and-run-primitive-undo)) called)
+    (cl-letf (((symbol-function 'undo--wrap-and-run-primitive-undo)
+               (lambda (beg end items)
+                 (let ((copy (copy-sequence items)))
+                   (when (eq (current-buffer) buffer)
+                     (let ((tail (nthcdr (/ (length copy) 2) copy)))
+                       (push (list 'apply (lambda () (setq called t) (garbage-collect))) (cdr tail))))
+                   (funcall original beg end copy)))))
+      (tf-batch-cycle buffer direction))
+    (should called)))
+
+(ert-deftest tf-batch-combined-cross ()
+  "同批文件各自判斷門檻。跨檔受阻不動，回收後仍能整批復原與重做。"
+  (tf-batch-test
+    (let ((undo-limit 128) (undo-strong-limit 256) (undo-outer-limit nil)
+          (left 0) (right 0))
+      (add-hook 'after-change-functions (lambda (&rest _) (cl-incf left)) nil t)
+      (with-current-buffer b
+        (add-hook 'after-change-functions (lambda (&rest _) (cl-incf right)) nil t))
+      (should (equal '(2 . 63) (traceforge-edit-batch-apply
+                                 (list (tf-batch-many a 32) (tf-batch-many b 31)))))
+      (should (= left 1))
+      (should (> right 1))
+      (let ((before (tf-batch-snapshot (list a b))))
+        (with-current-buffer b (setq buffer-read-only t))
+        (should-error (traceforge-edit-batch-replay 'undo) :type 'user-error)
+        (should (equal before (tf-batch-snapshot (list a b))))
+        (with-current-buffer b (setq buffer-read-only nil)))
+      (tf-batch-replay-gc a 'undo)
+      (should (equal (tf-batch-text a) (tf-batch-text c)))
+      (should (equal (tf-batch-text b) (tf-batch-text c)))
+      (tf-batch-replay-gc a 'redo)
+      (should (equal (tf-batch-text a) (tf-batch-many-text 32)))
+      (should (equal (tf-batch-text b) (tf-batch-many-text 31))))))
+
 (ert-deftest tf-batch-single-native ()
   (tf-batch-test
     (should (equal '(1 . 2) (traceforge-edit-batch-apply

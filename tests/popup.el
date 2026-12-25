@@ -1196,6 +1196,90 @@
     (tf-popup-wait (lambda () (= calls 1)))
     (tf-popup-menu-native origin)))
 
+(defconst tf-popup-prompt "等待開窗" "開窗前的讀鍵提示。")
+
+(ert-deftest tf-popup-collect-ready ()
+  "不須等待時，不取走待處理鍵。"
+  (let ((unread-command-events '(?x)))
+    (should-not (traceforge-popup-wait #'ignore tf-popup-prompt))
+    (should (equal unread-command-events '(?x)))))
+
+(ert-deftest tf-popup-collect-keys ()
+  "保留退格、貼上、方向鍵及連按的 Enter。"
+  (let ((unread-command-events (list ?a 'backspace ?\C-v 'down 'return)))
+    (should (equal (traceforge-popup-wait (lambda () unread-command-events) tf-popup-prompt)
+                   '(?a backspace ?\C-v down return)))
+    (should-not unread-command-events)))
+
+(ert-deftest tf-popup-collect-timer ()
+  "沒有輸入時仍讓計時器結束等候。"
+  (let* ((until (+ (float-time) 3)) done
+         (timer (run-at-time 0.04 nil (lambda () (setq done t)))))
+    (unwind-protect
+        (progn
+          (traceforge-popup-wait (lambda () (and (not done) (< (float-time) until))) tf-popup-prompt)
+          (should done))
+      (cancel-timer timer))))
+
+(ert-deftest tf-popup-collect-skip ()
+  "滑鼠移動與未知串列事件不影響後續輸入。"
+  (let ((unread-command-events (list ?x (list 'mouse-movement (posn-at-point))
+                                     '(unknown-test-event nil) ?y)))
+    (should (equal (traceforge-popup-wait (lambda () unread-command-events) tf-popup-prompt)
+                   '(?x ?y)))))
+
+(defun tf-popup-interrupt (event)
+  "已暫存一鍵後收到 EVENT 或中止，回傳尚未處理的佇列。"
+  (let ((unread-command-events '(?z)) (events (list ?x event)))
+    (cl-letf (((symbol-function 'read-event)
+               (lambda (prompt inherit seconds)
+                 (should (equal prompt tf-popup-prompt))
+                 (should-not inherit)
+                 (should (= seconds 0.02))
+                 (let ((input (pop events)))
+                   (if input input (signal 'quit nil))))))
+      (should (eq 'stopped
+                  (condition-case nil
+                      (traceforge-popup-wait (lambda () events) tf-popup-prompt)
+                    (quit 'stopped))))
+      (should-not events)
+      unread-command-events)))
+
+(ert-deftest tf-popup-collect-escape ()
+  "兩種 Esc 與 Ctrl+G 不回送。"
+  (dolist (event '(escape 27 ?\C-g))
+    (should (equal (tf-popup-interrupt event) '(?z)))))
+
+(ert-deftest tf-popup-collect-quit ()
+  "讀鍵時的中止訊號傳到呼叫端。"
+  (should (equal (tf-popup-interrupt nil) '(?z))))
+
+(ert-deftest tf-popup-collect-pointer ()
+  "原樣重送滑鼠、滾輪與拖放事件，置於佇列最前一次。"
+  (dolist (kind '(mouse-1 down-mouse-1 drag-mouse-1 mouse-4 mouse-5
+                  down-mouse-4 down-mouse-5 drag-mouse-4 drag-mouse-5
+                  wheel-up wheel-down wheel-left wheel-right drag-n-drop))
+    (let* ((event (list kind (posn-at-point)))
+           (queue (tf-popup-interrupt event)))
+      (should (eq event (car queue)))
+      (should (equal (cdr queue) '(?z))))))
+
+(ert-deftest tf-popup-collect-window ()
+  "切換或關閉視窗時重送觸發事件。"
+  (dolist (kind '(switch-frame delete-frame))
+    (let ((event (list kind (list (selected-frame)))))
+      (should (equal (tf-popup-interrupt event) (list event ?z))))))
+
+(ert-deftest tf-popup-collect-deadline ()
+  "已暫存一鍵後，期限錯誤原樣傳出。"
+  (let ((unread-command-events '(?a)))
+    (let ((pending (lambda () (or unread-command-events (user-error "%s" tf-popup-failure)))))
+      (should (equal tf-popup-failure
+                     (error-message-string
+                      (should-error (traceforge-popup-wait pending tf-popup-prompt)
+                                    :type 'user-error)))))
+    (should-not unread-command-events)))
+
 (defun tf-popup-run ()
   "在原生視窗中執行共用彈窗測試。"
   (prefer-coding-system 'utf-8)

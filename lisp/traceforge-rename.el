@@ -46,31 +46,15 @@
     (if reason (message "%s" reason) (message nil))
     t))
 
-(defun traceforge-rename--event (job event)
-  "處理 JOB 等候時的 EVENT，只保留應交給輸入欄的按鍵。"
-  (cond
-   ((memq event '(escape ?\C-g 27)) (traceforge-rename-cancel) nil)
-   ((eq (event-basic-type event) 'mouse-movement) nil)
-   ((or (mouse-event-p event)
-        (memq (car-safe event) '(down-mouse-4 down-mouse-5 drag-mouse-4 drag-mouse-5))
-        (memq (event-basic-type event)
-              '(mouse-4 mouse-5 wheel-up wheel-down wheel-left wheel-right
-                drag-n-drop n-drop switch-frame delete-frame)))
-    (push event unread-command-events)
-    (traceforge-rename--finish job nil)
-    nil)
-   ((consp event) nil)
-   (t event)))
-
 (defun traceforge-rename--wait (job)
-  "等候 JOB 的名稱範圍，同時接收事件與服務通知。"
-  (let ((until (+ (float-time) traceforge-rename--timeout)) keys)
-    (while (and (eq job traceforge-rename--job) (not (traceforge-rename-reply job)))
-      (when (>= (float-time) until) (user-error "查詢改名範圍逾時"))
-      (when-let* ((event (read-event "正在準備重新命名，Esc 取消" nil 0.02))
-                  (key (traceforge-rename--event job event)))
-        (push key keys)))
-    (nreverse keys)))
+  "等候 JOB 的名稱範圍，交回待輸入的按鍵。"
+  (let ((until (+ (float-time) traceforge-rename--timeout)))
+    (traceforge-popup-wait
+     (lambda ()
+       (when (and (eq job traceforge-rename--job) (not (traceforge-rename-reply job)))
+         (when (>= (float-time) until) (user-error "查詢改名範圍逾時"))
+         t))
+     "正在準備重新命名，Esc 取消")))
 
 (defun traceforge-rename--prepare (job)
   "向 JOB 的服務要求改名範圍。回呼只記錄結果，由命令負責開窗。"

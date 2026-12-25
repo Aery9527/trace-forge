@@ -14,6 +14,31 @@
 (defvar traceforge-popup--response nil "強制回應時由內容端指定的鍵位表。")
 (defvar traceforge-popup--release nil "解除本次暫時鍵位攔截的函式。")
 
+(defun traceforge-popup--event (event)
+  "處理等候時的 EVENT，只保留應交給彈窗的按鍵。"
+  (cond
+   ((memq event '(escape ?\C-g 27)) (signal 'quit nil))
+   ((eq (event-basic-type event) 'mouse-movement) nil)
+   ((or (mouse-event-p event)
+        (memq (car-safe event) '(down-mouse-4 down-mouse-5 drag-mouse-4 drag-mouse-5))
+        (memq (event-basic-type event)
+              '(mouse-4 mouse-5 wheel-up wheel-down wheel-left wheel-right
+                drag-n-drop n-drop switch-frame delete-frame)))
+    (push event unread-command-events)
+    (signal 'quit nil))
+   ((consp event) nil)
+   (t event)))
+
+(defun traceforge-popup-wait (pending prompt)
+  "在 PENDING 仍成立時以 PROMPT 讀取事件，依原順序交回按鍵。
+取消以 quit 中止，期限與清理由呼叫端負責。"
+  (let (keys)
+    (while (funcall pending)
+      (when-let* ((event (read-event prompt nil 0.02))
+                  (key (traceforge-popup--event event)))
+        (push key keys)))
+    (nreverse keys)))
+
 (defun traceforge-popup--make-frame (parameters)
   "用 PARAMETERS 建立子視窗，建立後的擴充函式中斷時回收該視窗。"
   ;; make-frame 會複製清單參數，未登記的符號可保留物件身分供 eq 辨識。

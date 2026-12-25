@@ -9,7 +9,7 @@
     - [編輯回應驗證](sd-leaf-edit-response.md): 換算改名範圍。
     - [背景目標準備](sd-leaf-edit-targets.md): 開始操作、核對來源及釋放資源。
     - [文字編輯](sd-leaf-editing.md): 建立單行欄位並保留暫時選取。
-    - [共用彈窗](sd-leaf-popup.md): 在符號原位建立輸入欄、隔離背景動作並還原焦點。
+    - [共用彈窗](sd-leaf-popup.md): 等候名稱範圍時暫存按鍵，在符號原位建立輸入欄、隔離背景動作並還原焦點。
     - [Java 語言服務](sd-leaf-java-lsp.md): 區別純 Java 與已匯入的建置專案。
     - [純 Java 來源目錄涵蓋](sd-leaf-java-coverage.md): 檢查純 Java 服務是否辨認候選來源目錄。
     - [語言服務編輯](sd-leaf-workspace-edit.md): 套用已驗證的修改並回報文件數與修改數。

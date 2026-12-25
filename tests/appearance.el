@@ -329,6 +329,82 @@
     (traceforge-appearance-cancel))
   (should (equal (tf-test-ansi-colors) (cdr (assoc "Light" tf-test-ansi)))))
 
+(defvar traceforge-appearance--emoji-checked)
+
+(defun tf-test-emoji-rules ()
+  "回傳專為 Segoe UI Emoji 設定的縮放規則。"
+  (cl-remove-if-not
+   (lambda (item)
+     (and (fontp (car item))
+          (equal "Segoe UI Emoji" (format "%s" (font-get (car item) :family)))))
+   face-font-rescale-alist))
+
+(defun tf-test-emoji-line ()
+  "比較一般行與含表情字元的行，回傳對照字元的字型。"
+  (redisplay t)
+  (let ((font (font-at 5)))
+    (should font)
+    (should (equal "Segoe UI Emoji" (format "%s" (font-get font :family))))
+    (should (font-has-char-p font ?😀)))
+  (should (= (car (window-line-height 0)) (car (window-line-height 1))))
+  (let ((first (car (posn-x-y (posn-at-point 3))))
+        (second (car (posn-x-y (posn-at-point 6)))))
+    (should (<= (abs (- first second)) 2)))
+  (mapcar (lambda (pos) (font-get (font-at pos) :family)) '(8 9 10 11)))
+
+(ert-deftest tf-appearance-emoji ()
+  "有字型時在一般文字中顯示表情字元，預覽後還原且規則不重複。"
+  (let ((frame-inhibit-implied-resize t)
+        (fonts (font-family-list)))
+    (traceforge-appearance-apply (traceforge-appearance-defaults))
+    (if (not (member "Segoe UI Emoji" fonts))
+        (progn
+          (should-not (tf-test-emoji-rules))
+          (should (= 100 (face-attribute 'default :height))))
+      (when (member "Consolas" fonts) (traceforge-appearance-apply '(:font "Consolas")))
+      (save-window-excursion
+        (with-temp-buffer
+          (set-window-buffer nil (current-buffer))
+          (insert "ww|\n😀|\n中A1#")
+          (goto-char 1)
+          (let ((original (tf-test-emoji-line)))
+            (unwind-protect
+                (progn
+                  (traceforge-appearance-preview '(:size 14))
+                  (should (equal original (tf-test-emoji-line))))
+              (traceforge-appearance-cancel))
+            (should (equal original (tf-test-emoji-line)))
+            (should (equal '(0.81) (mapcar #'cdr (tf-test-emoji-rules))))))))))
+
+(defun tf-test-emoji-fallback (missing)
+  "模擬 MISSING 缺字型或設定錯誤，兩種情況都不能破壞外觀。"
+  (let* ((traceforge-appearance--emoji-checked nil)
+         (face-font-rescale-alist '(("Test" . 1.1)))
+         (before face-font-rescale-alist)
+         (fonts (remove "Segoe UI Emoji" (font-family-list)))
+         (calls 0) (shown nil))
+    (cl-letf (((symbol-function 'font-family-list) (lambda (&optional _) (if missing fonts (cons "Segoe UI Emoji" fonts))))
+              ((symbol-function 'set-fontset-font) (lambda (&rest _) (cl-incf calls) (error "試驗字型回退失敗")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (when (and fmt (string-search "試驗字型回退失敗" (apply #'format fmt args)))
+                   (setq shown t)))))
+      (traceforge-appearance-apply '(:size 11))
+      (should traceforge-appearance--emoji-checked)
+      (should (= 110 (face-attribute 'default :height)))
+      (traceforge-appearance-apply '(:size 10))
+      (should (= calls (if missing 0 1)))
+      (should (eq shown (not missing)))
+      (should (eq before face-font-rescale-alist)))))
+
+(ert-deftest tf-appearance-emoji-missing ()
+  "無字型時不安裝回退規則。"
+  (tf-test-emoji-fallback t))
+
+(ert-deftest tf-appearance-emoji-error ()
+  "設定字型失敗時提示一次並保留原有縮放。"
+  (tf-test-emoji-fallback nil))
+
 (defun tf-test-appearance-run ()
   "在 GUI 執行 ERT，將結果寫到指定的測試紀錄並回傳程序結束碼。"
   (let ((stats (ert-run-tests-batch "^tf-appearance-"))

@@ -135,6 +135,22 @@
   (dolist (face faces)
     (apply #'set-face-attribute (car face) frame (cdr face))))
 
+(defvar traceforge-appearance--emoji-checked nil "本行程是否已檢查表情字型。")
+
+(defun traceforge-appearance--emoji ()
+  "在首次繪製前為表情字元補上字型，保留既有候選順序。"
+  (when (and (eq window-system 'w32) (not traceforge-appearance--emoji-checked))
+    (setq traceforge-appearance--emoji-checked t)
+    (let ((before face-font-rescale-alist))
+      (condition-case failure
+          (when (member "Segoe UI Emoji" (font-family-list))
+            (let ((font (font-spec :family "Segoe UI Emoji")))
+              (push (cons font 0.81) face-font-rescale-alist)
+              (set-fontset-font t 'emoji font nil 'append)))
+        (error
+         (setq face-font-rescale-alist before)
+         (message "無法設定表情字型：%s" (error-message-string failure)))))))
+
 (defun traceforge-appearance--show (settings)
   "讓現有及新建視窗共用 SETTINGS。"
   (unless (equal settings traceforge-appearance--active)
@@ -144,6 +160,7 @@
            (done nil))
       (unwind-protect
           (progn
+            (traceforge-appearance--emoji)
             (traceforge-appearance--paint faces nil)
             (setq traceforge-appearance--active settings done t))
         (unless done (traceforge-appearance--restore before)))))

@@ -430,6 +430,103 @@
     (should (equal (tf-er-edits (vector (tf-er-edit '(0 . 1) '(1 . 1))))
                    (list (list 2 5 "\r\nb" tf-er-new))))))
 
+(defun tf-er-range (start end)
+  "建立由 START 到 END 的原始範圍。"
+  (plist-get (tf-er-edit start end) :range))
+
+(defun tf-er-name (raw)
+  "依目前分頁的欄位編碼取得 RAW 的原文位置。"
+  (traceforge-edit-response-name raw eglot-move-to-linepos-function))
+
+(ert-deftest tf-er-name-plain ()
+  "裸範圍接受游標在名稱開頭、內部或右端。"
+  (tf-er-test
+    (dolist (pos '(5 6 8))
+      (goto-char pos)
+      (should (equal (tf-er-name (tf-er-range '(1 . 0) '(1 . 3))) '(5 . 8)))
+      (should (= pos (point))))))
+
+(ert-deftest tf-er-name-placeholder ()
+  "提示文字不同仍以實際原文定位，保留縮窄與游標。"
+  (tf-er-test
+    (goto-char 3)
+    (narrow-to-region 3 4)
+    (let* ((range (tf-er-range '(0 . 0) '(0 . 4)))
+           (reply (list :range range :placeholder "another")))
+      (should (equal (tf-er-name reply) '(1 . 4)))
+      (should (= (point-min) 3 (point)))
+      (should (= (point-max) 4))
+      (should-not (buffer-modified-p)))))
+
+(ert-deftest tf-er-name-coding ()
+  "中文及表情符號之後的字母依協商的三種欄位編碼定位。"
+  (tf-er-test
+    (goto-char 3)
+    (should (equal (tf-er-name (tf-er-range '(0 . 3) '(0 . 4))) '(3 . 4)))
+    (setq-local eglot-move-to-linepos-function #'eglot-move-to-utf-8-linepos
+                eglot-current-linepos-function #'eglot-utf-8-linepos)
+    (should (equal (tf-er-name (tf-er-range '(0 . 7) '(0 . 8))) '(3 . 4)))
+    (setq-local eglot-move-to-linepos-function #'eglot-move-to-utf-32-linepos
+                eglot-current-linepos-function #'eglot-utf-32-linepos)
+    (should (equal (tf-er-name (tf-er-range '(0 . 2) '(0 . 3))) '(3 . 4)))))
+
+(ert-deftest tf-er-name-absent ()
+  "空回覆明確告知此處無法重新命名。"
+  (tf-er-test
+    (let ((err (should-error (tf-er-name nil) :type 'user-error)))
+      (should (string-search "無法重新命名" (error-message-string err))))))
+
+(ert-deftest tf-er-name-shape ()
+  "拒絕不支援的格式、重複鍵、錯誤型別、缺欄與未知欄位。"
+  (tf-er-test
+    (let ((range (tf-er-range '(0 . 0) '(0 . 1))))
+      (dolist (bad (list [] 4 '(:defaultBehavior t)
+                         (list :range range) (list :range range :placeholder nil)
+                         (list :range range :placeholder 1)
+                         (list :range range :placeholder "中" :other t)
+                         (list :range range :placeholder "中" :placeholder "中")
+                         (append range '(:other t)) (append range range)
+                         (list :start (tf-er-pos '(0 . 0)))
+                         (list :start '(:line 0 :character 0 :extra t) :end (tf-er-pos '(0 . 1)))))
+        (should-error (tf-er-name bad) :type 'user-error)))))
+
+(ert-deftest tf-er-name-position ()
+  "拒絕空範圍、反向、跨行、欄位越界、無效座標和游標在外。"
+  (tf-er-test
+    (goto-char 2)
+    (dolist (pair '(((0 . 1) (0 . 1)) ((0 . 3) (0 . 1)) ((0 . 0) (1 . 0))
+                    ((0 . 1) (0 . 5)) ((0 . 0) (0 . 2147483648)) ((0 . -1) (0 . 3))
+                    ((0 . 0) (0 . 1.5)) ((0 . 3) (0 . 4))))
+      (should-error (tf-er-name (apply #'tf-er-range pair)) :type 'user-error))
+    (goto-char 4)
+    (should-error (tf-er-name (tf-er-range '(0 . 0) '(0 . 1))) :type 'user-error)))
+
+(ert-deftest tf-er-name-split ()
+  "落在代理對內必須拒絕，失敗後仍保留縮窄和原游標。"
+  (tf-er-test
+    (goto-char 2)
+    (narrow-to-region 2 3)
+    (should-error (tf-er-name (tf-er-range '(0 . 0) '(0 . 2))) :type 'user-error)
+    (should (= 2 (point) (point-min)))
+    (should (= 3 (point-max)))))
+
+(ert-deftest tf-er-name-mismatch ()
+  "不得使用另一種編碼解讀本次欄位。"
+  (tf-er-test
+    (should-error (traceforge-edit-response-name (tf-er-range '(0 . 0) '(0 . 1))
+                                                 #'eglot-move-to-utf-32-linepos)
+                  :type 'user-error)))
+
+(ert-deftest tf-er-name-line-ending ()
+  "拒絕單獨的 CR 與 CRLF 中間的位置。"
+  (tf-er-test
+    (dolist (text '("a\rb" "a\r\nb"))
+      (erase-buffer)
+      (insert text)
+      (goto-char 1)
+      (should-error (tf-er-name (tf-er-range '(0 . 0) '(0 . 2))) :type 'user-error))
+    (should (equal (tf-er-name (tf-er-range '(0 . 0) '(0 . 1))) '(1 . 2)))))
+
 (defun tf-er-run ()
   "在原生視窗驗證語言服務的編輯回應。"
   (prefer-coding-system 'utf-8)

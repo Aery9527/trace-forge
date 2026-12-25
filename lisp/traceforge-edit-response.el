@@ -3,6 +3,7 @@
 (require 'traceforge-lsp-query)
 (require 'traceforge-edit-batch)
 
+(declare-function eglot-path-to-uri "eglot" (path &rest options))
 (defvar eglot--docver)
 (defvar eglot-move-to-linepos-function)
 (defvar eglot-current-linepos-function)
@@ -63,14 +64,18 @@
   '(:start (:line 0 :character 0) :end (:line 0 :character 0))
   "空修改向量也必須核對 URI，以文件起點交給位置解析器。")
 
+(defun traceforge-edit-response--range-fields (range)
+  "核對 RANGE 內的欄位名稱與重複鍵。"
+  (traceforge-edit-response--object range '(:start :end))
+  (dolist (key '(:start :end))
+    (traceforge-edit-response--object (plist-get range key) '(:line :character))))
+
 (defun traceforge-edit-response--text (edit)
   "核對 EDIT 與範圍的欄位，將取代文字換成緩衝區內的換行。"
   (traceforge-edit-response--object edit '(:range :newText))
   (let ((range (plist-get edit :range))
         (text (plist-get edit :newText)))
-    (traceforge-edit-response--object range '(:start :end))
-    (dolist (key '(:start :end))
-      (traceforge-edit-response--object (plist-get range key) '(:line :character)))
+    (traceforge-edit-response--range-fields range)
     (unless (stringp text) (user-error "缺少有效的取代文字"))
     (let ((plain (string-replace "\r\n" "\n" (substring-no-properties text))))
       (when (string-match-p "[\0\r]" plain) (user-error "取代文字含有 NUL 或單獨的 CR"))
@@ -207,6 +212,43 @@
 (defun traceforge-edit-response-documents (changes snapshots)
   "依 SNAPSHOTS 將 CHANGES 換算成整批編輯的文件清單。"
   (mapcar (lambda (change) (traceforge-edit-response--document change snapshots)) changes))
+
+(defun traceforge-edit-response--name-range (raw)
+  "從 RAW 取出改名範圍，提示名稱不參與定位。"
+  (unless raw (user-error "此處無法重新命名"))
+  (unless (plistp raw) (user-error "改名範圍格式錯誤"))
+  (if (not (plist-member raw :range)) raw
+    (traceforge-edit-response--object raw '(:range :placeholder))
+    (unless (stringp (plist-get raw :placeholder)) (user-error "缺少有效的提示名稱"))
+    (plist-get raw :range)))
+
+(defun traceforge-edit-response--name-location (range coding)
+  "檢查目前文件的 RANGE 與 CODING，沿用位置解析規則。"
+  (traceforge-edit-response--range-fields range)
+  (unless (and buffer-file-name (functionp coding) (eq coding eglot-move-to-linepos-function))
+    (user-error "改名來源或欄位編碼不符"))
+  ;; 只須核對目前文件的行欄，不解析磁碟上的連結。
+  (let* ((uri (eglot-path-to-uri buffer-file-name :truenamep t))
+         (item (car (traceforge-edit-response--ranges uri (list (list :range range)) coding))))
+    (unless (= (car (traceforge-location-start item)) (car (traceforge-location-end item)))
+      (user-error "改名範圍不可跨行"))
+    item))
+
+(defun traceforge-edit-response-name (raw coding)
+  "核對目前分頁的改名回覆 RAW 和欄位編碼 CODING，回傳全文起訖位置。"
+  (let* ((range (traceforge-edit-response--name-range raw))
+         (item (traceforge-edit-response--name-location range coding))
+         (origin (point)))
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let* ((inhibit-field-text-motion t)
+               (locate (traceforge-edit-response--locator))
+               (start (funcall locate (traceforge-location-start item)))
+               (end (funcall locate (traceforge-location-end item))))
+          (unless (and (< start end) (<= start origin end))
+            (user-error "改名範圍為空或不在游標處"))
+          (cons start end))))))
 
 (provide 'traceforge-edit-response)
 ;;; traceforge-edit-response.el ends here

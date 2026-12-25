@@ -1,7 +1,10 @@
 ;;; traceforge-run-view.el --- Run 操作介面 -*- lexical-binding: t; -*-
 
 (require 'traceforge-actions)
-(require 'traceforge-run-console)
+(declare-function traceforge-run-console-live-p "traceforge-run-console" ())
+(declare-function traceforge-run-console-send "traceforge-run-console" ())
+(declare-function traceforge-run-console-eof "traceforge-run-console" ())
+(defvar comint-input-ring-index)
 
 (defvar-local traceforge-run-view--notify nil "工具操作通知。")
 (defvar-local traceforge-run-view--name nil "目前的執行名稱。")
@@ -153,13 +156,17 @@
         (define-key map (kbd key) command)))
     (dolist (key '([return] [13] [kp-enter])) (define-key map key #'traceforge-run-view--send))
     (define-key map [4] #'traceforge-run-view--eof)
-    (define-key map [escape] (lambda () (interactive) (traceforge-run-view--request 'focus)))
-    (define-key map [remap traceforge-workbench-close]
-                (lambda () (interactive) (traceforge-run-view--request 'close)))
     (pcase-dolist (`(,key . ,command) '(([up] . comint-previous-input) ([down] . comint-next-input)
                                       ([delete] . delete-char) ([backspace] . backward-delete-char)))
       (unless (lookup-key map key) (define-key map key command)))
-    (use-local-map map)))
+    (traceforge-run-view--use-map map 'close)))
+
+(defun traceforge-run-view--use-map (map event)
+  "安裝 MAP，將關閉分頁轉為 EVENT。"
+  (define-key map [escape] (lambda () (interactive) (traceforge-run-view--request 'focus)))
+  (define-key map [remap traceforge-workbench-close]
+              (lambda () (interactive) (traceforge-run-view--request event)))
+  (use-local-map map))
 
 (defconst traceforge-run-view--font '(:family "Segoe UI" :height 105) "工具標題字型。")
 
@@ -176,24 +183,28 @@
                 'local-map (define-keymap "<header-line> <down-mouse-1>" #'ignore
                                           "<header-line> <mouse-1>" click))))
 
-(defun traceforge-run-view--header ()
+(defun traceforge-run-view--tab ()
   "依可用寬度顯示分頁、操作和目前狀態。"
   (let* ((live (traceforge-run-console-live-p))
          (width (max 6 (min 36 (- (window-width) 39))))
          (name (truncate-string-to-width traceforge-run-view--name width nil nil "…"))
          (style (list traceforge-run-view--font '(:inherit tab-line-tab-current :box nil)))
          (stop " ■ "))
-    (concat (propertize " " 'display '(space :height 1.75 :ascent 70 :width 0.5))
-            (propertize "  Run    " 'face (list 'bold traceforge-run-view--font))
-            (propertize "  ▶ " 'face (cons (if live 'success 'shadow) style))
+    (concat (propertize "  ▶ " 'face (cons (if live 'success 'shadow) style))
             (propertize (string-replace "%" "%%" name) 'face style 'help-echo traceforge-run-view--name)
             (propertize (traceforge-run-view--button "  ×  " "Close Tab" 'close) 'face style)
             (propertize (traceforge-run-view--button "   ↻  " "Rerun" 'rerun) 'face 'success)
             (if live (propertize (traceforge-run-view--button stop "Stop" 'stop) 'face 'error)
-              (propertize stop 'face 'shadow))
-            (propertize " " 'display '(space :align-to (- right 5)))
-            (propertize (traceforge-run-view--button "  −  " "Hide" 'hide)
-                        'face traceforge-run-view--font))))
+              (propertize stop 'face 'shadow)))))
+
+(defun traceforge-run-view--header ()
+  "顯示 Run 標題、選用的分頁與收合按鈕。"
+  (concat (propertize " " 'display '(space :height 1.75 :ascent 70 :width 0.5))
+          (propertize "  Run    " 'face (list 'bold traceforge-run-view--font))
+          (when traceforge-run-view--name (traceforge-run-view--tab))
+          (propertize " " 'display '(space :align-to (- right 5)))
+          (propertize (traceforge-run-view--button "  −  " "Hide" 'hide)
+                      'face traceforge-run-view--font)))
 
 (defun traceforge-run-view-refresh ()
   "要求更新目前分頁，不改變焦點。"
@@ -204,22 +215,69 @@
   (remove-hook 'traceforge-actions-keymap-hook traceforge-run-view--listener)
   (setq traceforge-run-view--listener nil traceforge-run-view--notify nil))
 
-(defun traceforge-run-view-attach (name notify)
-  "在目前主控台顯示執行名稱 NAME，以 NOTIFY 通知單一操作事件。"
-  (unless (and (traceforge-run-console-live-p) (not traceforge-run-view--notify)
-               (stringp name) (not (string-blank-p name)) (not (string-match-p "[\r\n]" name))
-               (functionp notify))
-    (user-error "需要尚未接上介面的執行主控台、單行名稱與通知函式"))
-  (traceforge-run-view--map)
+(defun traceforge-run-view--install (notify update)
+  "安裝 NOTIFY，現在及每次鍵位變更時執行 UPDATE。"
+  (funcall update)
   (let ((owner (current-buffer)))
-    (setq traceforge-run-view--name (substring-no-properties name)
-          traceforge-run-view--notify notify
-          traceforge-run-view--listener (lambda () (with-current-buffer owner (traceforge-run-view--map)))))
+    (setq traceforge-run-view--notify notify
+          traceforge-run-view--listener (lambda () (with-current-buffer owner (funcall update)))))
   (setq-local header-line-format '(:eval (traceforge-run-view--header))
               tab-line-format nil mode-line-format nil display-line-numbers nil)
   (add-hook 'kill-buffer-hook #'traceforge-run-view--detach nil t)
   (add-hook 'change-major-mode-hook #'traceforge-run-view--detach nil t)
-  (add-hook 'traceforge-actions-keymap-hook traceforge-run-view--listener)
+  (add-hook 'traceforge-actions-keymap-hook traceforge-run-view--listener))
+
+(defun traceforge-run-view--hint (id label detail)
+  "為已登記的 ID 顯示 LABEL、快捷鍵和說明 DETAIL。"
+  (when (assoc id (traceforge-actions-catalog))
+    (let ((keys (mapconcat #'traceforge-actions-key-name (traceforge-actions-keys id) " / ")))
+      (insert (propertize label 'face 'bold))
+      (unless (string-empty-p keys) (insert "   " (propertize keys 'face 'traceforge-appearance-warning-link)))
+      (insert "\n" detail "\n"))))
+
+(defun traceforge-run-view--center (window)
+  "將操作提示置於 WINDOW 中央，窄窗依可用寬度換行。"
+  (let* ((width (window-body-width window))
+         (height (window-body-height window))
+         (lines (count-screen-lines (point-min) (point-max) nil window)))
+    (goto-char (point-min))
+    (while (not (eobp))
+      (let ((pad (/ (- width (string-width (buffer-substring (point) (line-end-position)))) 2)))
+        (when (> pad 0) (insert (make-string pad ?\s))))
+      (forward-line 1))
+    (goto-char (point-min))
+    (insert (make-string (max 0 (/ (- height lines) 2)) ?\n))
+    (goto-char (point-min))))
+
+(defun traceforge-run-view--draw (&optional window)
+  "在 WINDOW 重排操作提示，或更新目前緩衝區的提示。"
+  (let ((inhibit-read-only t) (target (or window (get-buffer-window))))
+    (erase-buffer)
+    (traceforge-run-view--hint "RunClass" "Run current file" "Use this shortcut in the editor")
+    (when (and (> (buffer-size) 0) (assoc "Run" (traceforge-actions-catalog))) (insert "\n"))
+    (traceforge-run-view--hint "Run" "Run" "Run the last file, or the current file if none")
+    (when target (traceforge-run-view--center target))
+    (set-buffer-modified-p nil)))
+
+(defun traceforge-run-view-empty (notify)
+  "在專用空白緩衝區顯示操作提示，以 NOTIFY 通知收合或回編輯區。"
+  (unless (and (functionp notify) (not traceforge-run-view--notify) (zerop (buffer-size))
+               (not buffer-file-name) (not (get-buffer-process (current-buffer))))
+    (user-error "請提供空白專用緩衝區與通知函式"))
+  (special-mode)
+  (setq-local cursor-type nil truncate-lines nil)
+  (traceforge-run-view--use-map (make-sparse-keymap) 'hide)
+  (traceforge-run-view--install notify #'traceforge-run-view--draw)
+  (add-hook 'window-size-change-functions #'traceforge-run-view--draw nil t))
+
+(defun traceforge-run-view-attach (name notify)
+  "在目前主控台顯示執行名稱 NAME，以 NOTIFY 通知單一操作事件。"
+  (unless (and (featurep 'traceforge-run-console) (traceforge-run-console-live-p) (not traceforge-run-view--notify)
+               (stringp name) (not (string-blank-p name)) (not (string-match-p "[\r\n]" name))
+               (functionp notify))
+    (user-error "需要尚未接上介面的執行主控台、單行名稱與通知函式"))
+  (setq traceforge-run-view--name (substring-no-properties name))
+  (traceforge-run-view--install notify #'traceforge-run-view--map)
   (add-hook 'pre-command-hook #'traceforge-run-view--begin -90 t)
   (add-hook 'before-change-functions #'traceforge-run-view--before nil t)
   (add-hook 'after-change-functions #'traceforge-run-view--after nil t)

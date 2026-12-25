@@ -5,10 +5,12 @@ param(
     [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$Empty,
     [switch]$View,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
+if ($View -and $Empty) { throw '請只指定 -View 或 -Empty' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $lab = [IO.Directory]::CreateTempSubdirectory('TF-Console-').FullName
 $lab
@@ -16,23 +18,25 @@ $project = [IO.Directory]::CreateDirectory("$lab/專案 [A] 😀").FullName
 $init = [IO.Directory]::CreateDirectory("$lab/init").FullName
 $lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
 $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
-$suite = if ($View) { 'run-view' } else { 'run-console' }
-$source = "traceforge-$suite.el"
-if ($View) {
+$suite = if ($Empty) { 'run-empty' } elseif ($View) { 'run-view' } else { 'run-console' }
+$source = if ($Empty -or $View) { 'traceforge-run-view.el' } else { 'traceforge-run-console.el' }
+if ($Empty -or $View) {
     foreach ($unit in 'actions','appearance','run-console') {
         [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
     }
 }
-$digest = [IO.File]::ReadAllText("$root/native/runner.sha256").Trim()
-if ($digest -cnotmatch '^[A-F0-9]{64}$') { throw '摘要格式不符' }
-$helper = "native/$digest/traceforge-runner.exe"
-if ((Get-FileHash -LiteralPath "$Runtime/$helper").Hash -cne $digest) { throw '執行器不符' }
-[void][IO.Directory]::CreateDirectory("$init/native/$digest")
-[void][IO.Directory]::CreateDirectory("$lab/native")
-[IO.File]::Copy("$Runtime/$helper", "$init/$helper")
-[IO.File]::Copy("$root/native/runner.sha256", "$lab/native/runner.sha256")
 [IO.File]::Copy("$root/lisp/$source", "$lib/$source")
-if (![IO.Path]::IsPathFullyQualified($Python) -or ![IO.File]::Exists($Python)) { throw '需要 Python 完整路徑' }
+if (!$Empty) {
+    $digest = [IO.File]::ReadAllText("$root/native/runner.sha256").Trim()
+    if ($digest -cnotmatch '^[A-F0-9]{64}$') { throw '摘要格式不符' }
+    $helper = "native/$digest/traceforge-runner.exe"
+    if ((Get-FileHash -LiteralPath "$Runtime/$helper").Hash -cne $digest) { throw '執行器不符' }
+    [void][IO.Directory]::CreateDirectory("$init/native/$digest")
+    [void][IO.Directory]::CreateDirectory("$lab/native")
+    [IO.File]::Copy("$Runtime/$helper", "$init/$helper")
+    [IO.File]::Copy("$root/native/runner.sha256", "$lab/native/runner.sha256")
+    if (![IO.Path]::IsPathFullyQualified($Python) -or ![IO.File]::Exists($Python)) { throw '需要 Python 完整路徑' }
+}
 
 # 只傳遞測試環境，避免從使用者目錄載入設定。
 function New-TestEmacs {
@@ -54,7 +58,8 @@ function New-TestEmacs {
     return $info
 }
 
-[IO.File]::WriteAllText("$project/主程式 😀.py", @'
+if (!$Empty) {
+    [IO.File]::WriteAllText("$project/主程式 😀.py", @'
 import ctypes, os, sys, threading, time
 from pathlib import Path
 limit = threading.Timer(20, os._exit, [98])
@@ -110,6 +115,7 @@ if mode == "idle":
     print("就緒")
     time.sleep(12)
 '@)
+}
 if ($Compile) {
     $compileInfo = New-TestEmacs
     $compileInfo.RedirectStandardError = $true

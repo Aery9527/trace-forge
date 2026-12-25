@@ -40,33 +40,18 @@
               ((not (traceforge-rf-applying job))))
     (traceforge-reformat--finish job "已取消格式化")))
 
-(defun traceforge-reformat--indent ()
-  "依本行的第一個字元計算 Tab 與空格的票差，略過空白行與星號開頭的行。"
-  (let ((first (char-after)))
-    (skip-chars-forward " \t")
-    (cond ((or (eolp) (eq (char-after) ?*)) 0)
-          ((eq first ?\t) 1)
-          ((eq first ?\s) -1)
-          (t 0))))
-
-(defun traceforge-reformat--tabs-p ()
-  "Java 選段未涵蓋全檔時，檢查前 500 行是否較常用 Tab 縮排。"
-  (when (and (use-region-p)
-             (or (> (region-beginning) (point-min)) (< (region-end) (point-max))))
-    (save-excursion
-      (goto-char (point-min))
-      (let ((score 0))
-        (cl-loop repeat 500 until (eobp) do
-                 (cl-incf score (traceforge-reformat--indent))
-                 (forward-line 1))
-        (> score 0)))))
+(defun traceforge-reformat--partial-p ()
+  "選區未涵蓋全文時回傳非空值。"
+  (and (use-region-p)
+       (or (> (region-beginning) (point-min)) (< (region-end) (point-max)))))
 
 (defun traceforge-reformat--options ()
   "產生目前語言的縮排寬度與空格偏好。"
   (if (derived-mode-p 'java-mode)
       (list :tabSize (if (and (integerp (bound-and-true-p c-basic-offset)) (> c-basic-offset 0))
                          c-basic-offset 4)
-            :insertSpaces (if (traceforge-reformat--tabs-p) :json-false t))
+            :insertSpaces (if (and (traceforge-reformat--partial-p) (traceforge-workbench-tabs-indent-p))
+                              :json-false t))
     (list :tabSize (if (and (integerp tab-width) (> tab-width 0)) tab-width 8)
           :insertSpaces (if indent-tabs-mode :json-false t))))
 
@@ -116,6 +101,7 @@
           (cond (reason reason)
                 ((zerop (cdr counts)) "沒有變更")
                 (t (traceforge-reformat--restore anchors)
+                   (when (eq major-mode 'java-mode) (traceforge-workbench-update-indent))
                    (format "已格式化，修改 %d 處" (cdr counts)))))
       (dolist (anchor anchors) (when anchor (set-marker (car anchor) nil))))))
 

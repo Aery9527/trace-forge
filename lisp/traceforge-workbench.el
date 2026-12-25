@@ -484,12 +484,53 @@
   :keymap (define-keymap "<mouse-3>" '(menu-item "" traceforge-workbench-context-menu
                                        :filter traceforge-workbench--context-key)))
 
+(defvar-local traceforge-workbench--indent nil "上次自動選擇的 tabs 或 spaces，未接管時為 nil。")
+
+(defun traceforge-workbench--indent-score ()
+  "依本行的第一個字元計算 Tab 與空格的票差，略過空白行與星號開頭的行。"
+  (let ((first (char-after)))
+    (skip-chars-forward " \t")
+    (cond ((or (eolp) (eq (char-after) ?*)) 0)
+          ((eq first ?\t) 1)
+          ((eq first ?\s) -1)
+          (t 0))))
+
+(defun traceforge-workbench-tabs-indent-p ()
+  "目前文件全文的前 500 行以 Tab 開頭的縮排行較多時回傳 t。"
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (let ((score 0))
+        (cl-loop repeat 500 until (eobp) do
+                 (cl-incf score (traceforge-workbench--indent-score))
+                 (forward-line 1))
+        (> score 0)))))
+
+(defun traceforge-workbench-update-indent ()
+  "依目前 Java 分頁的內容更新自動縮排方式。外部改過設定後不再接管。"
+  (when (and (eq major-mode 'java-mode) traceforge-workbench--saved traceforge-workbench--indent)
+    (if (not (eq traceforge-workbench--indent (if indent-tabs-mode 'tabs 'spaces)))
+        (setq traceforge-workbench--indent nil)
+      (setq-local indent-tabs-mode (traceforge-workbench-tabs-indent-p)
+                  traceforge-workbench--indent (if indent-tabs-mode 'tabs 'spaces)))))
+
+(defun traceforge-workbench--java-indent ()
+  "套用 Java 分頁預設值，保留開啟前已有的區域設定。"
+  (unless (local-variable-p 'tab-width) (setq-local tab-width 4))
+  (unless (local-variable-p 'indent-tabs-mode)
+    (setq traceforge-workbench--indent (if indent-tabs-mode 'tabs 'spaces))
+    (traceforge-workbench-update-indent)))
+
 (defun traceforge-workbench--decorate ()
   "讓目前檔案顯示分頁、行號與狀態列。"
   (unless traceforge-workbench--saved
     (setq traceforge-workbench--saved
           (mapcar (lambda (name) (list name (local-variable-p name) (symbol-value name)))
-                  traceforge-workbench--locals))
+                  (if (eq major-mode 'java-mode)
+                      (append '(tab-width indent-tabs-mode) traceforge-workbench--locals)
+                    traceforge-workbench--locals)))
+    (when (eq major-mode 'java-mode) (traceforge-workbench--java-indent))
     (setq-local mode-line-format '((:eval (traceforge-workbench--status)))
                 tab-line-tabs-function #'traceforge-workbench-tabs
                 tab-line-tab-name-function #'traceforge-workbench--tab-name
@@ -507,7 +548,9 @@
   "重建目前分頁的顯示與編輯監聽，保持最近順序。"
   (when (and buffer-file-name (memq (current-buffer) traceforge-workbench--tabs))
     (setq traceforge-workbench--temporary nil)
-    (traceforge-workbench--decorate)
+    (if traceforge-workbench--saved
+        (traceforge-workbench-update-indent)
+      (traceforge-workbench--decorate))
     (traceforge-workbench--reset-baseline
      (assoc-string buffer-file-name traceforge-workbench--history t))
     (when (and (eq (current-buffer) traceforge-workbench--bar-file)
@@ -540,6 +583,7 @@
       (hl-line-mode (if (caddr (assq 'hl-line-mode traceforge-workbench--saved)) 1 -1))
       (pcase-dolist (`(,name ,local ,value) traceforge-workbench--saved)
         (if local (set (make-local-variable name) value) (kill-local-variable name)))
+      (kill-local-variable 'traceforge-workbench--indent)
       (setq traceforge-workbench--saved nil))))
 
 (defun traceforge-workbench--select (buffer)
@@ -1237,6 +1281,7 @@
   (traceforge-workbench--show-project)
   (add-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
   (add-hook 'after-revert-hook #'traceforge-workbench--rebind)
+  (add-hook 'traceforge-editing-after-replay-hook #'traceforge-workbench-update-indent)
   (add-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
   (add-hook 'window-size-change-functions #'traceforge-workbench--resize)
   (add-hook 'window-state-change-functions #'traceforge-workbench--bottom-changed)
@@ -1304,6 +1349,7 @@
     (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id)
     (remove-hook 'after-change-major-mode-hook #'traceforge-workbench--mode-changed)
     (remove-hook 'after-revert-hook #'traceforge-workbench--rebind)
+    (remove-hook 'traceforge-editing-after-replay-hook #'traceforge-workbench-update-indent)
     (remove-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-state-change-functions #'traceforge-workbench--bottom-changed)

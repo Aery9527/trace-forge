@@ -714,6 +714,32 @@ BODY 開頭可用 :type-first 在整批修改前先輸入 x。"
   "目前的三個復原門檻。"
   (list undo-limit undo-strong-limit undo-outer-limit))
 
+(defvar traceforge-editing-after-replay-hook)
+
+(ert-deftest tf-edit-after-replay ()
+  "單檔復原、重做只在成功時通知一次。"
+  (tf-edit ""
+    (let ((pending-undo-list nil) seen)
+      (let ((traceforge-editing-after-replay-hook (list (lambda () (push (buffer-string) seen)))))
+        (should-error (tf-edit-key "C-z"))
+        (insert "a")
+        (tf-edit-key "C-z")
+        (tf-edit-key "C-S-z")
+        (should-error (tf-edit-key "C-S-z"))
+        (should (equal seen '("a" "")))))))
+
+(ert-deftest tf-edit-after-replay-batch ()
+  "跨檔復原與重做只在發起操作的分頁通知，受阻不通知。"
+  (tf-edit-batch
+    (let* (seen (traceforge-editing-after-replay-hook (list (lambda () (push (current-buffer) seen)))))
+      (with-current-buffer b (setq buffer-read-only t))
+      (should-error (tf-edit-key "C-z"))
+      (with-current-buffer b (setq buffer-read-only nil))
+      (tf-edit-key "C-z")
+      (switch-to-buffer b)
+      (tf-edit-key "C-S-z")
+      (should (equal seen (list b a))))))
+
 (ert-deftest tf-edit-replay-limits ()
   "原生復原與重做的保護僅涵蓋單次操作，成功、出錯與中止時都會復原門檻。"
   (dolist (kind '(nil error quit))

@@ -99,18 +99,22 @@
       (when-let* ((err (traceforge-edit-batch-notify (lambda () (funcall command 1)))))
         (signal (car err) (cdr err))))))
 
+(defvar traceforge-editing-after-replay-hook nil "在成功復原或重做的發起文件中執行，不傳參數。")
+
 (defun traceforge-editing-undo ()
   "復原最近一次編輯，忽略目前選取範圍。"
   (interactive "*")
   (deactivate-mark)
   (unless (traceforge-editing--batch 'undo)
-    (traceforge-editing--native #'undo-only)))
+    (traceforge-editing--native #'undo-only))
+  (run-hooks 'traceforge-editing-after-replay-hook))
 
 (defun traceforge-editing-redo ()
   "重做一筆一般編輯或整批修改。"
   (interactive "*")
   (unless (traceforge-editing--batch 'redo)
-    (traceforge-editing--native #'undo-redo)))
+    (traceforge-editing--native #'undo-redo))
+  (run-hooks 'traceforge-editing-after-replay-hook))
 
 (defun traceforge-editing-duplicate ()
   "複製並選取副本，沒有選取就複製目前行並移到相同位置。"

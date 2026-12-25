@@ -466,6 +466,90 @@
       (should-not result)
       (should (equal (buffer-string) "start\n  abc\n    def\nend\n")))))
 
+(defmacro tf-rf-java (&rest body)
+  "以實際 Java 模式及 Tab 縮排執行 BODY。"
+  (declare (indent 0))
+  `(let ((tf-rf-original "class Demo {\n\tint n;\n\tint x;\n\tint y;\n}\n"))
+     (tf-rf-test
+       (require 'traceforge-editing)
+       (java-mode)
+       (setq-local eglot--docver 1 eglot-current-linepos-function #'eglot-utf-16-linepos
+                   eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos)
+       (goto-char 1)
+       (unwind-protect
+           (progn (traceforge-editing-mode 1) ,@body)
+         (traceforge-editing-mode -1)))))
+
+(defun tf-rf-java-spaces ()
+  "將三行的 Tab 改為空格。"
+  (tf-rf-start)
+  (tf-rf-reply (vector (tf-rf-edit 14 15 "    ") (tf-rf-edit 22 23 "    ") (tf-rf-edit 30 31 "    ")))
+  (tf-rf-ended)
+  (tf-rf-message "3 處"))
+
+(defun tf-rf-java-enter (prefix)
+  "確認狀態列和類別內按 Enter 所得縮排 PREFIX 一致。"
+  (should (string-search (if (equal prefix "\t") "Tab" "Spaces") (traceforge-workbench--status)))
+  (goto-char 1)
+  (end-of-line)
+  (execute-kbd-macro (kbd "RET"))
+  (should (equal prefix (buffer-substring (line-beginning-position) (point)))))
+
+(ert-deftest tf-rf-java-full ()
+  "格式化後依實際文字輸入空格，復原及重做也更新偏好。"
+  (dolist (step '(format undo redo))
+    (tf-rf-java
+      (let ((calls 0) (original (symbol-function 'traceforge-workbench-update-indent)))
+        (cl-letf (((symbol-function 'traceforge-workbench-update-indent)
+                   (lambda () (cl-incf calls) (funcall original))))
+          (tf-rf-java-spaces)
+          (should (= calls 1))
+          (unless (eq step 'format)
+            (execute-kbd-macro (kbd "C-z"))
+            (should (equal (buffer-string) tf-rf-original))
+            (should (= calls 2)))
+          (when (eq step 'redo)
+            (execute-kbd-macro (kbd "C-S-z"))
+            (should (= calls 3)))))
+      (tf-rf-java-enter (if (eq step 'undo) "\t" "    ")))))
+
+(ert-deftest tf-rf-java-range ()
+  "選段只改一行，仍以 Tab 為主。"
+  (tf-rf-java
+    (goto-char 14)
+    (push-mark 22 t t)
+    (tf-rf-start)
+    (tf-rf-reply (vector (tf-rf-edit 14 15 "    ")))
+    (tf-rf-ended)
+    (tf-rf-message "1 處")
+    (deactivate-mark)
+    (tf-rf-java-enter "\t")))
+
+(ert-deftest tf-rf-java-custom ()
+  "使用者覆寫後，格式化、復原與重做都保留指定的縮排。"
+  (tf-rf-java
+    (setq-local indent-tabs-mode nil)
+    (tf-rf-java-spaces)
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal tf-rf-original (buffer-string)))
+    (should-not indent-tabs-mode)
+    (execute-kbd-macro (kbd "C-S-z"))
+    (tf-rf-java-enter "    ")))
+
+(ert-deftest tf-rf-java-unchanged ()
+  "內容沒變、失敗與取消都不重新判斷。"
+  (tf-rf-java
+    (let ((calls 0))
+      (cl-letf (((symbol-function 'traceforge-workbench-update-indent) (lambda () (cl-incf calls))))
+        (tf-rf-start)
+        (tf-rf-reply (vector (tf-rf-edit 14 15 "\t")))
+        (tf-rf-ended)
+        (tf-rf-reject [bad])
+        (tf-rf-start)
+        (should (traceforge-reformat-cancel))
+        (tf-rf-ended)
+        (should (zerop calls))))))
+
 (defun tf-rf-run ()
   "在原生視窗驗證程式碼格式化。"
   (prefer-coding-system 'utf-8)

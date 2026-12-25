@@ -3375,6 +3375,141 @@
           (with-current-buffer created (set-buffer-modified-p nil))
           (kill-buffer created))))))
 
+(defmacro tf-wb-java (text &rest body)
+  "在工作台建立內容為 TEXT 的 Java 檔案，交給 BODY 開啟。"
+  (declare (indent 1))
+  `(tf-workspace t
+     (let ((file (expand-file-name "Demo.java" root))
+           (enable-local-variables nil) (enable-dir-local-variables nil))
+       (with-temp-file file (insert ,text))
+       (unwind-protect
+           (progn ,@body)
+         (when-let* ((buf (find-buffer-visiting file)))
+           (with-current-buffer buf (set-buffer-modified-p nil))
+           (kill-buffer buf))))))
+
+(defun tf-wb-indent-state ()
+  "取得 Tab 顯示寬度、輸入偏好與兩項的區域狀態。"
+  (list tab-width indent-tabs-mode (local-variable-p 'tab-width) (local-variable-p 'indent-tabs-mode)))
+
+(ert-deftest tf-workbench-indent-default ()
+  "新檔、空格檔與 Tab 檔均保留文字和歷史，停用後還原區域狀態。"
+  (dolist (text '("" "class Demo {\n    int n;\n}\n" "class Demo {\n\tint n;\n}\n"))
+    (tf-wb-java text
+      (let* ((source (find-file-noselect file))
+             (before (with-current-buffer source (tf-wb-indent-state)))
+             (history (buffer-local-value 'buffer-undo-list source))
+             (tabs (and (string-search "\t" text) t)))
+        (traceforge-workbench-open file)
+        (should (eq major-mode 'java-mode))
+        (should (equal (list 4 tabs t t) (tf-wb-indent-state)))
+        (should (string-search (if tabs "Tab" "Spaces") (traceforge-workbench--status)))
+        (should (equal text (buffer-string)))
+        (should-not (buffer-modified-p))
+        (should (eq history buffer-undo-list))
+        (traceforge-workbench-stop)
+        (with-current-buffer source (should (equal before (tf-wb-indent-state))))))))
+
+(ert-deftest tf-workbench-indent-detect ()
+  "比較行首字元，忽略空行與星號行。只看全文前五百行，保留縮小的範圍。"
+  (dolist (sample (list '("x\n" nil) '("\tx\n \ty\n" nil) '("  \n * doc\n */\n\tx" t)
+                        (list (concat (make-string 499 ?\n) "\tx") t)
+                        (list (concat (make-string 500 ?\n) "\tx") nil)))
+    (with-temp-buffer
+      (insert (car sample))
+      (narrow-to-region 1 2)
+      (goto-char 2)
+      (push-mark 1 t t)
+      (should (eq (cadr sample) (traceforge-workbench-tabs-indent-p)))
+      (should (equal '(1 2 2 1 t) (list (point-min) (point-max) (point) (mark) mark-active))))))
+
+(ert-deftest tf-workbench-indent-custom ()
+  "分別保留模式掛鉤設定的區域值。"
+  (dolist (sample '((tab-width 6 (6 nil t t)) (indent-tabs-mode t (4 t t t))))
+    (tf-wb-java "class Demo {\n    int n;\n}\n"
+      (let* ((java-mode-hook (list (lambda () (set (make-local-variable (car sample)) (cadr sample)))))
+             (source (find-file-noselect file))
+             (before (with-current-buffer source (tf-wb-indent-state))))
+        (traceforge-workbench-open file)
+        (should (equal (nth 2 sample) (tf-wb-indent-state)))
+        (traceforge-workbench-stop)
+        (with-current-buffer source (should (equal before (tf-wb-indent-state))))))))
+
+(ert-deftest tf-workbench-indent-background ()
+  "背景分頁重讀後依新文字判斷，切換分頁不重算。"
+  (tf-wb-java "class Demo {\n\tint n;\n}\n"
+    (let ((source (car (traceforge-workbench-open-background file))))
+      (should (equal first buffer-file-name))
+      (with-current-buffer source
+        (should (equal '(4 t t t) (tf-wb-indent-state)))
+        (with-temp-file file (insert "class Demo {\n    int n;\n}\n"))
+        (revert-buffer t t t)
+        (should (equal '(4 nil t t) (tf-wb-indent-state)))
+        (erase-buffer)
+        (insert "\tint n;\n"))
+      (traceforge-workbench-open file)
+      (should (eq source (current-buffer)))
+      (should-not indent-tabs-mode))))
+
+(ert-deftest tf-workbench-indent-keys ()
+  "在 Java 類別內按 Enter 或 Tab，依原文縮排，按 Ctrl+Z 復原。"
+  (require 'traceforge-editing)
+  (dolist (prefix '("    " "\t"))
+    (tf-wb-java (concat "class Demo {\n" prefix "int n;\n}\n")
+      (traceforge-workbench-open file)
+      (unwind-protect
+          (progn
+            (traceforge-editing-mode 1)
+            (goto-char (point-min))
+            (end-of-line)
+            (let ((before (buffer-string)))
+              (execute-kbd-macro (kbd "RET"))
+              (should (equal prefix (buffer-substring (line-beginning-position) (point))))
+              (execute-kbd-macro (kbd "C-z"))
+              (should (equal before (buffer-string))))
+            (goto-char (point-min))
+            (forward-line)
+            (delete-horizontal-space)
+            (undo-boundary)
+            (execute-kbd-macro (kbd "TAB"))
+            (should (looking-back prefix (line-beginning-position))))
+        (traceforge-editing-mode -1)))))
+
+(ert-deftest tf-workbench-indent-other ()
+  "其他模式的分頁不接管縮排，停用時也保留使用者後來設定的值。"
+  (tf-workspace t
+    (dolist (mode '(text-mode go-mode python-mode))
+      (with-current-buffer (find-file-noselect other)
+        (setq-local major-mode mode tab-width 6 indent-tabs-mode t)
+        (traceforge-workbench-open other)
+        (should (equal '(6 t t t) (tf-wb-indent-state)))
+        (setq-local tab-width 3 indent-tabs-mode nil)
+        (traceforge-workbench-update-indent)
+        (should (equal '(3 nil t t) (tf-wb-indent-state)))
+        (traceforge-workbench--restore-file (current-buffer))
+        (should (equal '(3 nil t t) (tf-wb-indent-state)))))))
+
+(ert-deftest tf-workbench-indent-managed ()
+  "開檔只更新一次，外掛改變設定後停止接管，停用時移除重播通知。"
+  (require 'traceforge-editing)
+  (tf-wb-java "\tint n;\n"
+    (let ((original (symbol-function 'traceforge-workbench-update-indent)) (calls 0))
+      (cl-letf (((symbol-function 'traceforge-workbench-update-indent)
+                 (lambda () (cl-incf calls) (funcall original))))
+        (traceforge-workbench-open file)
+        (should (= 1 calls))))
+    (should (memq #'traceforge-workbench-update-indent traceforge-editing-after-replay-hook))
+    (setq-local indent-tabs-mode nil)
+    (traceforge-workbench-update-indent)
+    (should-not indent-tabs-mode)
+    (setq-local indent-tabs-mode t)
+    (erase-buffer)
+    (insert "    int n;\n")
+    (traceforge-workbench-update-indent)
+    (should indent-tabs-mode)
+    (traceforge-workbench-stop)
+    (should-not (memq #'traceforge-workbench-update-indent traceforge-editing-after-replay-hook))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

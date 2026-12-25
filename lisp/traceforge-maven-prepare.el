@@ -97,6 +97,14 @@
          (eq (traceforge-maven-permit-server permit) (traceforge-maven-permit-server prior))
          (eq (traceforge-maven-permit-option permit) (traceforge-maven-permit-option prior)))))
 
+(defun traceforge-maven-prepare--trusted-p (root session)
+  "查詢 ROOT 的信任選擇。發現撤權時只清除 SESSION 的許可，保留失敗回呼。"
+  (let ((trusted (eq 'trusted (car (traceforge-trust-choice root)))))
+    (when (and (not trusted) traceforge-maven-prepare--approved
+               (eq session (traceforge-maven-permit-session traceforge-maven-prepare--approved)))
+      (setq traceforge-maven-prepare--approved nil))
+    trusted))
+
 (defun traceforge-maven-prepare--origin (job)
   "在 JOB 的原分頁核對檔名、模式與專案信任。"
   (let ((root (traceforge-maven-preparation-root job))
@@ -106,7 +114,7 @@
       (user-error "%s" traceforge-maven-prepare--leave))
     (unless (and root session (equal root (traceforge-workbench-root))
                  (eq session (traceforge-trust-ui-session))
-                 (eq 'trusted (car (traceforge-trust-choice root))))
+                 (traceforge-maven-prepare--trusted-p root session))
       (user-error "請先信任目前的 Maven 專案"))))
 
 (defun traceforge-maven-prepare--trust (job)

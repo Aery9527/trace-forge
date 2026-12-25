@@ -549,6 +549,108 @@
     (funcall start)
     (tf-mq-success)))
 
+(defun tf-mq-reapprove (start)
+  "恢復信任後重新 START，必須以首次確認方式取得新許可。"
+  (setq tf-mq-hold nil)
+  (funcall start)
+  (tf-mq-success)
+  (should (equal tf-mq-trace tf-mq-cycle)))
+
+(ert-deftest tf-mq-external-check ()
+  "已送出的同步或建置發現撤權時，失敗一次並丟棄原許可。"
+  (dolist (step '(sync build))
+    (tf-mq
+      (setq tf-mq-hold step)
+      (funcall start)
+      (setq trusted nil)
+      (should-not (funcall tf-mq-check))
+      (funcall tf-mq-next "許可失效")
+      (tf-mq-failed)
+      (setq trusted t)
+      (tf-mq-reapprove start)
+      (should-not (plist-get (car asked) :changed)))))
+
+(ert-deftest tf-mq-external-query ()
+  "第二次查詢時尚未建立本次許可，收到模型後偵測撤權仍須丟棄上次許可。"
+  (tf-mq
+    (funcall start)
+    (tf-mq-success)
+    (setq tf-mq-hold 'read)
+    (funcall start)
+    (setq trusted nil)
+    (funcall tf-mq-next nil)
+    (tf-mq-failed)
+    (setq trusted t)
+    (tf-mq-reapprove start)))
+
+(ert-deftest tf-mq-external-prompt ()
+  "等待新內容確認時偵測撤權，關窗後即使恢復原 POM 也要重問。"
+  (tf-mq
+    (funcall start)
+    (tf-mq-success)
+    (tf-mq-write pom tf-mq-change)
+    (setq tf-mq-hold 'ask)
+    (funcall start)
+    (setq trusted nil)
+    (run-hooks 'traceforge-java-lsp-state-hook)
+    (should (= 1 closed))
+    (funcall tf-mq-next nil)
+    (tf-mq-failed)
+    (setq trusted t)
+    (tf-mq-write pom tf-mq-initial)
+    (tf-mq-reapprove start)))
+
+(ert-deftest tf-mq-external-validate ()
+  "啟動前發現撤權，恢復信任後不能再用同一份設定。"
+  (tf-mq
+    (funcall start)
+    (let ((validate (plist-get (tf-mq-success) :validate)))
+      (setq trusted nil)
+      (should-error (funcall validate) :type 'user-error)
+      (setq trusted t)
+      (should-error (funcall validate) :type 'user-error)
+      (tf-mq-reapprove start))))
+
+(ert-deftest tf-mq-external-unreadable ()
+  "信任記錄讀取失敗時，經過真正的信任查詢判為預覽並清除許可。"
+  (let ((choice (symbol-function 'traceforge-trust-choice)))
+    (tf-mq
+      (funcall start)
+      (let ((validate (plist-get (tf-mq-success) :validate)) (calls 0))
+        (cl-letf (((symbol-function 'traceforge-trust-choice) choice)
+                  ((symbol-function 'traceforge-trust-locations)
+                   (lambda () (cl-incf calls) (user-error "信任記錄損壞"))))
+          (should-error (funcall validate) :type 'user-error)
+          (should (= 1 calls)))
+        (tf-mq-reapprove start)))))
+
+(ert-deftest tf-mq-external-stale ()
+  "過期的工作不能丟棄另一個信任期間的許可。"
+  (tf-mq
+    (let ((old (funcall start)))
+      (tf-mq-success)
+      (setq session (make-symbol "new"))
+      (funcall start)
+      (tf-mq-success)
+      (setq trusted nil)
+      (should-error (traceforge-maven-prepare--origin old) :type 'user-error)
+      (setq trusted t)
+      (funcall start)
+      (tf-mq-success)
+      (should (= 2 (length asked))))))
+
+(ert-deftest tf-mq-external-error ()
+  "建置錯誤並非撤權，後續仍沿用同一份許可。"
+  (tf-mq
+    (setq tf-mq-hold 'build)
+    (funcall start)
+    (funcall tf-mq-next "建置有錯誤")
+    (tf-mq-failed)
+    (setq tf-mq-hold nil)
+    (funcall start)
+    (tf-mq-success)
+    (should (= 1 (length asked)))))
+
 (defun tf-mq-run ()
   "在 Windows 原生視窗執行 Maven 執行準備測試。"
   (prefer-coding-system 'utf-8)

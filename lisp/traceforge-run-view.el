@@ -1,6 +1,7 @@
 ;;; traceforge-run-view.el --- Run 操作介面 -*- lexical-binding: t; -*-
 
 (require 'traceforge-actions)
+(declare-function traceforge-run-console-input-start "traceforge-run-console" ())
 (declare-function traceforge-run-console-live-p "traceforge-run-console" ())
 (declare-function traceforge-run-console-send "traceforge-run-console" ())
 (declare-function traceforge-run-console-eof "traceforge-run-console" ())
@@ -16,9 +17,8 @@
 (defconst traceforge-run-view--limit 100 "待送區保留的操作筆數。")
 
 (defun traceforge-run-view--start ()
-  "取得待送區起點，無程序時回傳 nil。"
-  (when-let* ((proc (get-buffer-process (current-buffer))))
-    (marker-position (process-mark proc))))
+  "取得主控台保存的待送區起點，包含建置結束至交接之間的編輯。"
+  (traceforge-run-console-input-start))
 
 (defun traceforge-run-view--check ()
   "要求游標及選取範圍都在可編輯區內，回傳該區起點。"

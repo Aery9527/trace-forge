@@ -403,6 +403,29 @@
       (execute-kbd-macro [return])
       (tf-rc-until "回覆 abc\n"))))
 
+(ert-deftest tf-rv-gap ()
+  "建置已退出但還在等最後通知時，待送區仍可記錄復原及重做。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rv-with
+      (tf-rc-until tf-rc-build-ready)
+      (let ((child traceforge-run-console--process) (pipe traceforge-run-console--errors))
+        (execute-kbd-macro "abc")
+        (dolist (proc (list child pipe)) (set-process-sentinel proc #'ignore))
+        (tf-rc-build-allow step)
+        (tf-rc-wait (lambda () (not (or (process-live-p child) (process-live-p pipe)))))
+        (execute-kbd-macro [left left left ?X])
+        (should (string-suffix-p "Xabc" (buffer-string)))
+        (traceforge-run-console--sentinel pipe "complete")
+        (tf-rc-wait (lambda () (string-search (tf-rc-win tf-rc-file) (buffer-string))))
+        (should (equal "Xabc" (tf-rv-input)))
+        (execute-kbd-macro tf-rv-undo)
+        (should (equal "abc" (tf-rv-input)))
+        (execute-kbd-macro tf-rv-undo)
+        (should (equal "" (tf-rv-input)))
+        (execute-kbd-macro tf-rv-redo)
+        (execute-kbd-macro tf-rv-redo)
+        (should (equal "Xabc" (tf-rv-input)))))))
+
 (defun tf-rv-run ()
   "在隔離主視窗驗證 Run 操作介面。"
   (prefer-coding-system 'utf-8)

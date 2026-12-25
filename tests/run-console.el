@@ -542,6 +542,49 @@
               (should-not (get-buffer-process buffer)))
           (when moved (rename-file aside path)))))))
 
+(ert-deftest tf-rc-build-swap ()
+  "刪除舊程序可能觸發重繪，此時仍須看得見執行中狀態。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rc-with tf-rc-main
+      (tf-rc-until tf-rc-build-ready)
+      (let ((child (get-buffer-process buffer)) (remove (symbol-function 'delete-process)) states)
+        (cl-letf (((symbol-function 'delete-process)
+                   (lambda (proc)
+                     (when (eq proc child)
+                       (with-current-buffer buffer
+                         (push (list (traceforge-run-console-live-p)
+                                     (and (fboundp 'traceforge-run-console-input-start)
+                                          (traceforge-run-console-input-start))
+                                     (point-max)) states)))
+                     (funcall remove proc))))
+          (tf-rc-build-allow step)
+          (tf-rc-until tf-rc-main-ready))
+        (should (length= states 1))
+        (should (caar states))
+        (should (equal (cadar states) (nth 2 (car states))))))))
+
+(ert-deftest tf-rc-build-packet ()
+  "建立第二對管線後送出啟動資料失敗，只有一次診斷並釋放程序。"
+  (tf-rc-before (tf-rc-builder tf-rc-hold)
+    (tf-rc-with tf-rc-main
+      (tf-rc-until tf-rc-build-ready)
+      (let ((send (symbol-function 'process-send-string)) (reason "送出失敗")
+            (old (get-buffer-process buffer)) sent)
+        (cl-letf (((symbol-function 'process-send-string)
+                   (lambda (proc data)
+                     (if (eq proc traceforge-run-console--process)
+                         (progn (setq sent proc) (error "%s" reason))
+                       (funcall send proc data)))))
+          (tf-rc-build-allow step)
+          (tf-rc-wait (lambda () tf-rc-results)))
+        (should sent)
+        (should-not (process-live-p old))
+        (should (string-search reason (buffer-string)))
+        (should-not (process-live-p sent))
+        (should (equal tf-rc-results (list (list nil reason buffer))))
+        (should-not (get-buffer-process buffer))
+        (should-not (traceforge-run-console-live-p))))))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

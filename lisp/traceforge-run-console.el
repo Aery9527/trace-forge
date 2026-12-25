@@ -129,21 +129,21 @@
       (when (eq proc traceforge-run-console--process)
         (traceforge-run-console--output proc text)))))
 
-(defun traceforge-run-console--disconnect ()
-  "解除目前執行器和結果管線的通知並關閉，保留整次執行的回呼。"
-  (let ((processes (list traceforge-run-console--process traceforge-run-console--errors)))
-    (setq traceforge-run-console--process nil traceforge-run-console--errors nil)
-    (dolist (proc processes)
-      (when proc
-        (set-process-buffer proc nil)
-        (set-process-sentinel proc #'ignore)
-        (delete-process proc)))))
+(defun traceforge-run-console--disconnect (processes)
+  "關閉 PROCESSES 中的舊管線，忽略之後的結束通知。"
+  (dolist (proc processes)
+    (when proc
+      (set-process-sentinel proc #'ignore)
+      (set-process-buffer proc nil)
+      (delete-process proc))))
 
 (defun traceforge-run-console--release ()
   "取消後續執行與通知，關閉管線並保留緩衝區內容。"
-  (setq traceforge-run-console--callback nil traceforge-run-console--next nil)
-  (remove-hook 'kill-buffer-hook #'traceforge-run-console--release t)
-  (traceforge-run-console--disconnect))
+  (let ((previous (list traceforge-run-console--process traceforge-run-console--errors)))
+    (setq traceforge-run-console--callback nil traceforge-run-console--next nil
+          traceforge-run-console--process nil traceforge-run-console--errors nil)
+    (remove-hook 'kill-buffer-hook #'traceforge-run-console--release t)
+    (traceforge-run-console--disconnect previous)))
 
 (defun traceforge-run-console--finish (message)
   "在最後一筆輸出後顯示 MESSAGE，結束本次執行。"
@@ -192,6 +192,11 @@
         (when (and program errors (memq proc (list program errors))
                    (not (process-live-p program)) (not (process-live-p errors)))
           (traceforge-run-console--notify))))))
+
+(defun traceforge-run-console-input-start ()
+  "取得尚未收尾的待送區起點，不表示現在可以送出輸入。"
+  (when traceforge-run-console--process
+    (marker-position (process-mark traceforge-run-console--process))))
 
 (defun traceforge-run-console-live-p ()
   "目前是否仍有未完成的執行。"
@@ -274,9 +279,8 @@
   "建立 HELPER 的兩條新管線，成功後才取代舊管線並還原待送文字的起點。"
   (let* ((default-directory (file-name-directory helper))
          (process-environment (traceforge-run-console--environment))
-         (start (if traceforge-run-console--process
-                    (marker-position (process-mark traceforge-run-console--process))
-                  (point-min)))
+         (start (or (traceforge-run-console-input-start) (point-min)))
+         (previous (list traceforge-run-console--process traceforge-run-console--errors))
          (pipe (make-pipe-process :name "執行回報" :buffer nil :coding 'utf-8-unix :noquery t
                                   :filter #'traceforge-run-console--result
                                   :sentinel #'traceforge-run-console--sentinel))
@@ -284,12 +288,12 @@
     (unwind-protect
         (setq proc (traceforge-run-console--runner helper pipe))
       (unless proc (delete-process pipe)))
-    (traceforge-run-console--disconnect)
     (setq traceforge-run-console--errors pipe traceforge-run-console--process proc)
-    (process-put proc 'owner (current-buffer))
-    (process-put pipe 'owner (current-buffer))
     (set-process-buffer proc (current-buffer))
-    (set-marker (process-mark proc) start)))
+    (set-marker (process-mark proc) start)
+    (traceforge-run-console--disconnect previous)
+    (process-put proc 'owner (current-buffer))
+    (process-put pipe 'owner (current-buffer))))
 
 (defun traceforge-run-console--launch (request)
   "顯示本階段命令，送出 REQUEST。建置不接收使用者輸入。"

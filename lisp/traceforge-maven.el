@@ -122,7 +122,7 @@
 (defvar traceforge-maven--epoch nil "監聽啟用或信任記錄異動後的操作期間。")
 (cl-defstruct traceforge-maven-operation
   "記住要求的文件與當時的操作環境。選項與時限只供後續確認及等待使用。"
-  buffer file origin session epoch system option timer)
+  buffer file origin session epoch system option timer run reply)
 
 (defun traceforge-maven--valid-p (op)
   "檢查 OP 所屬分頁與授權環境是否仍成立。"
@@ -201,9 +201,12 @@
 (defvar traceforge-maven--offset 0 "確認內文的第一個可見行。")
 (defvar traceforge-maven--count 0 "可見行數上限。")
 
-(defun traceforge-maven--dialog-title ()
-  "依確認視窗原本的選項顯示標題。"
-  (traceforge-maven--title (traceforge-maven-operation-option traceforge-maven--dialog)))
+(defconst traceforge-maven--run-title "Build and Run Maven Project" "執行確認的視窗標題。")
+
+(defun traceforge-maven--dialog-title (op)
+  "依 OP 的執行資料或原本的匯入選項顯示標題。"
+  (if (traceforge-maven-operation-run op) traceforge-maven--run-title
+    (traceforge-maven--title (traceforge-maven-operation-option op))))
 
 (defun traceforge-maven--literal (text)
   "避免 TEXT 中的控制字元改變提示的閱讀順序。"
@@ -247,12 +250,27 @@
         (propertize "唯讀相依快取" 'face '(:weight semi-bold))
         (traceforge-maven--literal (or (traceforge-gradle-option-cache item) "未設定"))))
 
+(defun traceforge-maven--run-details (info)
+  "依 INFO 說明 Maven 執行的影響與再次詢問的條件。"
+  (append
+   (when (plist-get info :changed)
+     (list (propertize "執行模組或 POM 已變更，請重新確認。" 'face '(:weight semi-bold))))
+   '("每次執行前會重新同步 POM 並增量建置，可能執行 Maven 外掛和註解處理器，並寫入 target 和本機儲存庫。沒有沙箱隔離。"
+     "本次信任期間，服務、匯入設定、執行模組，以及這些模組到專案根的 POM 都不變時，不再詢問。"
+     "範圍外的其他模組或父 POM 也可能執行外掛，其變更不會觸發詢問。")
+   (list (propertize "專案" 'face '(:weight semi-bold))
+         (traceforge-maven--literal (plist-get info :root))
+         (propertize "JDK 執行檔" 'face '(:weight semi-bold))
+         (traceforge-maven--literal (plist-get info :java)))))
+
 (defun traceforge-maven--details ()
-  "只顯示本次將授權的選項和離線執行風險。"
-  (let ((item (traceforge-maven-operation-option traceforge-maven--dialog)))
-    (if (traceforge-gradle-option-p item)
-        (traceforge-maven--gradle-details item)
-      (traceforge-maven--maven-details item))))
+  "只顯示本次將授權的選項和執行風險。"
+  (if-let* ((info (traceforge-maven-operation-run traceforge-maven--dialog)))
+      (traceforge-maven--run-details info)
+    (let ((item (traceforge-maven-operation-option traceforge-maven--dialog)))
+      (if (traceforge-gradle-option-p item)
+          (traceforge-maven--gradle-details item)
+        (traceforge-maven--maven-details item)))))
 
 (defun traceforge-maven--measure (text)
   "以介面字型量測 TEXT，保留粗體、按鈕外框和原有屬性。"
@@ -296,13 +314,27 @@
     (propertize (concat side text side) 'face face 'traceforge-maven-button id
                 'pointer 'hand 'mouse-face '(:underline t))))
 
+(defun traceforge-maven--choices (text)
+  "將主按鈕 TEXT 和取消按鈕組合為一列。"
+  (concat (traceforge-maven--button 'load text)
+          (traceforge-maven--space 10 28)
+          (traceforge-maven--button 'cancel "Cancel")))
+
+(defun traceforge-maven--run-buttons (width)
+  "依可用像素 WIDTH 決定是否縮寫執行按鈕。"
+  (let ((buttons (traceforge-maven--choices "Build and Run")))
+    (if (<= (traceforge-maven--measure buttons) width) buttons
+      (traceforge-maven--choices "Run"))))
+
 (defun traceforge-maven--footer ()
   "窄視窗使用縮寫，保留確認和取消。"
   (let* ((width (frame-pixel-width traceforge-maven--frame))
-         (load (if (< width (traceforge-popup-px 300)) "Load" (traceforge-maven--dialog-title)))
-         (buttons (concat (traceforge-maven--button 'load load)
-                          (traceforge-maven--space 10 28)
-                          (traceforge-maven--button 'cancel "Cancel")))
+         (buttons (if (traceforge-maven-operation-run traceforge-maven--dialog)
+                      (traceforge-maven--run-buttons (1- (window-body-width
+                                                        (frame-selected-window traceforge-maven--frame) t)))
+                    (traceforge-maven--choices
+                     (if (< width (traceforge-popup-px 300)) "Load"
+                       (traceforge-maven--dialog-title traceforge-maven--dialog)))))
          (pad (max 1 (- width (traceforge-maven--measure buttons) (traceforge-popup-px 24)))))
     (insert (propertize " " 'display `(space :width (,pad))) buttons)))
 
@@ -315,7 +347,7 @@
               (propertize "\ue7ba" 'face '(traceforge-appearance-warning-icon
                                          (:family "Segoe Fluent Icons" :height 130)))
               (traceforge-maven--space 10 44)
-              (propertize (traceforge-maven--dialog-title) 'face '(:weight semi-bold :height 114)))
+              (propertize (traceforge-maven--dialog-title traceforge-maven--dialog) 'face '(:weight semi-bold :height 114)))
       (when (> (length traceforge-maven--lines) traceforge-maven--count)
         (insert "      ↑ ↓  捲動"))
       (insert "\n")
@@ -332,13 +364,18 @@
   (cdr (window-text-pixel-size (frame-selected-window traceforge-maven--frame)
                               (point-min) (point-max) t most-positive-fixnum)))
 
+(defun traceforge-maven--dialog-size (op)
+  "依 OP 的操作選取視窗尺寸。"
+  (if (traceforge-maven-operation-run op) '(620 . 390)
+    (let ((item (traceforge-maven-operation-option op)))
+      (cond ((traceforge-gradle-option-p item) '(620 . 500))
+            ((traceforge-maven-option-settings item) '(620 . 390))
+            (t '(620 . 320))))))
+
 (defun traceforge-maven--render ()
   "主視窗尺寸改變時，重新計算內文行數與按鈕空間。"
   (with-current-buffer traceforge-maven--buffer
-    (let* ((item (traceforge-maven-operation-option traceforge-maven--dialog))
-           (size (cond ((traceforge-gradle-option-p item) '(620 . 500))
-                       ((traceforge-maven-option-settings item) '(620 . 390))
-                       (t '(620 . 320))))
+    (let* ((size (traceforge-maven--dialog-size traceforge-maven--dialog))
            (room (traceforge-popup-size traceforge-maven--frame size))
            (width (max 1 (- (car room) (traceforge-popup-px 48))))
            (height (- (cdr room) (traceforge-popup-px 12))))
@@ -351,12 +388,24 @@
         (cl-decf traceforge-maven--count)
         (traceforge-maven--paint-dialog)))))
 
+(defvar traceforge-maven--deferred nil "建立或確認中的操作，由呼叫端決定是否答覆。")
+
+(defun traceforge-maven--reply (op accepted)
+  "只答覆一次 OP 的執行許可。ACCEPTED 為非 nil 時仍須核對分頁。"
+  (when-let* ((reply (traceforge-maven-operation-reply op)))
+    (setf (traceforge-maven-operation-reply op) nil)
+    (condition-case err
+        (funcall reply (and accepted (traceforge-maven--valid-p op) t))
+      ((error quit) (message "接收執行確認失敗。%s" (error-message-string err))))))
+
 (defun traceforge-maven--cleanup ()
   "回收本次確認資料，外部關閉也不授權。"
-  (let ((buffer traceforge-maven--buffer))
+  (let ((buffer traceforge-maven--buffer) (op traceforge-maven--dialog))
     (setq traceforge-maven--frame nil traceforge-maven--dialog nil traceforge-maven--buffer nil
           traceforge-maven--focus nil traceforge-maven--lines nil traceforge-maven--last nil)
-    (when (buffer-live-p buffer) (kill-buffer buffer))))
+    (when (buffer-live-p buffer) (kill-buffer buffer))
+    (when (and op (not (eq op traceforge-maven--deferred)))
+      (traceforge-maven--reply op nil))))
 
 (defun traceforge-maven--close ()
   "取消本次確認並恢復原焦點。"
@@ -375,13 +424,28 @@
   (traceforge-lsp-restart-java (traceforge-maven-operation-buffer op)))
 
 (defun traceforge-maven--act (button)
-  "回應明確選取的 BUTTON。僅載入按鈕可提出授權。"
-  (let ((op traceforge-maven--dialog))
-    (traceforge-maven--close)
-    (when (and op (eq button 'load))
-      (condition-case err
-          (traceforge-maven--grant op)
-        ((error quit) (message "專案載入失敗。%s" (error-message-string err)))))))
+  "回應明確選取的 BUTTON。只有主按鈕可提出授權。"
+  (when-let* ((op traceforge-maven--dialog))
+    (if (traceforge-maven-operation-run op)
+        (traceforge-maven--answer-run op button)
+      (traceforge-maven--close)
+      (traceforge-maven--answer-load op button))))
+
+(defun traceforge-maven--answer-load (op button)
+  "關窗後只為確認載入的 BUTTON 處理 OP。"
+  (when (eq button 'load)
+    (condition-case err
+        (traceforge-maven--grant op)
+      ((error quit) (message "專案載入失敗。%s" (error-message-string err))))))
+
+(defun traceforge-maven--answer-run (op button)
+  "關窗成功後依 BUTTON 答覆 OP，關窗失敗時仍須答覆取消。"
+  (let (closed)
+    (unwind-protect
+        (let ((traceforge-maven--deferred op))
+          (traceforge-maven--close)
+          (setq closed t))
+      (traceforge-maven--reply op (and closed (eq button 'load))))))
 
 (defun traceforge-maven--press ()
   "忽略開窗後或上次確認鍵後一秒內的連按。"
@@ -439,7 +503,8 @@
 
 (defun traceforge-maven--show (op)
   "顯示 OP 的強制回應視窗，預設選取取消。"
-  (let* ((title (traceforge-maven--title (traceforge-maven-operation-option op)))
+  (let* ((traceforge-maven--deferred op)
+         (title (traceforge-maven--dialog-title op))
          (frame (traceforge-popup-create title #'traceforge-maven--cleanup #'traceforge-maven--render))
          done)
     (unwind-protect
@@ -455,8 +520,42 @@
           (set-window-buffer (frame-selected-window frame) traceforge-maven--buffer)
           (traceforge-maven--render)
           (traceforge-popup-show frame traceforge-maven--map)
-          (setq traceforge-maven--last (float-time) done t))
-      (unless done (traceforge-maven--close)))))
+          (setq done t)
+          (if (eq op traceforge-maven--dialog)
+              (setq traceforge-maven--last (float-time))
+            (traceforge-maven--reply op nil)))
+      (unless done (traceforge-maven--withdraw op)))))
+
+(defun traceforge-maven--withdraw (op)
+  "撤回 OP。外部取消或顯示失敗時不答覆，不影響後來的視窗。"
+  (setf (traceforge-maven-operation-reply op) nil)
+  (when (eq traceforge-maven--dialog op) (traceforge-maven--close)))
+
+(defun traceforge-maven--run-window ()
+  "執行確認不得取代其他操作或彈窗。"
+  (when (or traceforge-maven--waiting traceforge-maven--dialog)
+    (user-error "請先完成目前的建置操作，再重新執行"))
+  (when (active-minibuffer-window)
+    (user-error "請先完成小緩衝區的操作，再重新執行"))
+  (when (or (not (eq (selected-frame) (window-frame (traceforge-workbench-editor-window))))
+            (seq-some (lambda (frame) (ignore-error user-error (traceforge-popup-origin frame)))
+                      (frame-list)))
+    (user-error "請先關閉目前的彈窗，再重新執行")))
+
+(defun traceforge-maven-confirm-run (info reply)
+  "為目前已開啟的 Java 分頁要求執行許可。INFO 提供 :root、:java、:changed。
+REPLY 只收到是否同意，呼叫端仍須重驗許可。回傳撤回本視窗的函式。"
+  (let ((op (make-traceforge-maven-operation
+             :buffer (current-buffer) :file buffer-file-name :session (traceforge-trust-ui-session)
+             :epoch traceforge-maven--epoch :system 'maven :run info :reply reply)))
+    (unless (and (traceforge-maven--valid-p op)
+                 (equal (traceforge-workbench-root) (plist-get info :root))
+                 (stringp (plist-get info :java)) (not (string-blank-p (plist-get info :java)))
+                 (functionp reply))
+      (user-error "請核對目前專案、Java 分頁及 Maven 執行設定"))
+    (traceforge-maven--run-window)
+    (traceforge-maven--show op)
+    (lambda () (traceforge-maven--withdraw op))))
 
 (defun traceforge-maven--current-p (op)
   "只在 OP 仍有效且編輯區仍是原來的文件時允許確認。"
@@ -468,7 +567,7 @@
   "要求確認 OP 取得的 ITEM，不取代其他視窗或小緩衝區。"
   (setf (traceforge-maven-operation-option op) item)
   (traceforge-maven--schedule)
-  (when (and (traceforge-maven--current-p op) (not (active-minibuffer-window))
+  (when (and (not traceforge-maven--dialog) (traceforge-maven--current-p op) (not (active-minibuffer-window))
              (eq (selected-frame) (window-frame (traceforge-workbench-editor-window))))
     (condition-case err
         (progn

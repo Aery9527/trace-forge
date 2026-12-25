@@ -658,6 +658,273 @@
   (execute-kbd-macro [return])
   (tf-mv-wait))
 
+(defconst tf-mv-execute "Build and Run" "建置並執行的按鈕。")
+(defconst tf-mv-execute-title "Build and Run Maven Project" "執行許可視窗標題。")
+(defconst tf-mv-changed "執行模組或 POM 已變更，請重新確認。" "重新確認的原因。")
+
+(defmacro tf-mv-run-dialog (&rest body)
+  "在第一份來源分頁要求執行許可，由 BODY 檢查呼叫次數和視窗。"
+  (declare (indent 0))
+  `(tf-mv
+     (let* ((java (expand-file-name "JDK 21/bin/java.exe" base))
+            (info (list :root root :java java))
+            (replies nil)
+            (reply (lambda (ok) (push ok replies)))
+            (show (lambda ()
+                    (prog1 (with-current-buffer first (traceforge-maven-confirm-run info reply))
+                      (tf-mv-wait)))))
+       ,@body
+       (should-not tf-mv-allowed)
+       (dolist (event '(allow restart reload)) (should (zerop (tf-mv-count event)))))))
+
+(defun tf-mv-run-fit ()
+  "兩個按鈕與內容都必須在確認視窗內。"
+  (redisplay t)
+  (let* ((size (window-text-pixel-size nil (point-min) (point-max) t 4000))
+         (max-width (traceforge-popup-px 620)) (max-height (traceforge-popup-px 390)))
+    (should (<= (car size) (window-body-width nil t) max-width))
+    (should (<= (cdr size) (window-body-height nil t) max-height)))
+  (should (string-search tf-mv-execute-title (buffer-string)))
+  (should (string-search tf-mv-execute (car (last (split-string (buffer-string) "\n" t)))))
+  (should (string-search "Cancel" (buffer-string))))
+
+(ert-deftest tf-mv-run-themes ()
+  "亮暗主題都可辨識風險、完整路徑與預設的取消按鈕。"
+  (tf-mv-run-dialog
+    (let ((original (traceforge-appearance-current)))
+      (unwind-protect
+          (dolist (theme '("Islands Light" "Islands Dark"))
+            (traceforge-appearance-apply (list :theme theme))
+            (funcall show)
+            (tf-mv-run-fit)
+            (should (eq traceforge-maven--focus 'cancel))
+            (should-not (string-search tf-mv-changed (buffer-string)))
+            (let ((text (string-join traceforge-maven--lines "")))
+              (dolist (part (list root java "重新同步 POM" "增量建置" "外掛" "註解處理器" "寫入 target"
+                                  "本機儲存庫" "沒有沙箱" "本次信任期間" "到專案根" "不會觸發詢問"))
+                (should (string-search part text))))
+            (execute-kbd-macro [escape])
+            (tf-mv-cancelled home))
+        (traceforge-appearance-apply original)))
+    (should (equal replies '(nil nil)))))
+
+(ert-deftest tf-mv-run-scroll ()
+  "強調變更並保留長 JDK 路徑與控制字元的可讀表示。"
+  (tf-mv-run-dialog
+    (setq info (list :root root :java (concat "C:/\u202e" (make-string 480 ?寬) "/bin/java.exe") :changed t))
+    (funcall show)
+    (should (string-search tf-mv-changed (buffer-string)))
+    (should (string-search "[U+202E]" (string-join traceforge-maven--lines "")))
+    (should-not (string-search "/bin/java.exe" (buffer-string)))
+    (execute-kbd-macro [end])
+    (tf-mv-run-fit)
+    (should (string-search "/bin/java.exe" (string-join (split-string (buffer-string) "[ \n]+") "")))
+    (execute-kbd-macro [M-f4])
+    (tf-mv-cancelled home)
+    (should (equal replies '(nil)))))
+
+(ert-deftest tf-mv-run-width ()
+  "兩顆按鈕剛好容納時顯示完整文字，少一像素才縮短。"
+  (tf-mv-run-dialog
+    (funcall show)
+    (let* ((buttons (traceforge-maven--run-buttons 2000))
+           (width (traceforge-maven--measure buttons)))
+      (should (string-search tf-mv-execute buttons))
+      (should (equal buttons (traceforge-maven--run-buttons width)))
+      (let ((short (traceforge-maven--run-buttons (1- width))))
+        (should-not (string-search tf-mv-execute short))
+        (should (string-search "Run" short))
+        (should (string-search "Cancel" short))))
+    (execute-kbd-macro [escape])))
+
+(ert-deftest tf-mv-run-keyboard ()
+  "確認鍵防連按，預設取消，明確接受只答覆一次。"
+  (tf-mv-run-dialog
+    (funcall show)
+    (execute-kbd-macro [return tab])
+    (execute-kbd-macro " ")
+    (should-not replies)
+    (execute-kbd-macro [left])
+    (tf-mv-wait 1.05)
+    (execute-kbd-macro [return])
+    (tf-mv-cancelled home)
+    (should (equal replies '(nil)))
+    (let ((close (funcall show)))
+      (execute-kbd-macro [right])
+      (tf-mv-wait 1.05)
+      (execute-kbd-macro " ")
+      (funcall close)
+      (tf-mv-cancelled home)
+      (should (eq first (current-buffer)))
+      (should (equal replies '(t nil))))))
+
+(defun tf-mv-run-event (from to)
+  "模擬按下 FROM 並於 TO 放開。"
+  (let ((start (text-property-any (point-min) (point-max) 'traceforge-maven-button from))
+        (end (text-property-any (point-min) (point-max) 'traceforge-maven-button to)))
+    (should (and start end))
+    (traceforge-maven--click
+     (list 'drag-mouse-1 (list (selected-window) start '(0 . 0) 0) (list (selected-window) end '(0 . 0) 1)))))
+
+(ert-deftest tf-mv-run-pointer ()
+  "滑鼠跨按鈕不授權，按下與放開同一按鈕才有效。"
+  (tf-mv-run-dialog
+    (funcall show)
+    (tf-mv-run-event 'load 'cancel)
+    (should-not replies)
+    (tf-mv-run-event 'load 'load)
+    (tf-mv-cancelled home)
+    (should (equal replies '(t)))))
+
+(ert-deftest tf-mv-run-background ()
+  "重跑的 Java 分頁可在背景，還原目前的另一份分頁。"
+  (tf-mv-run-dialog
+    (let ((peer (tf-mv-open root tf-mv-peer)) (origin (selected-window)))
+      (funcall show)
+      (tf-mv-accept)
+      (should (equal replies '(t)))
+      (should (eq origin (selected-window)))
+      (should (eq peer (window-buffer origin))))))
+
+(ert-deftest tf-mv-run-withdraw ()
+  "呼叫端撤回不答覆，遲到的關窗函式不能關閉下一個視窗。"
+  (tf-mv-run-dialog
+    (let ((close (funcall show)))
+      (funcall close)
+      (tf-mv-cancelled home)
+      (funcall show)
+      (funcall close)
+      (should (frame-parent))
+      (should-not replies)
+      (traceforge-popup-close (selected-frame))
+      (should (equal replies '(nil))))))
+
+(ert-deftest tf-mv-run-invalid ()
+  "專案、選項、使用中的小緩衝區或目前建置工作不合時，拒絕而不答覆。"
+  (tf-mv-run-dialog
+    (should-error (traceforge-maven-confirm-run (list :root base :java java) reply) :type 'user-error)
+    (should-error (traceforge-maven-confirm-run (list :root root :java "") reply) :type 'user-error)
+    (let ((traceforge-lsp-auto-start nil)) (should-error (funcall show) :type 'user-error))
+    (let ((traceforge-maven--waiting t)) (should-error (funcall show) :type 'user-error))
+    (cl-letf (((symbol-function 'active-minibuffer-window) #'selected-window))
+      (should-error (funcall show) :type 'user-error))
+    (should-not replies)
+    (should-not traceforge-maven--dialog)))
+
+(ert-deftest tf-mv-run-popup ()
+  "保留使用者已打開的一般彈窗。"
+  (tf-mv-run-dialog
+    (let ((frame (traceforge-popup-create "另一個提示" #'ignore #'ignore)))
+      (unwind-protect
+          (progn
+            (traceforge-popup-size frame '(240 . 100))
+            (traceforge-popup-show frame)
+            (should-error (funcall show) :type 'user-error)
+            (should (eq frame (selected-frame)))
+            (should-not replies))
+        (traceforge-popup-close frame)))))
+
+(ert-deftest tf-mv-run-load ()
+  "載入確認期間不得要求執行。"
+  (tf-mv-run-dialog
+    (tf-mv-dialog root)
+    (let ((frame (selected-frame)))
+      (should-error (funcall show) :type 'user-error)
+      (should (eq frame (selected-frame)))
+      (should (string-search tf-mv-load (buffer-string))))
+    (execute-kbd-macro [escape])
+    (should-not replies)))
+
+(ert-deftest tf-mv-run-modal ()
+  "執行確認期間不得換成其他確認，即使另一個載入要求已完成。"
+  (tf-mv-run-dialog
+    (funcall show)
+    (let ((frame (selected-frame)) (op traceforge-maven--dialog))
+      (should-error (funcall show) :type 'user-error)
+      (with-current-buffer first
+        (setq tf-mv-item (tf-mv-option root))
+        (traceforge-maven--confirm
+         (make-traceforge-maven-operation :buffer first :origin first :file buffer-file-name
+                                          :session (traceforge-trust-ui-session)
+                                          :epoch traceforge-maven--epoch :system 'maven)
+         tf-mv-item))
+      (should (eq op traceforge-maven--dialog))
+      (should (eq frame (selected-frame))))
+    (tf-mv-accept)
+    (should (equal replies '(t)))))
+
+(ert-deftest tf-mv-run-stale ()
+  "確認前來源分頁已移出工作台，原按鈕不得授權。"
+  (tf-mv-run-dialog
+    (funcall show)
+    (cl-letf (((symbol-function 'traceforge-workbench-tabs) #'ignore))
+      (tf-mv-run-event 'load 'load))
+    (should (equal replies '(nil)))))
+
+(ert-deftest tf-mv-run-trust ()
+  "信任記錄改變或撤銷、停用均取消並只答覆一次。"
+  (dolist (event '(trust revoke disable))
+    (tf-mv-run-dialog
+      (let ((close (funcall show)))
+        (pcase event
+          ('trust (run-hooks 'traceforge-trust-changed-hook))
+          ('revoke (traceforge-trust-update (list (cons root 'preview))))
+          ('disable (traceforge-maven-mode -1)))
+        (funcall close)
+        (tf-mv-cancelled home)
+        (should (equal replies '(nil)))))))
+
+(ert-deftest tf-mv-run-error ()
+  "顯示失敗須保留原錯誤，即使共用彈窗已先執行清理。"
+  (dolist (stage '(create render show))
+    (tf-mv-run-dialog
+      (let ((failure "測試建窗失敗"))
+        (cl-letf (((symbol-function (pcase stage
+                                      ('create 'traceforge-popup-create)
+                                      ('render 'traceforge-maven--render)
+                                      ('show 'traceforge-popup-show)))
+                   (lambda (&rest args)
+                     (when (eq stage 'show) (traceforge-popup-close (car args)))
+                     (error "%s" failure))))
+          (should (equal failure (error-message-string (should-error (funcall show)))))))
+      (should-not replies)
+      (should-not traceforge-maven--dialog)
+      (should-not traceforge-maven--frame)
+      (should (eq (selected-frame) home)))))
+
+(ert-deftest tf-mv-run-early ()
+  "顯示期間外部關閉，只回覆一次取消。"
+  (tf-mv-run-dialog
+    (cl-letf (((symbol-function 'traceforge-popup-show)
+               (lambda (frame &rest _) (traceforge-popup-close frame))))
+      (let ((close (funcall show)))
+        (funcall close)
+        (should (equal replies '(nil)))))))
+
+(ert-deftest tf-mv-run-close-error ()
+  "按下建置後還原焦點失敗，仍須答覆取消並保留原錯誤。"
+  (tf-mv-run-dialog
+    (let ((withdraw (funcall show)) (original (symbol-function 'traceforge-popup-close))
+          (failure "還原焦點失敗"))
+      (cl-letf (((symbol-function 'traceforge-popup-close)
+                 (lambda (frame) (funcall original frame) (error "%s" failure))))
+        (should (equal failure (error-message-string (should-error (tf-mv-run-event 'load 'load))))))
+      (should (equal replies '(nil)))
+      (funcall withdraw)
+      (should (equal replies '(nil)))
+      (should-not traceforge-maven--frame)
+      (should-not traceforge-maven--dialog)
+      (tf-mv-cancelled home))))
+
+(ert-deftest tf-mv-run-reply-error ()
+  "接收答覆時出錯，不重複答覆或遺留視窗。"
+  (tf-mv-run-dialog
+    (setq reply (lambda (ok) (push ok replies) (error "測試答覆失敗")))
+    (funcall show)
+    (tf-mv-run-event 'load 'load)
+    (should (equal replies '(t)))
+    (tf-mv-cancelled home)))
+
 (ert-deftest tf-mv-dialog-details ()
   "確認前列出兩個實際路徑、鏡像識別與離線風險。"
   (tf-mv

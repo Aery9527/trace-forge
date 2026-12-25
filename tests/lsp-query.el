@@ -1650,6 +1650,201 @@
     (push-mark 6 t t)
     (tf-lq-deliver tf-lq-token tf-lq-position tf-lq-result)))
 
+(defconst tf-lq-indent '(:tabSize 4 :insertSpaces t) "縮排四個空格。")
+(defconst tf-lq-tabs '(:tabSize 8 :insertSpaces :json-false) "使用定位字元。")
+(defconst tf-lq-format-hidden
+  '(:documentFormattingProvider :documentRangeFormattingProvider :documentOnTypeFormattingProvider)
+  "預設不自動格式化。")
+
+(defmacro tf-lq-formatting (&rest body)
+  "以 Eglot 的能力檢查執行 BODY，預設兩種格式化均可用。"
+  (declare (indent 0))
+  `(tf-lq
+     (let ((caps '(:documentFormattingProvider t :documentRangeFormattingProvider t))
+           (eglot-ignored-server-capabilities (copy-sequence tf-lq-format-hidden))
+           (eglot-current-linepos-function #'eglot-utf-8-linepos)
+           (eglot-move-to-linepos-function tf-lq-code)
+           (transient-mark-mode t) ignored)
+       (goto-char 4)
+       (cl-letf (((symbol-function 'eglot--current-server-or-lose) (lambda () tf-lq-server))
+                 ((symbol-function 'eglot--capabilities)
+                  (lambda (_) (setq ignored (copy-sequence eglot-ignored-server-capabilities)) caps))
+                 ((symbol-function 'eglot-server-capable) tf-lq-capable))
+         ,@body)
+       (should (equal eglot-ignored-server-capabilities tf-lq-format-hidden)))))
+
+(defun tf-lq-format-ask (&optional options)
+  "以 OPTIONS 或預設四空格要求格式化。"
+  (traceforge-lsp-query-format (or options tf-lq-indent) #'tf-lq-resolve #'tf-lq-receiver))
+
+(ert-deftest tf-lq-format-whole ()
+  "無選區時只解除全檔格式化的忽略，不帶位置、範圍與檔尾設定。"
+  (tf-lq-formatting
+    (setq caps '(:documentFormattingProvider (:workDoneProgress t)))
+    (should (tf-lq-format-ask tf-lq-tabs))
+    (should (equal ignored (remq :documentFormattingProvider tf-lq-format-hidden)))
+    (tf-lq-deliver :textDocument/formatting
+                   (list :textDocument (eglot--TextDocumentIdentifier) :options tf-lq-tabs) [])))
+
+(defun tf-lq-format-region (start end)
+  "確認選段要求的 START 和 END，原游標與選區都不變。"
+  (let* ((before (list (point) (mark))) (range (list :start start :end end))
+         (params (list :textDocument (eglot--TextDocumentIdentifier) :options tf-lq-indent :range range))
+         (reply (vector (list :range range :newText "替換"))))
+    (should (tf-lq-format-ask))
+    (tf-lq-deliver :textDocument/rangeFormatting params reply)
+    (should (use-region-p))
+    (should (equal before (list (point) (mark))))))
+
+(ert-deftest tf-lq-format-backward ()
+  "游標在前、另一端在下一行中間。只檢查選段能力。"
+  (tf-lq-formatting
+    (setq caps '(:documentRangeFormattingProvider t))
+    (push-mark 12 t t)
+    (tf-lq-format-region '(:line 0 :character 7) '(:line 1 :character 8))
+    (should (equal ignored (remq :documentRangeFormattingProvider tf-lq-format-hidden)))))
+
+(ert-deftest tf-lq-format-next-line ()
+  "正向選取停在下一行行首，要求止於前一行行尾。"
+  (tf-lq-formatting
+    (push-mark 1 t t)
+    (goto-char 8)
+    (tf-lq-format-region '(:line 0 :character 0) '(:line 0 :character 10))))
+
+(ert-deftest tf-lq-format-end ()
+  "跨行選取到檔尾空行。"
+  (tf-lq-formatting
+    (push-mark (point-max) t t)
+    (tf-lq-format-region '(:line 0 :character 7) '(:line 99 :character 10))))
+
+(ert-deftest tf-lq-format-newline ()
+  "只選取換行，不可退成全檔要求。"
+  (tf-lq-formatting
+    (goto-char 7)
+    (push-mark 8 t t)
+    (should-not (tf-lq-format-ask))
+    (should-not tf-lq-sent)
+    (should (string-search "換行" (nth 3 (car tf-lq-received))))
+    (should (equal (list (point) (mark)) '(7 8)))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-format-utf16 ()
+  "以協商的 UTF-16 換算中文及表情符號後的位置。"
+  (tf-lq-formatting
+    (goto-char 3)
+    (insert "😀")
+    (push-mark 6 t t)
+    (let ((eglot-current-linepos-function #'eglot-utf-16-linepos)
+          (eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos))
+      (should (tf-lq-format-ask))
+      (should (equal (plist-get (nth 2 (car tf-lq-sent)) :range)
+                     '(:start (:line 0 :character 4) :end (:line 0 :character 6))))
+      (tf-lq-call (car tf-lq-sent) :success-fn nil)
+      (should (equal tf-lq-received (list (list file nil #'eglot-move-to-utf-16-linepos nil))))
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-format-no-range ()
+  "只有全檔能力時不代替選段要求。"
+  (tf-lq-formatting
+    (setq caps '(:documentFormattingProvider t :documentRangeFormattingProvider :json-false))
+    (push-mark 6 t t)
+    (should-not (tf-lq-format-ask))
+    (tf-lq-no-wire "選取範圍格式化")))
+
+(ert-deftest tf-lq-format-no-whole ()
+  "只有選段能力時不代替全檔要求。"
+  (tf-lq-formatting
+    (setq caps '(:documentRangeFormattingProvider t))
+    (should-not (tf-lq-format-ask))
+    (tf-lq-no-wire "全檔格式化")))
+
+(ert-deftest tf-lq-format-options ()
+  "縮排欄位無效、額外或重複時拒絕，不能取代已送出的要求。"
+  (tf-lq-formatting
+    (should (tf-lq-format-ask))
+    (dolist (bad '(nil 4 [] (:tabSize 4) (:insertSpaces t) (:tabSize 0 :insertSpaces t)
+                   (:tabSize -1 :insertSpaces t) (:tabSize 4.0 :insertSpaces t)
+                   (:tabSize 2147483648 :insertSpaces t) (:tabSize 4 :insertSpaces nil)
+                   (:tabSize 4 :insertSpaces "true") (:tabSize 4 :insertSpaces t :tabSize 8)
+                   (:tabSize 4 :insertSpaces t :insertSpaces t)
+                   (:tabSize 4 :insertSpaces t :trimFinalNewlines t)))
+      (should-error (traceforge-lsp-query-format bad #'tf-lq-resolve #'tf-lq-receiver)
+                    :type 'wrong-type-argument))
+    (dolist (kind '(formatting rangeFormatting))
+      (should-error (tf-lq-request kind) :type 'wrong-type-argument))
+    (should-not tf-lq-notes)
+    (tf-lq-deliver :textDocument/formatting
+                   (list :textDocument (eglot--TextDocumentIdentifier) :options tf-lq-indent) nil)))
+
+(ert-deftest tf-lq-format-maximum ()
+  "接受寬度上界，選項次序不影響內容。"
+  (tf-lq-formatting
+    (should (tf-lq-format-ask '(:insertSpaces t :tabSize 2147483647)))
+    (let ((options (plist-get (nth 2 (car tf-lq-sent)) :options)))
+      (should (eq (plist-get options :insertSpaces) t))
+      (should (= (plist-get options :tabSize) 2147483647)))
+    (should (traceforge-lsp-query-cancel))))
+
+(ert-deftest tf-lq-format-error ()
+  "服務的錯誤原樣交付，遲到成功無效。"
+  (tf-lq-formatting
+    (should (tf-lq-format-ask))
+    (tf-lq-call (car tf-lq-sent) :error-fn tf-lq-error)
+    (tf-lq-complete)
+    (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-format-timeout ()
+  "逾時提示區分全檔與選段。"
+  (tf-lq-formatting
+    (dolist (name '("全檔格式化" "選取範圍格式化"))
+      (should (tf-lq-format-ask))
+      (tf-lq-call (car tf-lq-sent) :timeout-fn)
+      (should (equal (nth 3 (car tf-lq-received)) (concat name "查詢逾時")))
+      (tf-lq-clear)
+      (push-mark 6 t t))))
+
+(ert-deftest tf-lq-format-sync ()
+  "同步時選區改變，不應送出要求。"
+  (tf-lq-formatting
+    (push-mark 6 t t)
+    (cl-letf (((symbol-function 'eglot--signal-textDocument/didChange)
+               (lambda () (when (eq file (current-buffer)) (set-mark 5)))))
+      (should-not (tf-lq-format-ask)))
+    (should-not (or tf-lq-sent tf-lq-received))
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-format-mark-add ()
+  "全檔要求送出後才選取文字，不交付回覆。"
+  (tf-lq-formatting
+    (should (tf-lq-format-ask))
+    (push-mark 6 t t)
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-format-mark-clear ()
+  "選區消失後不交付。"
+  (tf-lq-formatting
+    (push-mark 6 t t)
+    (should (tf-lq-format-ask))
+    (deactivate-mark)
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-format-mark-change ()
+  "選區終點改變時即撤銷，即使換算後仍是同一個要求範圍。"
+  (tf-lq-formatting
+    (push-mark 8 t t)
+    (should (tf-lq-format-ask))
+    (set-mark 7)
+    (run-hooks 'post-command-hook)
+    (should (equal tf-lq-notes (list (list tf-lq-server tf-lq-cancel '(:id 1)))))
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
 (defun tf-lq-run ()
   "在 Windows 原生工作台執行查詢測試。"
   (prefer-coding-system 'utf-8)

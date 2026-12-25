@@ -24,7 +24,7 @@
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
   buffer window file mode tick point session resolve server coding callback id spec
-  mark                                   ; 修正查詢另記錄有效選區的另一端。
+  mark                                   ; 修正與格式化另記錄有效選區的另一端。
   receiver                               ; 呼叫端原本交付的函式，供登記時比對。
   lost                                   ; 尚未失效或取消的觀察者。
   timer)                                 ; 等候下一輪事件處理的失效通知。
@@ -50,8 +50,9 @@
        buffer-file-name))
 
 (defun traceforge-lsp-query--mark (spec)
-  "只有修正要求 SPEC 使用選區，回傳游標以外的端點或 nil。"
-  (and (memq (car spec) '(quickfix resolveAction)) (use-region-p) (mark)))
+  "修正與格式化要求 SPEC 記錄選區，回傳游標以外的端點或 nil。"
+  (and (memq (car spec) '(quickfix resolveAction formatting rangeFormatting))
+       (use-region-p) (mark)))
 
 (defun traceforge-lsp-query--valid-p (job)
   "確認 JOB 仍可在原分頁交付。查詢服務狀態失敗也視為無效。"
@@ -175,7 +176,8 @@
   (let* ((capability (nth 1 spec))
          (eglot-ignored-server-capabilities
           (if (memq capability '(:hoverProvider :signatureHelpProvider :renameProvider
-                                 :executeCommandProvider :codeActionProvider))
+                                 :executeCommandProvider :codeActionProvider
+                                 :documentFormattingProvider :documentRangeFormattingProvider))
               (remq capability eglot-ignored-server-capabilities)
             eglot-ignored-server-capabilities))
          (value (eglot-server-capable capability)))
@@ -227,6 +229,13 @@
           :range (if diagnostic (plist-get diagnostic :range) (eglot-region-range beg end))
           :context (list :diagnostics (vconcat diagnostics) :only ["quickfix"] :triggerKind 1))))
 
+(defun traceforge-lsp-query--format-range ()
+  "換算原選區。終點在行首時排除最後一個換行，避免服務調整下一行的縮排。"
+  (let* ((beg (region-beginning)) (end (region-end))
+         (limit (if (eq (char-before end) ?\n) (1- end) end)))
+    (unless (< beg limit) (user-error "請選取要格式化的文字，不能只選換行"))
+    (eglot-region-range beg limit)))
+
 (defun traceforge-lsp-query--params (spec)
   "同步文件後依 SPEC 產生查詢參數。Python 查用法時保留宣告，以免漏掉查詢處。"
   (pcase (car spec)
@@ -236,6 +245,10 @@
            :arguments (vector (eglot-path-to-uri buffer-file-name)
                               ["org.eclipse.jdt.ls.core.sourcePaths"])))
     ('quickfix (traceforge-lsp-query--quickfix (nth 4 spec)))
+    ((or 'formatting 'rangeFormatting)
+     (append (list :textDocument (eglot--TextDocumentIdentifier) :options (nth 4 spec))
+             (when (eq (car spec) 'rangeFormatting)
+               (list :range (traceforge-lsp-query--format-range)))))
     ('rename (append (eglot--TextDocumentPositionParams) (nth 4 spec)))
     ('references
      (let ((include (if (eq major-mode 'python-mode) t :json-false)))
@@ -293,6 +306,19 @@ hover、signatureHelp、quickfix 或 prepareRename。
       (signal 'wrong-type-argument
               (list (cons 'member (mapcar #'car traceforge-lsp-query--kinds)) kind)))
     (traceforge-lsp-query--start spec resolve callback)))
+
+(defun traceforge-lsp-query-format (options resolve callback)
+  "以 OPTIONS 查詢選段或全檔的格式化修改。由 RESOLVE 取得服務，交給 CALLBACK。"
+  (unless (and (plistp options) (length= options 4)
+               (integerp (plist-get options :tabSize))
+               (<= 1 (plist-get options :tabSize) 2147483647)
+               (memq (plist-get options :insertSpaces) '(t :json-false)))
+    (signal 'wrong-type-argument (list 'formatting-options options)))
+  (let ((spec (if (use-region-p)
+                  '(rangeFormatting :documentRangeFormattingProvider
+                                    :textDocument/rangeFormatting "選取範圍格式化")
+                '(formatting :documentFormattingProvider :textDocument/formatting "全檔格式化"))))
+    (traceforge-lsp-query--start (append spec (list (copy-sequence options))) resolve callback)))
 
 (defconst traceforge-lsp-query--class-prefix "jdt://contents/" "Java 類別內容的 URI 前綴。")
 

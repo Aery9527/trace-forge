@@ -24,7 +24,7 @@
 (cl-defstruct traceforge-query
   "一次查詢的來源、服務、位置換算方式和交付對象。"
   buffer window file mode tick point session resolve server coding callback id spec
-  mark                                   ; 修正與格式化另記錄有效選區的另一端。
+  mark                                   ; 修正、整理匯入與格式化另記錄有效選區的另一端。
   receiver                               ; 呼叫端原本交付的函式，供登記時比對。
   lost                                   ; 尚未失效或取消的觀察者。
   timer)                                 ; 等候下一輪事件處理的失效通知。
@@ -39,6 +39,7 @@
     (hover :hoverProvider :textDocument/hover "快速文件")
     (signatureHelp :signatureHelpProvider :textDocument/signatureHelp "參數提示")
     (quickfix :codeActionProvider :textDocument/codeAction "快速修正")
+    (organizeImports :codeActionProvider :textDocument/codeAction "整理匯入")
     (prepareRename :renameProvider :textDocument/prepareRename "重新命名範圍"))
   "標準查詢的能力、要求名稱與提示用語。專用查詢可在第五欄提供參數。")
 
@@ -50,8 +51,8 @@
        buffer-file-name))
 
 (defun traceforge-lsp-query--mark (spec)
-  "修正與格式化要求 SPEC 記錄選區，回傳游標以外的端點或 nil。"
-  (and (memq (car spec) '(quickfix resolveAction formatting rangeFormatting))
+  "修正、整理匯入與格式化要求 SPEC 記錄選區，回傳游標以外的端點或 nil。"
+  (and (memq (car spec) '(quickfix organizeImports resolveAction formatting rangeFormatting))
        (use-region-p) (mark)))
 
 (defun traceforge-lsp-query--valid-p (job)
@@ -245,6 +246,12 @@
            :arguments (vector (eglot-path-to-uri buffer-file-name)
                               ["org.eclipse.jdt.ls.core.sourcePaths"])))
     ('quickfix (traceforge-lsp-query--quickfix (nth 4 spec)))
+    ('organizeImports
+     (save-restriction
+       (widen)
+       (list :textDocument (eglot--TextDocumentIdentifier)
+             :range (eglot-region-range (point-min) (point-max))
+             :context '(:diagnostics [] :only ["source.organizeImports"] :triggerKind 1))))
     ((or 'formatting 'rangeFormatting)
      (append (list :textDocument (eglot--TextDocumentIdentifier) :options (nth 4 spec))
              (when (eq (car spec) 'rangeFormatting)
@@ -296,9 +303,9 @@
        nil))))
 
 (defun traceforge-lsp-query-request (kind resolve callback)
-  "在游標處查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
+  "在目前文件查詢 KIND，以 RESOLVE 取得目前服務，交給 CALLBACK 結果、欄位換算函式和原因。
 KIND 限於 definition、references、implementation、typeDefinition、
-hover、signatureHelp、quickfix 或 prepareRename。
+hover、signatureHelp、quickfix、organizeImports 或 prepareRename。
 送出後回傳 t。初始條件不符或送出失敗時先交付原因再回傳 nil。
 同步期間若情境失效或查詢被取代，回傳 nil，不交付結果或原因。"
   (let ((spec (assq kind traceforge-lsp-query--kinds)))

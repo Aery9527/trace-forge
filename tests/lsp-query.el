@@ -1498,6 +1498,99 @@
     (should (equal tf-lq-received (list (list file nil nil tf-lq-error))))
     (tf-lq-clear)))
 
+(defun tf-lq-import-params (line column)
+  "預期的整理匯入要求，檔尾在 LINE 行 COLUMN 欄。"
+  (list :textDocument (eglot--TextDocumentIdentifier)
+        :range (list :start '(:line 0 :character 0) :end (list :line line :character column))
+        :context '(:diagnostics [] :only ["source.organizeImports"] :triggerKind 1)))
+
+(ert-deftest tf-lq-import-full ()
+  "即使有錯誤且只列出快速修正，也查詢全文，不讀診斷或執行命令。"
+  (tf-lq-actions
+    (setq provider '(:codeActionKinds ["quickfix"]))
+    (tf-lq-diag 3 6 7)
+    (cl-letf (((symbol-function 'eglot--flymake-sniff-diagnostics)
+               (lambda (&rest _) (ert-fail "不應讀取診斷"))))
+      (should (tf-lq-request 'organizeImports)))
+    (should (equal seen (list (remq :codeActionProvider tf-lq-hidden))))
+    (tf-lq-deliver :textDocument/codeAction (tf-lq-import-params 100 0)
+                   [(:kind "source.organizeImports" :title "整理" :command (:command "never"))])))
+
+(ert-deftest tf-lq-import-narrow ()
+  "反向選區與暫時縮限不截短要求，不改變分頁狀態。"
+  (tf-lq-actions
+    (push-mark 12 t t)
+    (narrow-to-region 3 16)
+    (should (tf-lq-request 'organizeImports))
+    (tf-lq-deliver :textDocument/codeAction (tf-lq-import-params 100 0) [])
+    (should (use-region-p))
+    (should (equal (list (point-min) (point-max) (point) (mark)) '(3 16 4 12)))))
+
+(ert-deftest tf-lq-import-utf8 ()
+  "只宣告布林能力也可查詢，未換行的中文檔尾以 UTF-8 計欄。"
+  (tf-lq-actions
+    (setq provider t)
+    (goto-char (point-max))
+    (insert "中文")
+    (goto-char 1)
+    (should (tf-lq-request 'organizeImports))
+    (tf-lq-deliver :textDocument/codeAction (tf-lq-import-params 100 6) nil)))
+
+(ert-deftest tf-lq-import-utf16 ()
+  "末行含補充字元時以 UTF-16 計欄，保留服務的換算函式。"
+  (tf-lq-actions
+    (goto-char (point-max))
+    (insert "中😀")
+    (let ((eglot-current-linepos-function #'eglot-utf-16-linepos)
+          (eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos))
+      (should (tf-lq-request 'organizeImports))
+      (should (equal (nth 2 (car tf-lq-sent)) (tf-lq-import-params 100 3)))
+      (tf-lq-call (car tf-lq-sent) :success-fn nil)
+      (should (equal tf-lq-received (list (list file nil #'eglot-move-to-utf-16-linepos nil))))
+      (tf-lq-clear))))
+
+(ert-deftest tf-lq-import-empty ()
+  "空文件仍查詢零長範圍。"
+  (tf-lq-actions
+    (erase-buffer)
+    (should (tf-lq-request 'organizeImports))
+    (tf-lq-deliver :textDocument/codeAction (tf-lq-import-params 0 0) [])))
+
+(ert-deftest tf-lq-import-unsupported ()
+  "服務未宣告或關閉能力時，提示整理匯入不受支援。"
+  (tf-lq-actions
+    (dolist (value '(absent :json-false))
+      (setq provider value tf-lq-received nil)
+      (should-not (tf-lq-request 'organizeImports))
+      (tf-lq-no-wire "整理匯入"))))
+
+(ert-deftest tf-lq-import-mark-change ()
+  "游標未動但選區改變時取消，遲到的回覆無效。"
+  (tf-lq-actions
+    (push-mark 7 t t)
+    (should (tf-lq-request 'organizeImports))
+    (set-mark 6)
+    (run-hooks 'post-command-hook)
+    (should (equal tf-lq-notes (list (list tf-lq-server tf-lq-cancel '(:id 1)))))
+    (tf-lq-complete)
+    (should-not tf-lq-received)
+    (tf-lq-clear)))
+
+(ert-deftest tf-lq-import-mark-toggle ()
+  "交付前選區出現或消失，通知觀察者失效。"
+  (dolist (active '(t nil))
+    (tf-lq-actions
+      (when active (push-mark 7 t t))
+      (let (lost)
+        (should (tf-lq-request 'organizeImports))
+        (should (traceforge-lsp-query-watch #'tf-lq-receiver (lambda () (setq lost t))))
+        (if active (deactivate-mark) (push-mark 7 t t))
+        (tf-lq-complete)
+        (tf-lq-drain)
+        (should lost)
+        (should-not tf-lq-received)
+        (tf-lq-clear)))))
+
 (ert-deftest tf-lq-fix-start ()
   "游標在診斷起點，真值能力足以查詢。"
   (tf-lq-actions

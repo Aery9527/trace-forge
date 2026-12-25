@@ -38,7 +38,7 @@
       (user-error "請選擇專案內現有的 .java 檔案 %s" file))
     (when (member name (list traceforge-run-java--module "package-info.java"))
       (user-error "無法直接執行 %s" name))
-    (traceforge-run-java--check-encoding name "來源檔名")
+    (traceforge-run-java-check-encoding name "來源檔名")
     (unless (traceforge-run-java--identifier-p (file-name-base name))
       (user-error "無法從檔名取得 Java 類別名稱 %s" name))
     path))
@@ -158,7 +158,7 @@
       (or (car (traceforge-run-java--candidate root (getenv "JAVA_HOME")))
           (traceforge-run-java--discover root)))))
 
-(defun traceforge-run-java--check-encoding (text field)
+(defun traceforge-run-java-check-encoding (text field)
   "確認 FIELD 的 TEXT 通過 Windows 命令列轉換後不變。"
   (let ((coding (intern (format "cp%d" w32-ansi-code-page))))
     (unless (and (coding-system-p coding)
@@ -209,7 +209,7 @@
   "在目前工作階段的暫存區建立新的空類別目錄。"
   (let ((base (traceforge-run-java--path temporary-file-directory "暫存目錄")))
     (when (string-search ";" base) (user-error "Java 暫存目錄不可含分號"))
-    (traceforge-run-java--check-encoding base "暫存目錄"))
+    (traceforge-run-java-check-encoding base "暫存目錄"))
   (traceforge-run-java--retry)
   (unless (and traceforge-run-java--directory (file-directory-p traceforge-run-java--directory))
     (setq traceforge-run-java--directory (make-temp-file "TF-JavaRun-" t))
@@ -224,23 +224,40 @@
                            (list "-encoding" "UTF-8" "-proc:none" "-implicit:class" "-d" output
                                  "-classpath" output "-sourcepath" "." relative))))
 
-(defun traceforge-run-java--config (root file jdk)
-  "用 JDK 建立編譯 FILE 及在 ROOT 執行的設定。"
+(defun traceforge-run-java--main (root file)
+  "由已通過來源檢查的 ROOT 與 FILE 取得主類別資料。"
   (let* ((name (file-name-base file))
          (package (traceforge-run-java--package file))
          (source (traceforge-run-java--root root (file-name-directory file) package))
-         (class (string-join (append package (list name)) "."))
-         (relative (subst-char-in-string ?/ ?\\ (file-relative-name file source))))
+         (class (string-join (append package (list name)) ".")))
     (when package
-      (traceforge-run-java--check-encoding class "主類別及相對來源路徑"))
-    (let* ((dir (traceforge-run-java--output))
-           (output (subst-char-in-string ?/ ?\\ dir))
-           (build (traceforge-run-java--build source relative output)))
-      (list :name name :directory root :program (expand-file-name traceforge-run-java--java jdk)
-            :arguments (append '("-Dfile.encoding=UTF-8" "-Dstdin.encoding=UTF-8") traceforge-run-java--encoding
-                               (list "-cp" output class))
-            :before (plist-put build :program (expand-file-name traceforge-run-java--javac jdk))
-            :cleanup (lambda () (traceforge-run-java--remove dir))))))
+      (traceforge-run-java-check-encoding class "主類別及相對來源路徑"))
+    (list :name name :source source :class class)))
+
+(defun traceforge-run-java-main (root file)
+  "核對 ROOT 下的 FILE，取得主類別名和帶結尾斜線的來源根，不選擇 JDK。"
+  (condition-case err
+      (let ((base (file-name-as-directory (traceforge-run-java--path root "專案"))))
+        (traceforge-run-java--main base (traceforge-run-java--source base file)))
+    (file-error (user-error "無法確認主類別，%s" (error-message-string err)))))
+
+(defun traceforge-run-java-command (classpath class)
+  "用已確認的 CLASSPATH 與 CLASS 組合新的 Java 執行引數。"
+  (append '("-Dfile.encoding=UTF-8" "-Dstdin.encoding=UTF-8") traceforge-run-java--encoding
+          (list "-cp" classpath class)))
+
+(defun traceforge-run-java--config (root file jdk)
+  "用 JDK 建立編譯 FILE 及在 ROOT 執行的設定。"
+  (let* ((main (traceforge-run-java--main root file))
+         (source (plist-get main :source))
+         (relative (subst-char-in-string ?/ ?\\ (file-relative-name file source)))
+         (dir (traceforge-run-java--output))
+         (output (subst-char-in-string ?/ ?\\ dir))
+         (build (traceforge-run-java--build source relative output)))
+    (list :name (plist-get main :name) :directory root :program (expand-file-name traceforge-run-java--java jdk)
+          :arguments (traceforge-run-java-command output (plist-get main :class))
+          :before (plist-put build :program (expand-file-name traceforge-run-java--javac jdk))
+          :cleanup (lambda () (traceforge-run-java--remove dir)))))
 
 (defun traceforge-run-java-configuration (root file)
   "為 ROOT 內的 FILE 建立純 Java 執行設定。

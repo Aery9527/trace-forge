@@ -305,6 +305,90 @@
       (should-not (file-exists-p dest))
       (should (file-exists-p keep)))))
 
+(defconst tf-rj-pom "pom.xml" "Maven 專案標記。")
+(defconst tf-rj-full "org.example.Main" "範例完整主類別名。")
+
+(ert-deftest tf-rj-main-model ()
+  "只要求主類別時可以有 POM，無須查詢 JDK、建立目錄或啟動程序。"
+  (tf-rj
+    (tf-rj-write (expand-file-name tf-rj-pom root))
+    (let ((deny (lambda (&rest _) (error "不可查詢工具、建立目錄或啟動程序"))))
+      (cl-letf (((symbol-function 'traceforge-run-java--select) deny)
+                ((symbol-function 'make-process) deny)
+                ((symbol-function 'call-process) deny)
+                ((symbol-function 'make-directory) deny)
+                ((symbol-function 'make-temp-file) deny))
+        (let ((before features))
+          (dolist (base (list root (file-name-as-directory root)))
+            (should (equal (traceforge-run-java-main base file)
+                           (list :name tf-rj-name :source src :class tf-rj-full))))
+          (should (eq before features))
+          (should-not traceforge-run-java--directory))))
+    (should (string-search tf-rj-pom (error-message-string
+                                     (should-error (tf-rj-config root file) :type 'user-error))))))
+
+(ert-deftest tf-rj-main-priority ()
+  "建置標記仍優先於套件與目錄不符的錯誤。"
+  (tf-rj
+    (tf-rj-write (expand-file-name tf-rj-pom root))
+    (tf-rj-write file "package other; class Main {}")
+    (should (string-search tf-rj-pom (error-message-string
+                                     (should-error (tf-rj-config root file) :type 'user-error))))))
+
+(ert-deftest tf-rj-main-default ()
+  "無套件時使用來源檔所在目錄。"
+  (tf-rj
+    (tf-rj-write file tf-rj-main)
+    (should (equal (traceforge-run-java-main root file)
+                   (list :name tf-rj-name :source dir :class tf-rj-name)))))
+
+(ert-deftest tf-rj-main-edit ()
+  "編輯中優先採用完整緩衝區的宣告。"
+  (tf-rj
+    (with-temp-buffer
+      (let ((buffer-file-name file))
+        (insert "package example;\n" tf-rj-main)
+        (narrow-to-region 20 27)
+        (should (equal (traceforge-run-java-main root file)
+                       (list :name tf-rj-name :source (expand-file-name "org/" src) :class "example.Main")))))))
+
+(ert-deftest tf-rj-main-invalid ()
+  "拒絕套件不符、非法名稱與無法表示的檔名。"
+  (tf-rj
+    (tf-rj-write file "package wrong; class Main {}")
+    (should-error (traceforge-run-java-main root file) :type 'user-error)
+    (dolist (name '("123.java" "ab-c.java" "😀.java"))
+      (let ((path (tf-rj-write (expand-file-name name src) tf-rj-main)))
+        (should-error (traceforge-run-java-main root path) :type 'user-error)))))
+
+(ert-deftest tf-rj-main-read ()
+  "讀取主類別時的檔案錯誤改以操作提示交付。"
+  (tf-rj
+    (cl-letf (((symbol-function 'insert-file-contents)
+               (lambda (&rest _) (signal 'file-error '("無法讀取")))))
+      (should (string-search "無法確認主類別"
+                             (error-message-string
+                              (should-error (traceforge-run-java-main root file) :type 'user-error)))))))
+
+(ert-deftest tf-rj-command ()
+  "不同呼叫不共用引數清單的節點，保留類別路徑與主類別文字。"
+  (let* ((path "C:\\dir name\\classes;D:\\repository\\test.jar")
+         (expected (list "-Dfile.encoding=UTF-8" "-Dstdin.encoding=UTF-8" "-Dstdout.encoding=UTF-8"
+                         "-Dstderr.encoding=UTF-8" "-cp" path tf-rj-full))
+         (args (traceforge-run-java-command path tf-rj-full)))
+    (should (equal args expected))
+    (setcar args "changed")
+    (setcar (last args) "changed")
+    (should (equal (traceforge-run-java-command path tf-rj-full) expected))))
+
+(ert-deftest tf-rj-command-encoding ()
+  "共用字碼頁檢查保留欄位名稱。"
+  (let ((w32-ansi-code-page 950))
+    (traceforge-run-java-check-encoding "中文" tf-rj-project)
+    (let ((err (should-error (traceforge-run-java-check-encoding "😀" tf-rj-project) :type 'user-error)))
+      (should (string-search tf-rj-project (error-message-string err)))
+      (should (string-search tf-rj-page (error-message-string err))))))
+
 (defun tf-rj-run ()
   "在 Windows 原生視窗執行 Java 執行設定測試。"
   (prefer-coding-system 'utf-8)

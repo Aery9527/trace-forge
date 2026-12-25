@@ -69,7 +69,9 @@
     - [Python 執行設定](../lisp/sd-leaf-run-python.md): 選擇直譯器並建立目前檔案的執行設定。
     - [執行主控台](../lisp/sd-leaf-run-console.md): 顯示輸出、接受輸入並管理執行器。
     - [本機程式執行器](../native/sd-leaf-runner.md): 啟動採用一般管線的程式並管理其程序樹。
-    - [測試執行](../lisp/sd-leaf-tests.md) (planned): 執行測試並顯示結果樹。
+    - [Go 測試事件](../lisp/sd-leaf-test-go-events.md): 解析合併輸出，記錄套件、測試與子測試的狀態及輸出。
+    - [Go 測試設定](../lisp/sd-leaf-test-go.md) (planned): 依游標和檔案選取測試，準備執行引數及暫存位置。
+    - [測試結果樹](../lisp/sd-leaf-tests.md) (planned): 顯示測試狀態與所選項目的輸出，提供導覽及操作入口。
     - [偵錯](../lisp/sd-leaf-debug.md) (planned): 管理偵錯工作階段、斷點與變數。
     - [終端工作階段](../lisp/sd-leaf-terminal-session.md): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
     - [終端操作介面](../lisp/sd-leaf-terminal-view.md): 管理單一終端的按鍵、標題、顯示尺寸與關閉確認。
@@ -152,6 +154,13 @@ flowchart LR
     RunConsole -->|啟動與輸入| Runner[本機程式執行器]
     Runner -->|輸出與結束碼| RunConsole
     RunConsole -->|執行狀態| Run
+    RunConsole -.->|顯示前的輸出片段| Run
+    Run -.->|要求測試設定| TestGo[Go 測試設定]
+    TestGo -.->|測試名稱、執行與清理資料| Run
+    Run -.->|轉送顯示前的輸出及結束狀態| Events[Go 測試事件]
+    Events -.->|測試結果| Run
+    Run -.->|目前結果| Tests[測試結果樹]
+    Tests -.->|重跑、停止或跳轉| Run
     Run -->|程式名稱及執行狀態| RunView[Run 操作介面]
     RunView -->|重跑、停止、關閉、收合或切換焦點| Run
     RunView -->|送出輸入及檔案結尾| RunConsole
@@ -211,6 +220,12 @@ flowchart LR
     Java -->|取得已核准的工具與相依來源| Check
     Java -->|匯入狀態| Build
 ```
+
+## Go 測試執行目標
+
+依[本機試驗](go-test-trial.md)，先支援在受信任的工作台手動執行一個 Go 套件內的測試。開啟 `_test.go` 後按 Ctrl+Shift+F10，游標在支援的測試函式內時執行該函式，其他位置執行該檔案的測試。沒有可用測試時提示原因，不退回執行整個套件。手動重跑須重新執行，不重播快取。
+
+圖中的 Go 測試流程以虛線標示，尚未接入。沿用 Run 的信任檢查、儲存、單一分頁、停止和重跑。執行主控台在處理顯示文字前交付原始輸出片段，結束時以執行器的完整回報為準。測試結果樹須能區分通過、失敗、略過、無測試、停止及結果不完整，保留可讀診斷。未驗收 GoLand 並排操作。
 
 ## Maven 匯入目標
 

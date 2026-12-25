@@ -1,0 +1,477 @@
+;;; code-mereology-leaf: lisp/sd-leaf-test-go-events.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-test-go-events)
+
+(defconst tf-ge-package "example.org/sample" "試驗套件。")
+(defconst tf-ge-main "TestKids" "父測試全名。")
+(defconst tf-ge-a "TestKids/比_對/甲+[1]" "含斜線的子測試。")
+(defconst tf-ge-b "TestKids/比_對/乙" "同層的另一個子測試。")
+(defconst tf-ge-pass "{\"Action\":\"pass\"}\n" "套件結束。")
+(defconst tf-ge-fail "{\"Action\":\"fail\"}\n" "套件失敗。")
+(defconst tf-ge-line 65536 "單行上限。")
+(defconst tf-ge-block 8192 "合併上限。")
+(defconst tf-ge-quota 1048576 "保留額度。")
+(defconst tf-ge-cost 32 "每段額外成本。")
+(defconst tf-ge-nodes 4096 "測試數上限。")
+(defconst tf-ge-name 1024 "全名上限。")
+
+(defun tf-ge-action (action name)
+  "建立 NAME 的 ACTION 事件。"
+  (concat (decode-coding-string (json-serialize (list :Action action :Test name)) 'utf-8-unix) "\n"))
+
+(defun tf-ge-print (name text)
+  "為 NAME 建立輸出 TEXT 的事件。"
+  (concat (decode-coding-string (json-serialize (list :Action "output" :Test name :Output text)) 'utf-8-unix) "\n"))
+
+(defun tf-ge-run (name)
+  "開始 NAME。"
+  (tf-ge-action "run" name))
+
+(defun tf-ge-ok (name)
+  "讓 NAME 通過。"
+  (tf-ge-action "pass" name))
+
+(defun tf-ge-good ()
+  "一個測試與套件皆通過。"
+  (concat (tf-ge-run tf-ge-main) (tf-ge-ok tf-ge-main) tf-ge-pass))
+
+(defun tf-ge-state (&rest parts)
+  "依序送入 PARTS 片段，傳回尚未結算的狀態。"
+  (let ((state (traceforge-test-go-events-create)))
+    (dolist (part parts state) (traceforge-test-go-events-feed state part))))
+
+(defun tf-ge-get (state key)
+  "取得 STATE 摘要的 KEY。"
+  (plist-get (traceforge-test-go-events-summary state) key))
+
+(defun tf-ge-count (state kind)
+  "取得 STATE 的 KIND 數量。"
+  (plist-get (tf-ge-get state :counts) kind))
+
+(defun tf-ge-text (state &optional name)
+  "串接 STATE 的 NAME 輸出，省略時取根。"
+  (mapconcat (lambda (part) (plist-get part :text))
+             (traceforge-test-go-events-output state name) ""))
+
+(ert-deftest tf-ge-empty-state ()
+  (let ((s (tf-ge-state)))
+    (should (eq (tf-ge-get s :status) 'running))
+    (dolist (key '(:package :elapsed :lost :truncated)) (should-not (tf-ge-get s key)))
+    (dolist (key '(:running :pass :fail :skip :stopped :interrupted))
+      (should (= (tf-ge-count s key) 0)))
+    (should-not (traceforge-test-go-events-children s))
+    (should-not (traceforge-test-go-events-output s))))
+
+(ert-deftest tf-ge-fragments ()
+  (let ((s (tf-ge-state)))
+    (should-not (traceforge-test-go-events-feed s "{\"Act"))
+    (should (traceforge-test-go-events-feed s "ion\":\"start\",\"Package\":\"example.org/sample\"}\r\n"))
+    (should (equal (tf-ge-get s :package) tf-ge-package))
+    (let ((text (concat (tf-ge-run tf-ge-main) (tf-ge-print tf-ge-main "漢😀") (tf-ge-ok tf-ge-main))))
+      (should (multibyte-string-p text))
+      (dotimes (i (length text))
+        (traceforge-test-go-events-feed s (substring text i (1+ i)))))
+    (traceforge-test-go-events-feed s "{\"Action\":\"pass\",\"Elapsed\":0.224}")
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (= (tf-ge-get s :elapsed) 0.224))
+    (should (equal (tf-ge-text s) "漢😀"))))
+
+(ert-deftest tf-ge-stable ()
+  (let ((s (tf-ge-state (tf-ge-good))) (other (tf-ge-state)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should-not (traceforge-test-go-events-feed s tf-ge-fail))
+    (should (eq (traceforge-test-go-events-finish s 'stopped) 'passed))
+    (should (eq (tf-ge-get s :status) 'passed))
+    (should-not (traceforge-test-go-events-children other))))
+
+(ert-deftest tf-ge-hierarchy ()
+  (let* ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run tf-ge-a) (tf-ge-run tf-ge-b)
+                         (tf-ge-action "skip" tf-ge-b) (tf-ge-ok tf-ge-a)
+                         (tf-ge-ok tf-ge-main) tf-ge-pass))
+         (items (traceforge-test-go-events-children s tf-ge-main)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (mapcar (lambda (x) (plist-get x :name)) items) (list tf-ge-a tf-ge-b)))
+    (should (equal (plist-get (car items) :label) "比_對/甲+[1]"))
+    (should (eq (plist-get (cadr items) :status) 'skip))
+    (should (= (tf-ge-count s :pass) 1))
+    (should (= (tf-ge-count s :skip) 1))
+    (should-not (traceforge-test-go-events-children s "不存在"))
+    (should-not (traceforge-test-go-events-output s "不存在"))))
+
+(ert-deftest tf-ge-duplicate-names ()
+  (let* ((a "TestKids/同名") (b "TestKids/同名#01")
+         (s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run a) (tf-ge-ok a)
+                         (tf-ge-run b) (tf-ge-ok b) (tf-ge-ok tf-ge-main) tf-ge-pass)))
+    (should (= (tf-ge-count s :pass) 2))
+    (should (= (length (traceforge-test-go-events-children s tf-ge-main)) 2))))
+
+(ert-deftest tf-ge-fixed-parent ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-a) (tf-ge-run tf-ge-main)
+                        (tf-ge-run "TestKids/比_對") (tf-ge-run tf-ge-b))))
+    (should (= (length (traceforge-test-go-events-children s)) 2))
+    (should (equal (plist-get (car (traceforge-test-go-events-children s "TestKids/比_對")) :label) "乙"))))
+
+(ert-deftest tf-ge-parallel ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run tf-ge-a)
+                        (tf-ge-action "pause" tf-ge-a) (tf-ge-run tf-ge-b)
+                        (tf-ge-action "cont" tf-ge-b))))
+    (should (= (tf-ge-count s :running) 2))
+    (traceforge-test-go-events-feed
+     s (concat (tf-ge-print tf-ge-a "甲") (tf-ge-print tf-ge-b "乙") (tf-ge-print tf-ge-a "丙")
+               (tf-ge-ok tf-ge-a) (tf-ge-action "fail" tf-ge-b)
+               (tf-ge-action "fail" tf-ge-main) tf-ge-fail))
+    (should (equal (tf-ge-text s tf-ge-main) "甲乙丙"))
+    (should (equal (tf-ge-text s tf-ge-a) "甲丙"))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should (= (tf-ge-count s :pass) 1))
+    (should (= (tf-ge-count s :fail) 1))))
+
+(ert-deftest tf-ge-parent-fail ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run tf-ge-a) (tf-ge-ok tf-ge-a)
+                        (tf-ge-action "fail" tf-ge-main) tf-ge-pass)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'failed))
+    (should (= (tf-ge-count s :fail) 1))))
+
+(ert-deftest tf-ge-parent-not-closed ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run tf-ge-a) (tf-ge-ok tf-ge-a) tf-ge-pass)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (= (tf-ge-count s :interrupted) 0))
+    (should (eq (plist-get (car (traceforge-test-go-events-children s)) :status) 'interrupted))))
+
+(ert-deftest tf-ge-parent-skipped ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-run tf-ge-a) (tf-ge-action "skip" tf-ge-a)
+                        (tf-ge-ok tf-ge-main) tf-ge-pass)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'skipped))))
+
+(ert-deftest tf-ge-no-match ()
+  (let ((s (tf-ge-state "{\"Action\":\"start\"}\n{\"Action\":\"output\",\"Output\":\"no tests to run\"}\n"
+                        tf-ge-pass)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'empty))
+    (should (equal (tf-ge-text s) "no tests to run"))))
+
+(ert-deftest tf-ge-repeat-end ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-ok tf-ge-main)
+                        (tf-ge-action "skip" tf-ge-main) (tf-ge-run tf-ge-main))))
+    (should (= (tf-ge-count s :pass) 1))
+    (traceforge-test-go-events-feed s (concat (tf-ge-action "fail" tf-ge-main)
+                                             (tf-ge-ok tf-ge-main) tf-ge-pass))
+    (should (eq (traceforge-test-go-events-finish s 0) 'failed))
+    (should (= (tf-ge-count s :fail) 1))))
+
+(ert-deftest tf-ge-panic ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-print tf-ge-main "panic: 測試中斷")
+                        (tf-ge-action "fail" tf-ge-main) tf-ge-fail)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should-not (tf-ge-get s :lost))
+    (should (= (tf-ge-count s :fail) 1))))
+
+(ert-deftest tf-ge-exit ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) tf-ge-fail)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should (= (tf-ge-count s :interrupted) 1))))
+
+(ert-deftest tf-ge-timeout ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-print tf-ge-main "panic: test timed out after 2s")
+                        tf-ge-fail)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should-not (tf-ge-get s :lost))
+    (should (= (tf-ge-count s :interrupted) 1))))
+
+(ert-deftest tf-ge-package-fail ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-ok tf-ge-main) tf-ge-fail)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should (= (tf-ge-count s :pass) 1))))
+
+(ert-deftest tf-ge-stop ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) "{\"Action\":\"build-fail\"}\n")))
+    (should (eq (traceforge-test-go-events-finish s 'stopped) 'stopped))
+    (should (= (tf-ge-count s :stopped) 1))))
+
+(ert-deftest tf-ge-build ()
+  (let ((s (tf-ge-state "{\"Action\":\"build-output\",\"ImportPath\":\"sample\",\"Output\":\"編譯錯誤\"}\n"
+                        "{\"Action\":\"build-fail\"}\n{\"Action\":\"start\"}\n" tf-ge-fail)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'build-failed))
+    (should (equal (traceforge-test-go-events-output s)
+                   '((:name nil :type diagnostic :text "編譯錯誤"))))))
+
+(ert-deftest tf-ge-failed-build ()
+  (let ((s (tf-ge-state "{\"Action\":\"fail\",\"FailedBuild\":\"sample\"}\n")))
+    (should (eq (traceforge-test-go-events-finish s 1) 'build-failed))))
+
+(ert-deftest tf-ge-module-error ()
+  (let* ((msg "go: errors parsing go.mod:\ngo.mod:1: unknown directive: bad\n")
+         (s (tf-ge-state msg)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'tool-error))
+    (should (equal (tf-ge-text s) msg))))
+
+(ert-deftest tf-ge-no-package-end ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-ok tf-ge-main))))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))))
+
+(ert-deftest tf-ge-tool-nonzero ()
+  (should (eq (traceforge-test-go-events-finish (tf-ge-state (tf-ge-good)) 1) 'tool-error)))
+
+(ert-deftest tf-ge-tool-crash ()
+  (should (eq (traceforge-test-go-events-finish (tf-ge-state (tf-ge-good)) -1073741819) 'tool-error)))
+
+(ert-deftest tf-ge-no-report ()
+  (should (eq (traceforge-test-go-events-finish (tf-ge-state (tf-ge-good)) nil) 'incomplete)))
+
+(ert-deftest tf-ge-runner-error ()
+  (let ((s (tf-ge-state (tf-ge-good))))
+    (should (eq (traceforge-test-go-events-finish s "管線中斷") 'incomplete))
+    (should (equal (tf-ge-text s) "管線中斷"))))
+
+(ert-deftest tf-ge-plain ()
+  (let ((s (tf-ge-state "\r\n  \n診斷\r\n" (tf-ge-good) "結尾")))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (tf-ge-text s) "診斷\n結尾"))))
+
+(ert-deftest tf-ge-broken-tail ()
+  (let ((s (tf-ge-state (tf-ge-good) "  {")))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (tf-ge-get s :lost))
+    (should (equal (tf-ge-text s) "  {"))))
+
+(ert-deftest tf-ge-diagnostic-json ()
+  (let ((s (tf-ge-state "{}\n" (tf-ge-good))))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (tf-ge-text s) "{}\n"))))
+
+(ert-deftest tf-ge-unknown ()
+  (let ((s (tf-ge-state)))
+    (should-not (traceforge-test-go-events-feed s "{\"Action\":\"future\",\"Test\":\"Other\"}\n"))
+    (traceforge-test-go-events-feed s "{\"Action\":\"pass\",\"future\":[1]}\n")
+    (should (eq (traceforge-test-go-events-finish s 0) 'empty))
+    (should-not (traceforge-test-go-events-children s))))
+
+(ert-deftest tf-ge-invalid ()
+  (dolist (line '("{bad" "{\"Action\":\"run\"}" "{\"Action\":\"pause\",\"Test\":\"\"}"
+                  "{\"Action\":\"cont\"}" "{\"Action\":\"output\",\"Output\":42}"
+                  "{\"Action\":\"build-output\"}" "{\"Action\":\"pass\",\"Test\":null}"))
+    (let ((s (tf-ge-state line "\n" (tf-ge-good))))
+      (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+      (should (tf-ge-get s :lost)))))
+
+(ert-deftest tf-ge-missing-run ()
+  (dolist (part (list (tf-ge-ok tf-ge-main) (tf-ge-action "pause" tf-ge-main)
+                      (tf-ge-action "cont" tf-ge-main) (tf-ge-print tf-ge-main "輸出")))
+    (let ((s (tf-ge-state part tf-ge-pass)))
+      (should (= (length (traceforge-test-go-events-children s)) 1))
+      (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+      (should (tf-ge-get s :lost)))))
+
+(ert-deftest tf-ge-missing-run-fail ()
+  (let ((s (tf-ge-state (tf-ge-action "fail" tf-ge-main) tf-ge-pass)))
+    (should (eq (traceforge-test-go-events-finish s 1) 'failed))
+    (should (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-second-package ()
+  (let ((s (tf-ge-state "{\"Action\":\"start\",\"Package\":\"example.org/sample\"}\n"
+                        "{\"Action\":\"fail\",\"Package\":\"other\"}\n" (tf-ge-good))))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (equal (tf-ge-get s :package) tf-ge-package))
+    (should (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-elapsed ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main)
+                        "{\"Action\":\"pass\",\"Test\":\"TestKids\",\"Elapsed\":0.3}\n"
+                        "{\"Action\":\"pass\",\"Elapsed\":-1}\n")))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should-not (tf-ge-get s :elapsed))
+    (should (= (plist-get (car (traceforge-test-go-events-children s)) :elapsed) 0.3))))
+
+(ert-deftest tf-ge-output-types ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-print tf-ge-main "前")
+                        "{\"Action\":\"output\",\"Test\":\"TestKids\",\"OutputType\":\"error\",\"Output\":\"錯\"}\n")))
+    (should (equal (traceforge-test-go-events-output s)
+                   (list (list :name tf-ge-main :type nil :text "前")
+                         (list :name tf-ge-main :type "error" :text "錯"))))))
+
+(ert-deftest tf-ge-long-text ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main)))
+        (part (apply #'concat (make-list 200 "漢😀"))))
+    (dotimes (_ 100) (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main part)))
+    (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "不換行"))
+    (should (equal (tf-ge-text s) (concat (apply #'concat (make-list 100 part)) "不換行")))))
+
+(ert-deftest tf-ge-merge ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-print tf-ge-main (make-string (1- tf-ge-block) ?a))
+                        (tf-ge-print tf-ge-main "乙"))))
+    (should (= (length (traceforge-test-go-events-output s)) 1))
+    (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "丙"))
+    (let ((parts (traceforge-test-go-events-output s)))
+      (should (= (length parts) 2))
+      (should (= (length (plist-get (car parts) :text)) tf-ge-block))
+      (should (equal (plist-get (cadr parts) :text) "丙")))))
+
+(ert-deftest tf-ge-quota ()
+  (let* ((s (tf-ge-state (tf-ge-run tf-ge-main)))
+         (size (+ tf-ge-block tf-ge-cost))
+         (n (/ tf-ge-quota size))
+         (tail (- (% tf-ge-quota size) tf-ge-cost))
+         (part (make-string tf-ge-block ?a)))
+    (dotimes (_ n) (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main part)))
+    (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main (make-string tail ?b)))
+    (should-not (tf-ge-get s :truncated))
+    (should (= (length (tf-ge-text s)) (+ (* n tf-ge-block) tail)))
+    (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "末"))
+    (should (tf-ge-get s :truncated))
+    (should (= (length (tf-ge-text s)) (+ (* (1- n) tf-ge-block) tail 1)))
+    (should (string-suffix-p "b末" (tf-ge-text s)))
+    (traceforge-test-go-events-feed s (concat (tf-ge-ok tf-ge-main) tf-ge-pass))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))))
+
+(ert-deftest tf-ge-line-limit ()
+  (let* ((line (string-trim-right tf-ge-pass))
+         (pad (make-string (- tf-ge-line (length line)) ?\s))
+         (s (tf-ge-state line pad "\n")))
+    (should (eq (traceforge-test-go-events-finish s 0) 'empty))
+    (should-not (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-line-overflow ()
+  (let* ((line (string-trim-right tf-ge-fail))
+         (s (tf-ge-state line (make-string (- tf-ge-line (length line)) ?\s) " " "\n" (tf-ge-good))))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (tf-ge-get s :lost))
+    (should (= (tf-ge-count s :pass) 1))))
+
+(ert-deftest tf-ge-long-diagnostic ()
+  (let* ((line (make-string tf-ge-line ?a))
+         (s (tf-ge-state line "b" tf-ge-fail (tf-ge-good))))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (tf-ge-text s) (concat line "b" tf-ge-fail)))))
+
+(ert-deftest tf-ge-name-limit ()
+  (let* ((name (make-string tf-ge-name ?T))
+         (s (tf-ge-state (tf-ge-run name) (tf-ge-ok name))))
+    (should-not (tf-ge-get s :lost))
+    (traceforge-test-go-events-feed s (concat (tf-ge-run (concat name "x")) tf-ge-pass))
+    (should (= (length (traceforge-test-go-events-children s)) 1))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-node-limit ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main))))
+    (dotimes (i (1- tf-ge-nodes))
+      (let ((name (format "Test%d" i)))
+        (traceforge-test-go-events-feed s (concat (tf-ge-run name) (tf-ge-ok name)))))
+    (should-not (tf-ge-get s :lost))
+    (traceforge-test-go-events-feed s (concat (tf-ge-run "Extra") (tf-ge-ok tf-ge-main) tf-ge-pass))
+    (should (= (length (traceforge-test-go-events-children s)) tf-ge-nodes))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (= (tf-ge-count s :pass) tf-ge-nodes))
+    (should (tf-ge-get s :lost))))
+
+(defconst tf-ge-type-limit 64 "輸出類型長度上限。")
+
+(defun tf-ge-spaces ()
+  "先填滿一行空白，讓下一個空白觸發超長行判定。"
+  (tf-ge-state (make-string tf-ge-line ?\s) " "))
+
+(ert-deftest tf-ge-spaces-json ()
+  (let ((s (tf-ge-spaces)))
+    (should-not (traceforge-test-go-events-feed s "\t"))
+    (traceforge-test-go-events-feed s (concat tf-ge-fail (tf-ge-good)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'incomplete))
+    (should (= (tf-ge-count s :pass) 1))
+    (should (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-spaces-text ()
+  (let ((s (tf-ge-spaces)))
+    (traceforge-test-go-events-feed s "純文字")
+    (traceforge-test-go-events-feed s (concat tf-ge-fail (tf-ge-good)))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (tf-ge-text s) (concat "純文字" tf-ge-fail)))))
+
+(ert-deftest tf-ge-spaces-end ()
+  (let ((s (tf-ge-spaces)))
+    (traceforge-test-go-events-feed s (concat "\n" (tf-ge-good)))
+    (traceforge-test-go-events-feed s (make-string (1+ tf-ge-line) ?\s))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should (equal (tf-ge-text s) ""))))
+
+(defun tf-ge-type (type)
+  "為父測試建立帶有 TYPE 的短輸出。"
+  (concat (decode-coding-string
+           (json-serialize (list :Action "output" :Test tf-ge-main :OutputType type :Output "甲"))
+           'utf-8-unix)
+          "\n"))
+
+(ert-deftest tf-ge-type-limit ()
+  (let* ((kind (make-string tf-ge-type-limit ?a))
+         (s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-type kind) (tf-ge-type (concat kind "b"))
+                         (tf-ge-ok tf-ge-main) tf-ge-pass))
+         (parts (traceforge-test-go-events-output s)))
+    (should (equal (plist-get (car parts) :type) kind))
+    (should-not (plist-get (cadr parts) :type))
+    (should (equal (tf-ge-text s) "甲甲"))
+    (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+    (should-not (tf-ge-get s :lost))))
+
+(ert-deftest tf-ge-share-name ()
+  (let* ((s (tf-ge-state (tf-ge-run tf-ge-main) (tf-ge-type "error") (tf-ge-type "frame")))
+         (parts (traceforge-test-go-events-output s)))
+    (should (= (length parts) 2))
+    (should (eq (plist-get (car parts) :name) (plist-get (cadr parts) :name)))))
+
+(ert-deftest tf-ge-wide-space ()
+  (let ((text (concat "　" tf-ge-fail)))
+    (with-temp-buffer
+      (set-syntax-table (copy-syntax-table))
+      (modify-syntax-entry ?　 " ")
+      (dolist (s (list (tf-ge-state text (tf-ge-good))
+                       (tf-ge-state "　" tf-ge-fail (tf-ge-good))))
+        (should (eq (traceforge-test-go-events-finish s 0) 'passed))
+        (should (equal (tf-ge-text s) text))))))
+
+(ert-deftest tf-ge-progress ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main))))
+    (dolist (action '("run" "pause" "cont"))
+      (should-not (traceforge-test-go-events-feed s (tf-ge-action action tf-ge-main))))))
+
+(ert-deftest tf-ge-repeated-loss ()
+  (let ((s (tf-ge-state)) (invalid "{\"Action\":\"run\"}\n"))
+    (should (traceforge-test-go-events-feed s invalid))
+    (should-not (traceforge-test-go-events-feed s invalid))))
+
+(ert-deftest tf-ge-drop-updates ()
+  (let ((s (tf-ge-state)))
+    (should (traceforge-test-go-events-feed s (concat "{" (make-string tf-ge-line ?x))))
+    (should-not (traceforge-test-go-events-feed s "abc"))
+    (should-not (traceforge-test-go-events-feed s "\n"))))
+
+(ert-deftest tf-ge-empty-output ()
+  (let ((s (tf-ge-state)))
+    (should (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "")))
+    (should (tf-ge-get s :lost))
+    (should (= (tf-ge-count s :running) 1))
+    (should-not (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "")))))
+
+(ert-deftest tf-ge-build-not-visible ()
+  (let ((s (tf-ge-state)))
+    (should-not (traceforge-test-go-events-feed s "{\"Action\":\"build-fail\"}\n"))
+    (should (traceforge-test-go-events-feed s "{\"Action\":\"build-fail\",\"Package\":\"sample\"}\n"))
+    (should (eq (traceforge-test-go-events-finish s 1) 'build-failed))))
+
+(ert-deftest tf-ge-known-empty-output ()
+  (let ((s (tf-ge-state (tf-ge-run tf-ge-main))))
+    (should-not (traceforge-test-go-events-feed s (tf-ge-print tf-ge-main "")))))
+
+(ert-deftest tf-ge-package-done ()
+  (let ((s (tf-ge-state "{\"Action\":\"start\",\"Package\":\"example.org/sample\"}\n")))
+    (should (traceforge-test-go-events-feed s tf-ge-pass))
+    (should-not (traceforge-test-go-events-feed s tf-ge-pass))))
+
+(defun tf-ge-tests ()
+  "在 Windows 原生視窗執行事件測試並寫入結果。"
+  (setq message-log-max t)
+  (let ((stats (ert-run-tests-batch "^tf-ge-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-ge-tests 95)

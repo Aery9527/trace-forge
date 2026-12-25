@@ -129,6 +129,8 @@ flowchart LR
     Action -->|受信任專案手動執行| Run[Run 工具窗]
     Run -->|要求套件執行設定| GoRun[Go 執行設定]
     GoRun -->|建置、執行與清理| Run
+    Run -->|要求編譯設定| JavaRun[純 Java 執行設定]
+    JavaRun -->|編譯、執行與清理| Run
     Run -->|要求執行設定| PyRun[Python 執行設定]
     PyRun -->|工具與引數| Run
     Run -->|執行或停止| RunConsole[執行主控台]

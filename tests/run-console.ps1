@@ -9,7 +9,8 @@ param(
     [switch]$ToolWindow,
     [switch]$Empty,
     [switch]$View,
-    [switch]$Compile
+    [switch]$Compile,
+    [string]$JavaHome = $env:TRACEFORGE_JAVA_HOME
 )
 $ErrorActionPreference = 'Stop'
 if ([int]$View.IsPresent + [int]$Empty.IsPresent + [int]$ToolWindow.IsPresent -gt 1) {
@@ -33,11 +34,57 @@ function Get-TestGo {
     return Join-Path $current.ResolveLinkTarget($true).FullName 'bin/go.exe'
 }
 
+# 只讀取發行檔，不執行候選工具。版本段數可超過四段。
+function Get-TestJdk([string]$Folder) {
+    if ($Folder -notmatch '^[a-z]:[\\/]' -or $Folder.Contains(';')) { return }
+    foreach ($name in 'bin/java.exe','bin/javac.exe','lib/modules','release') {
+        if (![IO.File]::Exists("$Folder/$name")) { return }
+    }
+    try {
+        $line = [IO.File]::ReadLines("$Folder/release") |
+            Where-Object { $_ -cmatch '^JAVA_VERSION="[0-9]+(?:\.[0-9]+)*"$' } | Select-Object -First 1
+        if (!$line) { return }
+        $version = [Numerics.BigInteger[]]$line.Split('"')[1].Split('.')
+        if ($version[0] -ge 21) { return @{ Home = $Folder; Version = $version } }
+    } catch [IO.IOException], [UnauthorizedAccessException] { return }
+}
+
+# 逐段比較數字，缺少的段落視為零。
+function Test-NewerJdk($Left, $Right) {
+    if (!$Right) { return $true }
+    for ($i = 0; $i -lt [Math]::Max($Left.Length, $Right.Length); $i++) {
+        $a = $Left[$i] ?? [Numerics.BigInteger]::Zero
+        $b = $Right[$i] ?? [Numerics.BigInteger]::Zero
+        if ($a -ne $b) { return $a -gt $b }
+    }
+    return $false
+}
+
+# 明確指定時不另尋替代品。自動搜尋只用個人目錄下的 JDK 21。
+function Get-TestJavaHome {
+    $errorText = '需要 JDK 21 以上，請用 -JavaHome 指定完整目錄路徑'
+    if ($JavaHome) {
+        if (!(Get-TestJdk $JavaHome)) { throw $errorText }
+        return $JavaHome
+    }
+    $best = Get-TestJdk $env:JAVA_HOME
+    if ($best) { return $best.Home }
+    $dirs = Get-ChildItem -LiteralPath "$env:USERPROFILE/.jdks" -Directory -ErrorAction SilentlyContinue
+    foreach ($dir in $dirs) {
+        $item = Get-TestJdk $dir.FullName
+        if (!$item -or $item.Version[0] -ne 21) { continue }
+        if (Test-NewerJdk $item.Version $best.Version) { $best = $item }
+    }
+    if (!$best) { throw $errorText }
+    return $best.Home
+}
+
 if ($ToolWindow) {
+    $JavaHome = Get-TestJavaHome
     $Go = Get-TestGo
     if (![IO.Path]::IsPathFullyQualified($Go) -or ![IO.File]::Exists($Go)) { throw '需要 Go 完整路徑' }
     $suite = 'run'
-    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-console'
+    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-java','run-console'
 } elseif ($Empty -or $View) {
     $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
     $units = 'actions','appearance','run-console'
@@ -72,6 +119,7 @@ function New-TestEmacs {
     $envs['PATH'] = "$PSHOME;$env:SystemRoot\System32;$env:SystemRoot"
     if ($ToolWindow) {
         $envs['TRACEFORGE_GO'] = $Go
+        $envs['TRACEFORGE_JAVA_HOME'] = $JavaHome
         $envs['GOCACHE'] = "$lab/go-cache"
         $envs['GOPATH'] = "$lab/go-path"
         $envs['GOMODCACHE'] = "$lab/go-modules"

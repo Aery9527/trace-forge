@@ -11,6 +11,7 @@
 (defvar traceforge-run-mode)
 (declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
 (declare-function traceforge-run-go-configuration "traceforge-run-go" (root file))
+(declare-function traceforge-run-java-configuration "traceforge-run-java" (root file))
 (declare-function traceforge-run-python-configuration "traceforge-run-python" (root file))
 (declare-function traceforge-run-console-prepare "traceforge-run-console" (config source))
 (declare-function traceforge-run-console-start "traceforge-run-console" (request callback))
@@ -129,7 +130,7 @@
   (truncate-string-to-width name traceforge-run--label-width nil nil "…"))
 
 (defun traceforge-run--item (file)
-  "以套件目錄或腳本完整路徑識別 FILE 的執行項目。"
+  "以 Go 套件目錄或來源檔完整路徑識別 FILE 的執行項目。"
   (if (string-suffix-p ".go" file) (file-name-directory file) file))
 
 (defun traceforge-run--relative (file)
@@ -229,7 +230,10 @@
    ((and (stringp file) (string-suffix-p ".go" file))
     (traceforge-run--load 'traceforge-run-go 'traceforge-run-go-configuration)
     (traceforge-run-go-configuration root file))
-   (t (user-error "請在編輯區開啟專案內的 Python 或 Go 檔案"))))
+   ((and (stringp file) (string-suffix-p ".java" file))
+    (traceforge-run--load 'traceforge-run-java 'traceforge-run-java-configuration)
+    (traceforge-run-java-configuration root file))
+   (t (user-error "請在編輯區開啟專案內的 Python、Go 或純 Java 檔案"))))
 
 (defun traceforge-run--release (config)
   "釋放尚未交由分頁管理的 CONFIG。"

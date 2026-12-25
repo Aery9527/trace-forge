@@ -152,7 +152,7 @@
       (should (buffer-live-p empty))
       (should (get-buffer-window empty)))
     (should-error (traceforge-run-rerun) :type 'user-error)
-    (dolist (feature '(traceforge-run-python traceforge-run-go traceforge-run-console))
+    (dolist (feature '(traceforge-run-python traceforge-run-go traceforge-run-java traceforge-run-console))
       (should-not (featurep feature)))
     (execute-kbd-macro tf-rx-close)
     (should-not traceforge-workbench--bottom-id)
@@ -587,8 +587,10 @@
 
 (ert-deftest tf-rx-cold-python ()
   (tf-rx-with 'trusted
+    (should-not (featurep 'traceforge-run-java))
     (should-not (featurep 'traceforge-run-go))
     (tf-rx-start)
+    (should-not (featurep 'traceforge-run-java))
     (should-not (featurep 'traceforge-run-go))
     (execute-kbd-macro tf-rx-stop)))
 
@@ -619,9 +621,9 @@
               "fmt.Println(greeting)\nvar s string\nfmt.Scanln(&s)\nfmt.Println(\"Go-\"+s)\n}\n"))
     file))
 
-(defun tf-rx-go-observe (cfg)
-  "保留 CFG 真實行為，記錄每份設定及其清理當下的程序狀態。"
-  (let ((path (plist-get cfg :program)) (cleanup (plist-get cfg :cleanup)))
+(defun tf-rx-go-observe (cfg &optional artifact)
+  "記錄 CFG 的 ARTIFACT 或執行檔及其清理當下的程序狀態。"
+  (let ((path (or artifact (plist-get cfg :program))) (cleanup (plist-get cfg :cleanup)))
     (push path tf-rx-go-paths)
     (plist-put cfg :cleanup
                (lambda ()
@@ -887,6 +889,210 @@
     (tf-rx-prompt "甲" "乙" tf-rx-go-other)
     (execute-kbd-macro [escape])
     (execute-kbd-macro tf-rx-stop)))
+
+(defconst tf-rx-java-ready "Java-ready\n")
+(defconst tf-rx-java-name "Main")
+(defvar tf-rx-java-file nil "本例的 Java 主類別原始檔。")
+
+(defun tf-rx-java-project (package)
+  "建立 PACKAGE 中互相依賴的 Java 檔案，回傳主類別路徑。"
+  (let* ((dir (expand-file-name package tf-rx-root))
+         (file (expand-file-name "Main.java" dir))
+         (header (concat "package " package ";\n")))
+    (make-directory dir t)
+    (with-temp-file (expand-file-name "Message.java" dir)
+      (insert header "class Message { static String get() { return \"Java-ready\"; } }\n"))
+    (with-temp-file file
+      (insert header "public class Main {\n"
+              "  public static void main(String[] args) {\n"
+              "    var timer = new java.util.Timer(true);\n"
+              "    timer.schedule(new java.util.TimerTask(){public void run(){System.exit(99);}},30000);\n"
+              "    System.out.println(Message.get());\n"
+              "    System.out.println(\"回覆-\" + new java.util.Scanner(System.in).nextLine());\n"
+              "    System.exit(256);\n  }\n}\n"))
+    file))
+
+(ert-deftest tf-rx-cold-java ()
+  (unwind-protect
+      (tf-rx-with 'trusted
+        (let ((tf-rx-timeout 30))
+          (traceforge-workbench-open (tf-rx-java-project "a"))
+          (should-not (featurep 'traceforge-run-java))
+          (execute-kbd-macro tf-rx-current)
+          (tf-rx-visible tf-rx-java-ready)
+          (should (featurep 'traceforge-run-java))
+          (should-not (featurep 'traceforge-run-go))
+          (should-not (featurep 'traceforge-run-python))
+          (execute-kbd-macro tf-rx-stop)
+          (run-hooks 'kill-emacs-hook)))
+    (when (featurep 'traceforge-run-java) (unload-feature 'traceforge-run-java t))))
+
+(ert-deftest tf-rx-cold-zgo ()
+  (should-not (featurep 'traceforge-run-java))
+  (tf-rx-go-with
+    (tf-rx-go-start)
+    (should-not (featurep 'traceforge-run-java))
+    (execute-kbd-macro tf-rx-stop)))
+
+(defun tf-rx-java-observe (cfg)
+  "以 CFG 的類別目錄代替共用的 java.exe 路徑辨識每次執行。"
+  (let ((path (cadr (member "-cp" (plist-get cfg :arguments)))))
+    (should path)
+    (tf-rx-go-observe cfg (expand-file-name path))))
+
+(defmacro tf-rx-java-with (&rest body)
+  "在受信任專案執行 BODY，沿用 Go 觀測器核對每個類別目錄的清理次數與順序。"
+  (declare (indent 0))
+  `(tf-rx-with 'trusted
+     (require 'traceforge-run-java)
+     (let ((tf-rx-timeout 30) (tf-rx-go-paths nil) (tf-rx-go-cleared nil) (tf-rx-go-processes nil)
+           (tf-rx-java-file (tf-rx-java-project "a"))
+           (config (symbol-function 'traceforge-run-java-configuration)))
+       (traceforge-workbench-open tf-rx-java-file)
+       (cl-letf (((symbol-function 'traceforge-run-java-configuration)
+                  (lambda (root file) (tf-rx-java-observe (funcall config root file)))))
+         ,@body)
+       (should tf-rx-go-paths)
+       (should (equal (sort (copy-sequence tf-rx-go-paths) #'string<)
+                      (sort (mapcar #'car tf-rx-go-cleared) #'string<)))
+       (should-not (seq-some #'cdr tf-rx-go-cleared))
+       (should-not (seq-some #'file-exists-p tf-rx-go-paths)))))
+
+(defun tf-rx-java-running ()
+  "等候 Java 主類別回應，記錄其執行器。"
+  (let ((buf (tf-rx-visible tf-rx-java-ready)))
+    (should (file-directory-p (car tf-rx-go-paths)))
+    (tf-rx-go-watch buf)))
+
+(defun tf-rx-java-start ()
+  "使用目前檔案快捷鍵啟動 Java。"
+  (execute-kbd-macro tf-rx-current)
+  (tf-rx-java-running))
+
+(ert-deftest tf-rx-java-current ()
+  (tf-rx-java-with
+    (let ((origin (selected-window)) (buf (tf-rx-java-start)))
+      (should (eq origin (selected-window)))
+      (should (equal traceforge-run--last tf-rx-java-file))
+      (should (= 2 (length tf-rx-go-paths)))
+      (should (equal tf-rx-go-cleared (list (list (cadr tf-rx-go-paths)))))
+      (dolist (name '("a/Main.class" "a/Message.class"))
+        (should (file-regular-p (expand-file-name name (car tf-rx-go-paths)))))
+      (execute-kbd-macro tf-rx-toggle)
+      (should (eq buf (current-buffer)))
+      (should (string-search tf-rx-java-name (format-mode-line header-line-format 'header-line)))
+      (goto-char (point-max))
+      (insert "中文😀")
+      (execute-kbd-macro [return])
+      (tf-rx-visible "Process finished with exit code 256")
+      (should (string-search "回覆-中文😀" (tf-rx-text buf))))))
+
+(ert-deftest tf-rx-java-repair ()
+  (tf-rx-java-with
+    (let ((valid (buffer-string)))
+      (goto-char (point-max))
+      (insert "class Broken {\n")
+      (execute-kbd-macro tf-rx-current)
+      (let ((path (car tf-rx-go-paths)) (buf (tf-rx-go-watch traceforge-run--buffer)))
+        (tf-rx-visible tf-rx-go-failed)
+        (should-not (string-search tf-rx-java-ready (tf-rx-text buf)))
+        (should (assoc path tf-rx-go-cleared))
+        (should-not (file-exists-p path))
+        (should (equal traceforge-run--last tf-rx-java-file))
+        (erase-buffer)
+        (insert valid)
+        (execute-kbd-macro tf-rx-rerun)
+        (tf-rx-java-running)
+        (should-not (equal path (car tf-rx-go-paths)))
+        (execute-kbd-macro tf-rx-stop)))))
+
+(ert-deftest tf-rx-java-same-name ()
+  (tf-rx-java-with
+    (let ((first (tf-rx-java-start)) (other (tf-rx-java-project "b")))
+      (execute-kbd-macro tf-rx-run)
+      (tf-rx-prompt tf-rx-java-name tf-rx-go-same)
+      (execute-kbd-macro [escape])
+      (should (process-live-p (get-buffer-process first)))
+      (traceforge-workbench-open other)
+      (execute-kbd-macro tf-rx-current)
+      (tf-rx-prompt "a/Main.java" "b/Main.java" tf-rx-go-other)
+      (execute-kbd-macro [left return])
+      (tf-rx-java-running)
+      (should-not (buffer-live-p first))
+      (should (equal traceforge-run--last other))
+      (execute-kbd-macro tf-rx-stop))))
+
+(ert-deftest tf-rx-java-cleanup ()
+  (dolist (kind '(stop close revoke exit))
+    (tf-rx-java-with
+      (let ((buf (tf-rx-java-start)))
+        (pcase kind
+          ('stop (execute-kbd-macro tf-rx-stop))
+          ('close (execute-kbd-macro tf-rx-toggle)
+                  (execute-kbd-macro tf-rx-close)
+                  (tf-rx-prompt tf-rx-java-name "Terminate")
+                  (execute-kbd-macro [return]))
+          ('revoke (tf-rx-trust 'preview))
+          ('exit (run-hooks 'kill-emacs-hook)))
+        (should (eq (eq kind 'stop) (buffer-live-p buf)))))))
+
+(ert-deftest tf-rx-java-replace-build ()
+  (tf-rx-java-with
+    (traceforge-run-current)
+    (let ((first (tf-rx-go-watch traceforge-run--buffer)))
+      (should (buffer-local-value 'traceforge-run-console--next first))
+      (traceforge-workbench-open tf-rx-b)
+      (traceforge-run-current)
+      (tf-rx-prompt tf-rx-java-name "beta" tf-rx-go-other)
+      (execute-kbd-macro [left return])
+      (tf-rx-visible tf-rx-second)
+      (should-not (buffer-live-p first))
+      (execute-kbd-macro tf-rx-stop))))
+
+(ert-deftest tf-rx-java-switch ()
+  (tf-rx-java-with
+    (with-temp-file (expand-file-name "go.mod" tf-rx-root)
+      (insert "module example.test/demo\n\ngo 1.23\n"))
+    (traceforge-workbench-open tf-rx-b)
+    (execute-kbd-macro tf-rx-current)
+    (tf-rx-visible tf-rx-second)
+    (traceforge-workbench-open tf-rx-java-file)
+    (execute-kbd-macro tf-rx-current)
+    (tf-rx-prompt "beta" tf-rx-java-name tf-rx-go-other)
+    (execute-kbd-macro [left return])
+    (tf-rx-java-running)
+    (traceforge-workbench-open (tf-rx-go-package tf-rx-go-dir))
+    (execute-kbd-macro tf-rx-current)
+    (tf-rx-prompt tf-rx-java-name tf-rx-go-name tf-rx-go-other)
+    (execute-kbd-macro [left return])
+    (tf-rx-visible tf-rx-go-ready)
+    (traceforge-workbench-open tf-rx-java-file)
+    (execute-kbd-macro tf-rx-current)
+    (tf-rx-prompt tf-rx-go-name tf-rx-java-name tf-rx-go-other)
+    (execute-kbd-macro [left return])
+    (tf-rx-java-running)
+    (execute-kbd-macro tf-rx-stop)))
+
+(ert-deftest tf-rx-java-invalid ()
+  (tf-rx-java-with
+    (let* ((buf (tf-rx-java-start)) (proc (get-buffer-process buf)))
+      (with-current-buffer buf (goto-char (point-max)) (insert "待送文字"))
+      (let ((before (tf-rx-text buf)))
+        (dolist (name '("Unsupported.JAVA" "other/module-info.java" "pom.xml"))
+          (let ((file (expand-file-name name tf-rx-root)))
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file (insert "class Unsupported {}"))
+            (traceforge-workbench-open (if (equal name "pom.xml") tf-rx-java-file file))
+            (let ((err (should-error (traceforge-run-current) :type 'user-error)))
+              (unless (equal name "Unsupported.JAVA")
+                (should (string-search (file-name-nondirectory name) (error-message-string err)))))
+            (should-not traceforge-popup--frame)
+            (should (eq buf traceforge-run--buffer))
+            (should (equal before (tf-rx-text buf)))
+            (should (eq proc (get-buffer-process buf)))
+            (should (process-live-p proc))
+            (should (equal tf-rx-java-file traceforge-run--last))))
+        (execute-kbd-macro tf-rx-stop)))))
 
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"

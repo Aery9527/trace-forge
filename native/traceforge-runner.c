@@ -2,6 +2,7 @@
 #define _WIN32_WINNT 0x0A00
 #define NTDDI_VERSION 0x0A000006
 #include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -182,6 +183,16 @@ static BOOL drain(void) {
     return forward(available);
 }
 
+// Windows Emacs 只取得低八位元，由獨立管線回報完整的無號數值。
+static BOOL report_exit(DWORD code) {
+    char line[sizeof("EXIT=4294967295\n")];
+    int size = snprintf(line, sizeof(line), "EXIT=%lu\n", code);
+    DWORD written;
+    return size > 0 && (size_t)size < sizeof(line)
+        && WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)size, &written, NULL)
+        && written == (DWORD)size;
+}
+
 int main(void) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     inherited[0] = GetStdHandle(STD_INPUT_HANDLE);
@@ -194,5 +205,6 @@ int main(void) {
     if (!drain()) return fail("無法轉送剩餘輸出\n");
     DWORD code;
     if (!GetExitCodeProcess(child, &code)) return fail("無法讀取結束碼\n");
+    if (!report_exit(code)) return 1;
     ExitProcess(code);
 }

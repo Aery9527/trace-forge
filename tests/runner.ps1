@@ -113,6 +113,9 @@ limit = threading.Timer(22, os._exit, [99])
 limit.daemon = True
 limit.start()
 mode = sys.argv[1]
+if mode == "exit":
+    import ctypes
+    ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(int(sys.argv[2])))
 if mode == "args":
     assert sys.argv[2:] == ["零 😀", "", '引"號', '尾端 \\', '\\"', 'a&b|c%X%']
     assert Path.cwd() == Path(__file__).parent == Path(os.environ["PYTHONPATH"])
@@ -212,9 +215,10 @@ function Read-Reply {
 }
 
 # 檢查結束碼及執行器診斷。
-function Assert-Result([int]$Code) {
+function Assert-Result([uint32]$Code) {
     if (!$p.WaitForExit($deadline) -or !$err.Wait($deadline)) { throw '等候退出逾時' }
-    if ($err.Result -or $p.ExitCode -ne $Code) { throw "結束碼 $($p.ExitCode) $($err.Result)" }
+    $actual = [long]$p.ExitCode -band 4294967295L
+    if ($actual -ne $Code -or $err.Result -cne "EXIT=$Code`n") { throw "預期 $Code，收到 $actual 及 [$($err.Result)]" }
 }
 
 # 任何不合法啟動資料皆不得交由主程式執行。
@@ -224,7 +228,9 @@ function Test-Reject([string]$Name, [byte[]]$Packet) {
         $inputStream.Write($Packet)
         $inputStream.Close()
         if (!$p.WaitForExit($deadline) -or !$err.Wait($deadline) -or !$out.Wait($deadline)) { throw '退出逾時' }
-        if (!$p.ExitCode -or $out.Result -or $err.Result -notmatch '[一-龥]') { throw "拒絕失敗 $($err.Result)" }
+        if (!$p.ExitCode -or $out.Result -or $err.Result -notmatch '[一-龥]' -or $err.Result.Contains('EXIT=')) {
+            throw "拒絕失敗 $($err.Result)"
+        }
     }
 }
 
@@ -279,7 +285,8 @@ function Test-Family([string]$Mode) {
             $p.StandardOutput.BaseStream.Close()
             $inputStream.WriteByte(10)
             $inputStream.Flush()
-            if (!$p.WaitForExit($deadline) -or !$err.Wait($deadline) -or !$p.ExitCode -or !$err.Result) {
+            if (!$p.WaitForExit($deadline) -or !$err.Wait($deadline) -or !$p.ExitCode -or
+                $err.Result -notmatch '[一-龥]' -or $err.Result.Contains('EXIT=')) {
                 throw '輸出中斷未報錯'
             }
         } else {
@@ -368,6 +375,13 @@ function Test-Communication {
 Install-Runner
 New-RunProject
 Test-Invalid
+foreach ($value in 0,1,255,256,3221225477L,4294967295L) {
+    Test-Program "完整結束碼 $value" {
+        $inputStream.Write((New-PythonPacket 'exit' @("$value")))
+        $inputStream.Flush()
+        Assert-Result $value
+    }
+}
 foreach ($mode in 'abort','orphan') { Test-InterruptedWrite $mode }
 Test-Communication
 foreach ($mode in 'normal','stop','disconnect') { Test-Family $mode }

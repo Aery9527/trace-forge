@@ -5,6 +5,7 @@ param(
     [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [string]$Go = $env:TRACEFORGE_GO,
     [switch]$ToolWindow,
     [switch]$Empty,
     [switch]$View,
@@ -23,9 +24,20 @@ $lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
 $emacs = Join-Path $EmacsHome 'bin/emacs.exe'
 $suite = 'run-console'
 $units = @()
+# 測試依預設安裝位置或 Scoop 接合點選取本機 Go，不從 PATH 搜尋。
+function Get-TestGo {
+    $standard = "$env:ProgramFiles/Go/bin/go.exe"
+    if ($Go) { return $Go }
+    if (Test-Path -LiteralPath $standard) { return $standard }
+    $current = Get-Item -LiteralPath "$env:USERPROFILE/scoop/apps/go/current"
+    return Join-Path $current.ResolveLinkTarget($true).FullName 'bin/go.exe'
+}
+
 if ($ToolWindow) {
+    $Go = Get-TestGo
+    if (![IO.Path]::IsPathFullyQualified($Go) -or ![IO.File]::Exists($Go)) { throw '需要 Go 完整路徑' }
     $suite = 'run'
-    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-console'
+    $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-console'
 } elseif ($Empty -or $View) {
     $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
     $units = 'actions','appearance','run-console'
@@ -58,6 +70,13 @@ function New-TestEmacs {
              'PROCESSOR_ARCHITECTURE','PATHEXT','OS','USERNAME') { $envs[$key] = [Environment]::GetEnvironmentVariable($key) }
     foreach ($key in 'USERPROFILE','HOME','APPDATA','LOCALAPPDATA','TEMP','TMP') { $envs[$key] = $init }
     $envs['PATH'] = "$PSHOME;$env:SystemRoot\System32;$env:SystemRoot"
+    if ($ToolWindow) {
+        $envs['TRACEFORGE_GO'] = $Go
+        $envs['GOCACHE'] = "$lab/go-cache"
+        $envs['GOPATH'] = "$lab/go-path"
+        $envs['GOMODCACHE'] = "$lab/go-modules"
+        $envs['GOTMPDIR'] = [IO.Directory]::CreateDirectory("$lab/go-temp").FullName
+    }
     $envs['TF_PYTHON'] = $Python
     $envs['PYTHONNOUSERSITE'] = '1'
     foreach ($key in 'ROOT','FILE','NO_PLUGINS','NO_LSP') { $envs["TRACEFORGE_$key"] = '測試' }

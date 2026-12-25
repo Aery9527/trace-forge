@@ -126,6 +126,8 @@ flowchart LR
     UI -->|輸入| Action["action.#lt;context#gt;"]
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|受信任專案手動執行| Run[Run 工具窗]
+    Run -->|要求套件執行設定| GoRun[Go 執行設定]
+    GoRun -->|建置、執行與清理| Run
     Run -->|要求執行設定| PyRun[Python 執行設定]
     PyRun -->|工具與引數| Run
     Run -->|執行或停止| RunConsole[執行主控台]

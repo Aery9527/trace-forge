@@ -10,6 +10,7 @@
 (defvar traceforge-run-directory nil "工作台提供的 Lisp 原始碼目錄。")
 (defvar traceforge-run-mode)
 (declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
+(declare-function traceforge-run-go-configuration "traceforge-run-go" (root file))
 (declare-function traceforge-run-python-configuration "traceforge-run-python" (root file))
 (declare-function traceforge-run-console-prepare "traceforge-run-console" (config source))
 (declare-function traceforge-run-console-start "traceforge-run-console" (request callback))
@@ -23,6 +24,8 @@
 (defvar traceforge-run--registered nil "本模式已登記的動作，最後登記者在前。")
 (defvar traceforge-run--buffer nil "目前的執行分頁或操作提示。")
 (defvar traceforge-run--file nil "目前分頁的檔案，空窗時為 nil。")
+(defvar-local traceforge-run--name nil "這個執行分頁的完整名稱。")
+(defvar-local traceforge-run--cleanup nil "這個執行分頁在程序停止後須呼叫的清理函式。")
 (defvar traceforge-run--last nil "本次信任期間上次成功啟動的檔案。")
 (defvar traceforge-run--token nil "執行記憶所屬的信任期間。")
 (defvar traceforge-run--pending nil "確認後要繼續的操作。")
@@ -97,8 +100,16 @@
         (funcall action)
       ((error quit) (message "無法繼續執行。%s" (error-message-string err))))))
 
+(defun traceforge-run--clean ()
+  "程序停止後釋放本分頁的產物，重複通知不重複清理。"
+  (when-let* ((cleanup traceforge-run--cleanup))
+    (setq traceforge-run--cleanup nil)
+    (funcall cleanup)))
+
 (defun traceforge-run--ended (owner)
-  "只更新 OWNER 所屬分頁。確認期間自行結束則撤回詢問並安排續行。"
+  "清理通知所屬的 OWNER，只為目前分頁更新介面及安排續行。"
+  (when (buffer-live-p owner)
+    (with-current-buffer owner (traceforge-run--clean)))
   (when (and (eq owner traceforge-run--buffer) (buffer-live-p owner))
     (with-current-buffer owner (traceforge-run-view-refresh))
     (when-let* ((action traceforge-run--pending))
@@ -117,14 +128,25 @@
   "將 NAME 限制在確認窗的可用欄數內。"
   (truncate-string-to-width name traceforge-run--label-width nil nil "…"))
 
+(defun traceforge-run--item (file)
+  "以套件目錄或腳本完整路徑識別 FILE 的執行項目。"
+  (if (string-suffix-p ".go" file) (file-name-directory file) file))
+
+(defun traceforge-run--relative (file)
+  "在同名項目間用專案相對路徑識別 FILE。"
+  (let* ((item (traceforge-run--item file))
+         (path (file-relative-name item (traceforge-workbench-root))))
+    (if (directory-name-p item)
+        (concat "go build " (directory-file-name path))
+      path)))
+
 (defun traceforge-run--names (target)
-  "回傳目前執行與 TARGET 的簡短名稱，截短時保留相異段。"
-  (let* ((current traceforge-run--file)
-         (old (file-name-base current))
-         (new (and target (file-name-base target))))
+  "取得目前分頁及 TARGET 的簡短名稱。TARGET 為檔案與名稱配對，未替換時為 nil。"
+  (let ((old (buffer-local-value 'traceforge-run--name traceforge-run--buffer))
+        (new (cdr target)))
     (when (and target (string-equal-ignore-case old new))
-      (setq old (file-relative-name current (traceforge-workbench-root))
-            new (file-relative-name target (traceforge-workbench-root))))
+      (setq old (traceforge-run--relative traceforge-run--file)
+            new (traceforge-run--relative (car target))))
     (when (and new (string-equal-ignore-case (traceforge-run--short old) (traceforge-run--short new)))
       (let* ((diff (compare-strings old nil nil new nil nil t))
              (offset (if (integerp diff) (max 0 (- (abs diff) 4)) 0)))
@@ -164,6 +186,7 @@
     (traceforge-run--cancel)
     (with-current-buffer traceforge-run--buffer
       (traceforge-run-console-stop)
+      (traceforge-run--clean)
       (traceforge-run-view-refresh))))
 
 (defun traceforge-run--notify (event)
@@ -199,31 +222,61 @@
 
 (defun traceforge-run--configuration (root file)
   "取得 ROOT 內 FILE 的執行設定。"
-  (unless (and (stringp file) (string-suffix-p ".py" file t))
-    (user-error "請在編輯區開啟專案內的 Python 檔案"))
-  (traceforge-run--load 'traceforge-run-python 'traceforge-run-python-configuration)
-  (traceforge-run-python-configuration root file))
+  (cond
+   ((and (stringp file) (string-suffix-p ".py" file t))
+    (traceforge-run--load 'traceforge-run-python 'traceforge-run-python-configuration)
+    (plist-put (traceforge-run-python-configuration root file) :name (file-name-base file)))
+   ((and (stringp file) (string-suffix-p ".go" file))
+    (traceforge-run--load 'traceforge-run-go 'traceforge-run-go-configuration)
+    (traceforge-run-go-configuration root file))
+   (t (user-error "請在編輯區開啟專案內的 Python 或 Go 檔案"))))
+
+(defun traceforge-run--release (config)
+  "釋放尚未交由分頁管理的 CONFIG。"
+  (when-let* ((cleanup (plist-get config :cleanup)))
+    (funcall cleanup)))
+
+(defun traceforge-run--target (root file)
+  "預檢 ROOT 內的 FILE，只保留檔案和顯示名稱。"
+  (let ((config (traceforge-run--configuration root file)))
+    (unwind-protect
+        (cons file (plist-get config :name))
+      (traceforge-run--release config))))
 
 (defun traceforge-run--prepare (root token file)
   "儲存全部檔案，確認 ROOT、TOKEN 仍有效後為 FILE 準備啟動資料。"
   (traceforge-run--authorize root token)
   (traceforge-editing-save-all)
   (traceforge-run--authorize root token)
-  (let ((config (traceforge-run--configuration root file)))
-    (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p)
-    (traceforge-run--load 'traceforge-run-view 'traceforge-run-view-empty)
-    (prog1 (traceforge-run-console-prepare config traceforge-run-directory)
-      (traceforge-run--authorize root token))))
+  (let ((config (traceforge-run--configuration root file)) request)
+    (unwind-protect
+        (progn
+          (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p)
+          (traceforge-run--load 'traceforge-run-view 'traceforge-run-view-empty)
+          (let ((console (traceforge-run-console-prepare config traceforge-run-directory)))
+            (traceforge-run--authorize root token)
+            (setq request (list :console console :name (plist-get config :name)
+                                :cleanup (plist-get config :cleanup)))))
+      (unless request (traceforge-run--release config)))))
+
+(defun traceforge-run--attach (request)
+  "在目前分頁啟動 REQUEST，主控台建立後由分頁負責清理。"
+  (let ((owner (current-buffer)))
+    (traceforge-run-console-start (plist-get request :console)
+                                  (lambda (_code _reason) (traceforge-run--ended owner)))
+    (setq traceforge-run--name (plist-get request :name)
+          traceforge-run--cleanup (plist-get request :cleanup))
+    (plist-put request :cleanup nil)
+    (add-hook 'kill-buffer-hook #'traceforge-run--clean 90 t)
+    (traceforge-run-view-attach traceforge-run--name #'traceforge-run--notify)
+    (add-hook 'kill-buffer-hook #'traceforge-run--killed nil t)))
 
 (defun traceforge-run--open (request file token)
   "以 REQUEST 建立 FILE 的主控台，成功顯示後才更新 TOKEN 和執行記憶。"
-  (let ((old traceforge-run--buffer) (next (generate-new-buffer " *Run: Python*")))
+  (let ((old traceforge-run--buffer) (next (generate-new-buffer (format " *Run: %s*" (plist-get request :name)))))
     (unwind-protect
         (progn
-          (with-current-buffer next
-            (traceforge-run-console-start request (lambda (_code _reason) (traceforge-run--ended next)))
-            (traceforge-run-view-attach (file-name-base file) #'traceforge-run--notify)
-            (add-hook 'kill-buffer-hook #'traceforge-run--killed nil t))
+          (with-current-buffer next (traceforge-run--attach request))
           (traceforge-workbench-show-bottom traceforge-run--id next)
           (traceforge-run--authorize (traceforge-workbench-root) token)
           (setq traceforge-run--buffer next traceforge-run--file file
@@ -243,13 +296,15 @@
   (let* ((traceforge-run--busy t)
          (origin (selected-window))
          (request (traceforge-run--prepare root token file)))
-    (traceforge-run-stop)
     (unwind-protect
         (condition-case err
-            (traceforge-run--open request file token)
+            (progn
+              (traceforge-run-stop)
+              (traceforge-run--open request file token))
           ((error quit)
            (traceforge-run--restore token)
            (signal (car err) (cdr err))))
+      (traceforge-run--release request)
       (if (window-live-p origin)
           (select-window origin)
         (when (traceforge-workbench-editor-window) (traceforge-workbench-focus))))))
@@ -261,11 +316,12 @@
            (root (traceforge-workbench-root)) (token (traceforge-trust-ui-session))
            (launch (lambda () (traceforge-run--launch root token file))))
       (traceforge-run--authorize root token)
-      (traceforge-run--configuration root file)
-      (if (and (not rerun) (traceforge-run--running))
-          (traceforge-run--ask (if (string-equal-ignore-case traceforge-run--file file) 'same 'replace)
-                               file launch)
-        (funcall launch)))))
+      (let ((target (traceforge-run--target root file)))
+        (if (and (not rerun) (traceforge-run--running))
+            (let ((same (string-equal-ignore-case (traceforge-run--item traceforge-run--file)
+                                                  (traceforge-run--item file))))
+              (traceforge-run--ask (if same 'same 'replace) target launch))
+          (funcall launch))))))
 
 (defun traceforge-run--current ()
   "取得中央編輯區的檔案名稱，無檔案時為 nil。"

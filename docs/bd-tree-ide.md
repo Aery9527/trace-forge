@@ -24,6 +24,7 @@
     - [語言服務安裝流程](../scripts/sd-leaf-tool-install.md): 從指定來源下載並核對封裝，只發布完整的工具目錄。
     - [Python 語言服務安裝](../scripts/sd-leaf-basedpyright-install.md): 安裝與核對 TraceForge 專用的 basedpyright。
     - [Java 語言服務安裝](../scripts/sd-leaf-jdtls-install.md): 安裝與核對 TraceForge 專用的 Eclipse JDT LS。
+    - [終端畫面套件安裝](../scripts/sd-leaf-eat-install.md): 在工作台外安裝指定版本的 eat。
     - [Go 編輯](../lisp/sd-leaf-go.md): 為 Go 程式與模組定義提供本機編輯模式。
     - [語言工作區檢查](../lisp/sd-leaf-workspace.md): 核對信任範圍、Windows 路徑和各語言的工作區查詢結果。
     - [Eglot 連線](../lisp/sd-leaf-service.md): 依語言和工作區管理已核准的文件、連線與診斷。
@@ -57,6 +58,7 @@
     - [Java 匯入檢查](../lisp/sd-leaf-imports-java.md): 核對整理前後的匯入與正文，攔下可能仍在使用的匯入遭移除的建議。
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點與變數。
+    - [終端工作階段](../lisp/sd-leaf-terminal-session.md) (planned): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md) (planned): 在受信任專案手動開啟互動式終端，管理畫面、焦點與工作階段。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
@@ -115,8 +117,11 @@ flowchart LR
     UI -->|輸入| Action["action.#lt;context#gt;"]
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|受信任專案手動開啟| Terminal[終端機工具窗]
-    Terminal -->|啟動、輸入與調整尺寸| Console[本機終端連線]
-    Console -->|輸出與結束通知| Terminal
+    Terminal -->|開啟及操作| Session[終端工作階段]
+    Session -->|按需使用已安裝的套件| Display[終端畫面]
+    Session -->|啟動、輸入與調整尺寸| Console[本機終端連線]
+    Console -->|輸出與結束通知| Session
+    Session -->|畫面與結束通知| Terminal
     Terminal -->|顯示或收合| UI
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI

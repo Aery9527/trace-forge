@@ -975,7 +975,7 @@ pwsh -NoProfile -File .\tests\launch.ps1
 
 ```powershell
 $env:TRACEFORGE_SHELL = Join-Path $PSHOME 'pwsh.exe'
-foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'java-coverage', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'java-coverage', 'rename', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -1020,9 +1020,10 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [背景目標準備](lisp/sd-leaf-edit-targets.md) 在工作台背景開啟文件，核對同一服務並清理暫開分頁。[測試](tests/edit-targets.el) 涵蓋分批準備、逾時、取消與保留草稿。
 - [語言服務編輯](lisp/sd-leaf-workspace-edit.md) 依分頁快照決定是否重查修改建議，在記憶體中整批套用。[測試](tests/workspace-edit.el) 涵蓋跨檔修改、失效、取消和復原。
 - [純 Java 來源目錄涵蓋](lisp/sd-leaf-java-coverage.md) 在改名前搜尋含舊名稱的文件，必要時讓服務在背景辨認其他來源目錄。[測試](tests/java-coverage.el) 涵蓋多個來源目錄、未儲存分頁、搜尋不完整及中止清理。
+- [符號重新命名](lisp/sd-leaf-rename.md) 提供原地名稱欄與整批套用流程。[測試](tests/rename.el) 核對連續按鍵、焦點、取消與修改。目前尚未接入工作台動作。尚待實機目視確認深淺主題的邊框與裁切、欄位加寬是否閃動，以及實體鍵盤注音選字的 Enter 是否會誤送改名。輸入期間不會同步預覽其他用法。沒有候選名稱、預覽與衝突選項，不額外更新註解或字串。需要同時改檔名的 Java 公開類別會遭拒。純 Java 在核對來源目錄時可能取代快速文件查詢。三個來源目錄、四份文件的隔離樣本中，從開始核對到套用完成首次約 10.8 秒，其中約 7.8 秒用於核對目錄。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [語言服務自動啟動](lisp/sd-leaf-lsp.md) 已通過 [137 項測試](tests/lsp.el)。已連線的來源分頁可要求核對指定背景分頁是否由同一服務接管。第一次需要服務時會分次載入相依套件。切換分頁後等候 0.2 秒，優先檢查目前的 Go、Python 或 Java 分頁，再相隔 0.5 秒逐一檢查未儲存的其他支援分頁。本視窗信任狀態或位置記錄變更時立即停止服務，再依新選擇重新檢查。其他視窗的變更不保證即時生效。
-- [編輯路徑檢查](lisp/sd-leaf-edit-paths.md)每批最多核對 32 份文件，遇到接合點、硬連結或遺失檔案時拒絕整批。尚未接入重新命名。實測 32 檔、編碼後 29,940 字元的清單通過路徑檢查，但本機 Emacs 31.1 無法讀取其中一個完整路徑長 270 字元的檔案。背景開檔會再核對讀寫能力。
+- [編輯路徑檢查](lisp/sd-leaf-edit-paths.md)每批最多核對 32 份文件，遇到接合點、硬連結或遺失檔案時拒絕整批。重新命名經背景目標準備及語言服務編輯核對路徑。實測 32 檔、編碼後 29,940 字元的清單通過路徑檢查，但本機 Emacs 31.1 無法讀取其中一個完整路徑長 270 字元的檔案。背景開檔會再核對讀寫能力。
 - [工作區檢查](lisp/sd-leaf-workspace.md)可在文件忙碌時保留既有檢查，並讓呼叫端只取消自己的要求。[測試](tests/workspace.el)涵蓋忙碌、重試和跨分頁取消。
 - [共用服務](lisp/sd-leaf-service.md)按語言與工作區管理 Eglot 連線。[服務測試](tests/service.el)核對同一目錄的兩種語言分別取得已核准的工具，信任結束後不再提供工具資料。
 - [Python 工作區](lisp/sd-leaf-python-workspace.md)與 [Python 服務](lisp/sd-leaf-python-lsp.md)按需載入。[工作區測試](tests/python-workspace.el)核對設定檔、套件目錄、版本與工具路徑。[服務測試](tests/python-lsp.el)核對環境、設定回覆、診斷與共用連線。

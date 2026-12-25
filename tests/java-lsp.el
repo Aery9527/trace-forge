@@ -2563,6 +2563,244 @@
       (let ((process-environment tf-jl-env))
         (should-not (getenv "JAVA_TOOL_OPTIONS"))))))
 
+(defconst tf-jl-marker "Updating project configurations..." "JDT LS 1.61.0 更新訊息。")
+(defconst tf-jl-updating "同步中" "等待同步完成的提示。")
+(defconst tf-jl-restart "重開工作台" "無法區分同步輪次時的復原方式。")
+
+(defun tf-jl-context-reason (part)
+  "只接受包含 PART 的建置阻擋原因。"
+  (let ((value (traceforge-java-lsp-maven-context)))
+    (should (stringp value))
+    (should (string-search part value))))
+
+(defun tf-jl-marker (server)
+  "交付 SERVER 開始更新的通知。"
+  (eglot-handle-notification server 'language/status :type "Message" :message tf-jl-marker))
+
+(defun tf-jl-finish (server root)
+  "向 SERVER 交付完整同步訊號和 ROOT 來源核對結果。"
+  (tf-jl-marker server)
+  (tf-jl-signal server tf-jl-status)
+  (tf-jl-answer (tf-jl-sources root)))
+
+(ert-deftest tf-jl-context-initial ()
+  "首次就緒與歸屬缺一不可。查詢不改變文件、焦點、連線、封包或通知次數。"
+  (tf-jl-maven
+    (should-not (traceforge-java-lsp-maven-context))
+    (let ((server (tf-jl-connect)))
+      (tf-jl-context-reason tf-jl-loading)
+      (tf-jl-signal server tf-jl-started)
+      (tf-jl-context-reason tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (let* ((window (selected-window)) (events tf-jl-events)
+             (info (traceforge-java-lsp-maven-context)))
+        (should (eq first (current-buffer)))
+        (should (eq window (selected-window)))
+        (should (eq server (plist-get info :server)))
+        (should (plist-get info :round))
+        (should (eq item (plist-get info :option)))
+        (should (equal root (plist-get info :root)))
+        (should (equal java (plist-get info :java)))
+        (should-not (eq info (traceforge-java-lsp-maven-context)))
+        (should (equal info (traceforge-java-lsp-maven-context)))
+        (should (= events tf-jl-events))
+        (should (= 1 (length tf-jl-queries)))
+        (should-not tf-jl-updates)))))
+
+(ert-deftest tf-jl-context-plain ()
+  "已連線的純 Java 文件沒有 Maven 建置資料。"
+  (tf-jl
+    (tf-jl-ready)
+    (should-not (traceforge-java-lsp-maven-context))))
+
+(ert-deftest tf-jl-context-gradle ()
+  "通過 Gradle 歸屬檢查的文件也沒有 Maven 建置資料。"
+  (tf-jl-gradle
+    (tf-jl-g-loaded root)
+    (should-not (traceforge-java-lsp-maven-context))))
+
+(ert-deftest tf-jl-context-invalid ()
+  "撤銷許可、文件改名或服務停止後不能沿用舊歸屬。"
+  (tf-jl-maven
+    (tf-jl-loaded root)
+    (let ((buffer-file-name (expand-file-name tf-jl-peer root)))
+      (should-not (traceforge-java-lsp-maven-context)))
+    (setq permit nil)
+    (tf-jl-context-reason "許可")
+    (traceforge-java-lsp-stop)
+    (should-not (traceforge-java-lsp-maven-context))))
+
+(ert-deftest tf-jl-context-recheck ()
+  "重查與等待歸屬時不交付建置資料，完成後必須換輪。"
+  (tf-jl-maven
+    (let* ((server (tf-jl-loaded root))
+           (round (plist-get (traceforge-java-lsp-maven-context) :round)) deliver)
+      (cl-letf (((symbol-function 'traceforge-java-workspace-check)
+                 (lambda (callback) (setq deliver callback))))
+        (traceforge-java-lsp-maven-reload)
+        (tf-jl-context-reason "核對")
+        (funcall deliver tf-jl-check nil))
+      (tf-jl-context-reason tf-jl-updating)
+      (tf-jl-marker server)
+      (eglot-handle-notification server 'language/status :type tf-jl-status :message "WARNING")
+      (tf-jl-context-reason tf-jl-loading)
+      (tf-jl-answer (tf-jl-sources root))
+      (let ((info (traceforge-java-lsp-maven-context)))
+        (should (eq server (plist-get info :server)))
+        (should-not (eq round (plist-get info :round)))))))
+
+(ert-deftest tf-jl-context-diagnostics ()
+  "POM 診斷提前恢復一般查詢，完成通知的監聽者已能看到新狀態。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) seen)
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-marker server)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-answer (tf-jl-sources root))
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-context-reason tf-jl-updating)
+      (let ((traceforge-java-lsp-state-hook
+             (list (lambda () (with-current-buffer first
+                                (push (traceforge-java-lsp-maven-context) seen))))))
+        (tf-jl-signal server tf-jl-status)
+        (should (equal tf-jl-loading (car seen)))
+        (tf-jl-answer (tf-jl-sources root))
+        (should (eq server (plist-get (car seen) :server)))))))
+
+(ert-deftest tf-jl-context-order ()
+  "缺少正確更新訊息、順序相反或不完整的狀態均不得放行。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (traceforge-java-lsp-maven-reload)
+      (eglot-handle-notification server 'language/status :type "Message" :message (concat tf-jl-marker " "))
+      (eglot-handle-notification server 'language/status :type "Started" :message tf-jl-marker)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-sources root))
+      (tf-jl-marker server)
+      (tf-jl-context-reason tf-jl-updating)
+      (dolist (value '("ERROR" "OK " "WARNING..." nil))
+        (eglot-handle-notification server 'language/status :type tf-jl-status :message value)
+        (tf-jl-answer (tf-jl-sources root))
+        (tf-jl-context-reason tf-jl-updating))
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-sources repo))
+      (tf-jl-context-reason tf-jl-outside))))
+
+(ert-deftest tf-jl-context-retry ()
+  "通知未送出，遲到訊號無效，再次送出後可恢復。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (cl-letf (((symbol-function 'jsonrpc-notify) (lambda (&rest _) (error "未送出"))))
+        (traceforge-java-lsp-maven-reload))
+      (tf-jl-context-reason "失敗")
+      (tf-jl-finish server root)
+      (tf-jl-context-reason "失敗")
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-finish server root)
+      (should (eq server (plist-get (traceforge-java-lsp-maven-context) :server))))))
+
+(ert-deftest tf-jl-context-overlap ()
+  "兩輪同步重疊時，收到兩組完整通知也要重開服務。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-marker server)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-answer (tf-jl-sources root))
+      (traceforge-java-lsp-maven-reload)
+      (dotimes (_ 2)
+        (tf-jl-finish server root)
+        (should (eq server (traceforge-java-lsp-server)))
+        (tf-jl-context-reason tf-jl-restart))
+      (traceforge-java-lsp-stop)
+      (setq tf-jl-queries nil)
+      (let ((next (tf-jl-loaded root)))
+        (should-not (eq next server))
+        (should (eq next (plist-get (traceforge-java-lsp-maven-context) :server)))))))
+
+(ert-deftest tf-jl-context-timeout ()
+  "一般查詢提早恢復後仍限制等待時間，逾時後的通知和下次同步都不能放行。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)) (traceforge-java-lsp--import-timeout 0.1))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-error-pom server root nil)
+      (tf-jl-answer (tf-jl-sources root))
+      (tf-jl-until (lambda () (string-search "逾時" (traceforge-java-lsp-maven-context))))
+      (tf-jl-finish server root)
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-context-reason tf-jl-restart)
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-finish server root)
+      (tf-jl-context-reason tf-jl-restart))))
+
+(ert-deftest tf-jl-context-timers ()
+  "完成後解除計時，切換模式不影響同一服務的其他文件，停止後取消待處理的計時器。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (should (plist-get (traceforge-java-lsp-maven-context) :round))
+      (traceforge-java-lsp-maven-reload)
+      (let ((timer (oref server maven-timer)))
+        (should (memq timer timer-list))
+        (tf-jl-finish server root)
+        (should-not (memq timer timer-list)))
+      (setq second (tf-jl-open root tf-jl-peer))
+      (tf-jl-connect)
+      (tf-jl-answer (tf-jl-sources root))
+      (traceforge-java-lsp-maven-reload)
+      (let ((timer (oref server maven-timer)))
+        (fundamental-mode)
+        (should-not (traceforge-java-lsp-maven-context))
+        (with-current-buffer first (tf-jl-context-reason tf-jl-updating))
+        (should (memq timer timer-list))
+        (traceforge-java-lsp-stop)
+        (should-not (memq timer timer-list))))))
+
+(ert-deftest tf-jl-context-stale-timer ()
+  "改名後舊計時器即使觸發，也不得影響後續的新服務或發出通知。"
+  (tf-jl-maven
+    (let ((server (tf-jl-loaded root)))
+      (should (plist-get (traceforge-java-lsp-maven-context) :round))
+      (traceforge-java-lsp-maven-reload)
+      (let* ((timer (oref server maven-timer))
+             (action (timer--function timer))
+             (args (timer--args timer)))
+        (run-hooks 'after-set-visited-file-name-hook)
+        (should-not (jsonrpc-running-p server))
+        (setq tf-jl-queries nil)
+        (tf-jl-loaded root)
+        (let ((info (traceforge-java-lsp-maven-context)) (events tf-jl-events))
+          (apply action args)
+          (should (= events tf-jl-events))
+          (should (equal info (traceforge-java-lsp-maven-context))))))))
+
+(ert-deftest tf-jl-context-late-ready ()
+  "初次就緒遲到仍能確認歸屬，接著可正常同步並更新輪次。"
+  (tf-jl-maven
+    (let ((traceforge-java-lsp--import-timeout 0.1) server)
+      (setq server (tf-jl-connect))
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-maven-status) ""))))
+      (tf-jl-context-reason tf-jl-unknown)
+      (tf-jl-signal server tf-jl-started)
+      (tf-jl-answer (tf-jl-sources root))
+      (let ((round (plist-get (traceforge-java-lsp-maven-context) :round)))
+        (should round)
+        (traceforge-java-lsp-maven-reload)
+        (tf-jl-finish server root)
+        (let ((info (traceforge-java-lsp-maven-context)))
+          (should (eq server (plist-get info :server)))
+          (should-not (eq round (plist-get info :round))))))))
+
+(ert-deftest tf-jl-context-initial-overlap ()
+  "初次匯入逾時後先手動同步，未完成的初次匯入與新要求無法區分。"
+  (tf-jl-maven
+    (let* ((traceforge-java-lsp--import-timeout 0.1)
+           (server (tf-jl-connect)))
+      (tf-jl-until (lambda () (string-search tf-jl-unknown (or (traceforge-java-lsp-maven-status) ""))))
+      (traceforge-java-lsp-maven-reload)
+      (tf-jl-finish server root)
+      (should (eq server (traceforge-java-lsp-server)))
+      (tf-jl-context-reason tf-jl-restart))))
+
 (defun tf-jl-run ()
   "在 Windows 原生視窗執行 Java 服務測試。"
   (prefer-coding-system 'utf-8)

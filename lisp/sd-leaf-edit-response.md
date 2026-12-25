@@ -30,7 +30,7 @@ flowchart LR
 
 ## 介面與資料
 
-- [回應驗證模組](traceforge-edit-response.el) (planned) 提供 `traceforge-edit-response-snapshot`，接收一個分頁。呼叫端在每輪查詢成功送出後、接收結果前，為已接管的分頁記錄緩衝區、完整檔名、文字修改序號及 Eglot 文件版本。版本變數未繫結或值為 nil 時記為 nil。Emacs 31.1 的 Eglot 以 -1 表示尚未開啟或已關閉文件，遇到負數版本時拒絕建立快照。
+- [回應驗證模組](traceforge-edit-response.el) 提供 `traceforge-edit-response-snapshot`，接收一個分頁。呼叫端在每輪查詢成功送出後、接收結果前，為已接管的分頁記錄緩衝區、完整檔名、文字修改序號及 Eglot 文件版本。版本變數未繫結或值為 nil 時記為 nil。Emacs 31.1 的 Eglot 以 -1 表示尚未開啟或已關閉文件，遇到負數版本時拒絕建立快照。
 - `traceforge-edit-response-parse` 接受原始回覆、來源文件 URI 和查詢交付的欄位移動函式。回傳依原順序排列的修改文件清單。以 `traceforge-edit-response-files` 取得其中的完整檔名。沒有修改時回傳空清單。
 - 接受 `WorkspaceEdit` 的 `changes` 或 `documentChanges`。前者是 URI 對修改向量的對照，後者是帶有 `textDocument` 和 `edits` 的文件修改向量。兩者不可同時有內容。最外層也可直接提供來源文件的 `TextEdit` 向量。只接受 `range` 與字串 `newText`。保留同一文件內修改的輸入順序。
 - 空回覆或空物件代表沒有修改。`changes`、`documentChanges` 與 `changeAnnotations` 的 nil 值視為沒有內容。拒絕非空註解、附帶命令、未知欄位、遺漏必要欄位、可見的重複鍵或錯誤型別。建立、改名、搬移及刪除檔案須另行指出目前只支援文字修改，不能只取回覆中的文字部分。

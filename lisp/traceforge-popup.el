@@ -114,15 +114,20 @@ ANCHOR 為實體像素表示的橫座標、上緣、下緣三項清單。"
 
 (defun traceforge-popup--dismiss ()
   "點擊主視窗先關閉一般彈窗，仍由原命令處理點擊。"
-  (when (mouse-event-p last-input-event)
-    ;; 頂欄按下時就能開窗，放開同一按鍵時不可立即關閉。
-    (let* ((target (posn-window (event-start last-input-event)))
-           (frame (if (windowp target) (window-frame target)
-                    (and (memq 'down (event-modifiers last-input-event)) target))))
-      (when (and (window-live-p traceforge-popup--origin)
-                 (eq frame (window-frame traceforge-popup--origin)))
-        (traceforge-popup-close traceforge-popup--frame)
-        (redisplay t)))))
+  ;; 先解析修飾鍵，讓 event-basic-type 也能辨認首次出現的側鍵連點與拖曳。
+  (let* ((event last-input-event)
+         (pointer (and (consp event) (consp (cadr event))))
+         (modifiers (and pointer (event-modifiers event)))
+         (side (and pointer (memq (event-basic-type event) '(mouse-4 mouse-5)))))
+    (when (or side (mouse-event-p event))
+      ;; 頂欄按下時就能開窗，放開同一按鍵時不可立即關閉。
+      (let* ((target (posn-window (event-start event)))
+             (frame (if (windowp target) (window-frame target)
+                      (and (or side (memq 'down modifiers)) target))))
+        (when (and (window-live-p traceforge-popup--origin)
+                   (eq frame (window-frame traceforge-popup--origin)))
+          (traceforge-popup-close traceforge-popup--frame)
+          (redisplay t))))))
 
 (defun traceforge-popup--switch (event)
   "處理從彈窗切換至其他視窗的 EVENT，保留欄位選取。"

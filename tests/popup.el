@@ -793,6 +793,68 @@
     (run-hooks 'pre-command-hook)
     this-command))
 
+(defun tf-popup-side-parent (kind)
+  "主視窗收到側鍵 KIND 時，原命令取得事件前彈窗須已關閉。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready))
+           (outside (tf-popup-pos origin))
+           (inside (tf-popup-pos (selected-window)))
+           (event (if (string-prefix-p "drag-" (symbol-name kind))
+                      (list kind outside inside)
+                    (list kind outside)))
+           (last-input-event event)
+           (this-command #'tf-popup-click))
+      (run-hooks 'pre-command-hook)
+      (should-not (frame-live-p frame))
+      (should (= calls 1))
+      (should (eq origin (selected-window)))
+      (should (eq event last-input-event))
+      (should (eq this-command #'tf-popup-click)))))
+
+(ert-deftest tf-popup-side-click ()
+  "單擊主視窗的側鍵 4 或 5，先關窗再執行命令。"
+  (dolist (kind '(mouse-4 mouse-5)) (tf-popup-side-parent kind)))
+
+(ert-deftest tf-popup-side-down ()
+  "按下側鍵即關窗。"
+  (dolist (kind '(down-mouse-4 down-mouse-5)) (tf-popup-side-parent kind)))
+
+(ert-deftest tf-popup-side-repeat ()
+  "在主視窗連點側鍵也會關窗。"
+  (dolist (kind '(double-mouse-4 triple-mouse-5)) (tf-popup-side-parent kind)))
+
+(ert-deftest tf-popup-side-drag ()
+  "從主視窗拖向彈窗時，依起點關窗。"
+  (dolist (kind '(drag-mouse-4 drag-mouse-5)) (tf-popup-side-parent kind)))
+
+(ert-deftest tf-popup-side-inside ()
+  "彈窗內的側鍵、向外拖曳及主視窗滾輪不觸發一般彈窗關閉。"
+  (tf-popup
+    (let* ((frame (tf-popup-ready)) (inside (tf-popup-pos (selected-window))) (outside (tf-popup-pos origin)))
+      (dolist (event (list (list 'mouse-4 inside) (list 'down-mouse-5 inside)
+                           (list 'drag-mouse-4 inside outside)
+                           (list 'wheel-up outside) (list 'wheel-down outside)))
+        (should (eq #'tf-popup-click (tf-popup-pre event #'tf-popup-click)))
+        (should (frame-live-p frame)))
+      (should (zerop calls)))))
+
+(ert-deftest tf-popup-side-keep ()
+  "保留編輯時仍攔截主視窗的側鍵點擊。"
+  (tf-popup-keep
+    (dolist (kind '(mouse-4 mouse-5))
+      (should (eq #'ignore (tf-popup-pre (list kind (tf-popup-pos origin)) #'tf-popup-click))))
+    (should (frame-live-p frame))
+    (should (zerop calls))))
+
+(ert-deftest tf-popup-side-modal ()
+  "強制回應時主視窗側鍵不關窗或觸發回應。"
+  (tf-popup-modal
+    (dolist (kind '(mouse-4 mouse-5))
+      (execute-kbd-macro (vector (list kind (tf-popup-pos origin)))))
+    (should-not tf-popup-answers)
+    (should (frame-live-p frame))
+    (should (zerop calls))))
+
 (ert-deftest tf-popup-keep-invalid ()
   "拒絕非布林開關及保留與強制回應並用。"
   (tf-popup

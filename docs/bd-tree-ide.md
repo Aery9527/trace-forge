@@ -157,7 +157,7 @@ flowchart LR
     RunConsole -.->|顯示前的輸出片段| Run
     Run -.->|要求測試設定| TestGo[Go 測試設定]
     TestGo -->|取得套件目錄、Go 工具與建置環境| GoRun
-    TestGo -.->|測試名稱、執行與清理資料| Run
+    TestGo -.->|測試名稱、來源位置、執行與清理資料| Run
     Run -.->|轉送顯示前的輸出及結束狀態| Events[Go 測試事件]
     Events -.->|結算狀態| Run
     Run -.->|測試分頁、事件狀態與更新通知| Tests[測試結果樹]

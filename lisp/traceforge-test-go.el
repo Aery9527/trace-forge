@@ -32,7 +32,7 @@
         name))))
 
 (defun traceforge-test-go--scan ()
-  "掃描完整分頁，回傳游標所在測試名稱與依宣告順序排列的全檔名稱。"
+  "掃描完整分頁，回傳游標所在測試名稱與依宣告順序排列的名稱及起點配對。"
   (save-match-data
     (save-excursion
       (save-restriction
@@ -42,7 +42,7 @@
           (while (re-search-forward "\\_<func\\_>" nil t)
             (let* ((start (match-beginning 0))
                    (name (traceforge-test-go--declaration start)))
-              (when name (push name names))
+              (when name (push (cons name start) names))
               (when (and name (<= start cursor) (< cursor (point))) (setq selected name))))
           (unless names (user-error "此檔案沒有可執行的 Go 測試"))
           (cons selected (nreverse names)))))))
@@ -66,28 +66,41 @@
   (traceforge-test-go--mode)
   (list :file (traceforge-test-go--file buffer-file-name) :test (car (traceforge-test-go--scan))))
 
-(defun traceforge-test-go--current (file)
-  "確認 FILE 仍在已儲存的原始分頁中，依目前宣告重新列舉名稱。"
+(defun traceforge-test-go-position (full-name)
+  "在目前測試檔定位 FULL-NAME 的唯一頂層測試，回傳 func 的起點。"
+  (save-match-data
+    (traceforge-test-go--mode)
+    (traceforge-test-go--file buffer-file-name)
+    (unless (and (stringp full-name) (not (string-empty-p full-name)))
+      (user-error "請選擇要定位的測試"))
+    (let* ((name (substring full-name 0 (string-search "/" full-name)))
+           (entries (cdr (traceforge-test-go--scan)))
+           (matches (seq-filter (lambda (entry) (equal name (car entry))) entries)))
+      (unless (length= matches 1) (user-error "目前檔案中找不到唯一的同名測試"))
+      (cdar matches))))
+
+(defun traceforge-test-go--current (file preview)
+  "依 FILE 目前的宣告列舉名稱，只有預檢 PREVIEW 可略過儲存和磁碟時間核對。"
   (let ((buffer (get-file-buffer file)))
     (unless buffer (user-error "請先開啟測試檔案 %s" file))
     (with-current-buffer buffer
       (traceforge-test-go--mode)
-      (when (buffer-modified-p) (user-error "請先儲存測試檔案 %s" file))
-      (unless (verify-visited-file-modtime buffer) (user-error "磁碟上的測試檔案已變更 %s" file))
-      (cdr (traceforge-test-go--scan)))))
+      (unless preview
+        (when (buffer-modified-p) (user-error "請先儲存測試檔案 %s" file))
+        (unless (verify-visited-file-modtime buffer) (user-error "磁碟上的測試檔案已變更 %s" file)))
+      (mapcar #'car (cdr (traceforge-test-go--scan))))))
 
 (defconst traceforge-test-go--limit 30000 "名稱篩選條件的 UTF-8 位元組上限。")
 
-(defun traceforge-test-go--pattern (file test)
-  "核對 FILE 仍包含 TEST 並建立完整名稱樣式。TEST 為 nil 時列出全檔測試。"
-  (let ((names (traceforge-test-go--current file)))
-    (when test
-      (unless (member test names) (user-error "檔案已不含測試 %s" test))
-      (setq names (list test)))
-    (let ((pattern (concat "^" (string-join names "$|^") "$")))
-      (when (> (string-bytes (encode-coding-string pattern 'utf-8-unix)) traceforge-test-go--limit)
-        (user-error "Go 測試名稱樣式過長，請在單項測試內執行"))
-      pattern)))
+(defun traceforge-test-go--pattern (names test)
+  "核對 NAMES 仍包含 TEST 並建立完整名稱樣式。TEST 為 nil 時列出全檔測試。"
+  (when test
+    (unless (member test names) (user-error "檔案已不含測試 %s" test))
+    (setq names (list test)))
+  (let ((pattern (concat "^" (string-join names "$|^") "$")))
+    (when (> (string-bytes (encode-coding-string pattern 'utf-8-unix)) traceforge-test-go--limit)
+      (user-error "Go 測試名稱樣式過長，請在單項測試內執行"))
+    pattern))
 
 (defvar traceforge-test-go--directory nil "工作階段專用的 Go 測試暫存目錄。")
 (defvar traceforge-test-go--pending nil "先前清理時遇到檔案錯誤的執行目錄。")
@@ -152,27 +165,32 @@
     (add-hook 'kill-emacs-hook #'traceforge-test-go--exit 95))
   (make-temp-file (expand-file-name "run-" traceforge-test-go--directory) t))
 
-(defun traceforge-test-go--configuration (root choice)
-  "先重新核對 ROOT 的選擇 CHOICE 和工具，再準備測試環境。"
-  (let* ((file (traceforge-test-go--file (plist-get choice :file)))
-         (test (plist-get choice :test))
-         (pattern (traceforge-test-go--pattern file test))
-         (context (traceforge-run-go-context root file))
-         (dir (directory-file-name (plist-get context :directory)))
-         (name (if test (concat test " in " (file-name-nondirectory dir))
-                 (file-name-nondirectory file)))
-         (temp (traceforge-test-go--temp)))
-    (push (concat "GOTMPDIR=" (subst-char-in-string ?/ ?\\ temp)) (plist-get context :environment))
-    (append (list :name name :arguments (list "test" "-json" "-count=1" "-run" pattern ".")
-                  :cleanup (lambda () (traceforge-test-go--remove temp)))
-            context)))
+(defun traceforge-test-go--prepare (root choice preview)
+  "核對 ROOT 的選擇 CHOICE 和工具。PREVIEW 只回傳名稱，正式執行才配發目錄。"
+  (condition-case err
+      (let* ((file (traceforge-test-go--file (plist-get choice :file)))
+             (test (plist-get choice :test))
+             (pattern (traceforge-test-go--pattern (traceforge-test-go--current file preview) test))
+             (context (traceforge-run-go-context root file))
+             (dir (directory-file-name (plist-get context :directory)))
+             (name (if test (concat test " in " (file-name-nondirectory dir))
+                     (file-name-nondirectory file))))
+        (if preview name
+          (let ((temp (traceforge-test-go--temp)))
+            (push (concat "GOTMPDIR=" (subst-char-in-string ?/ ?\\ temp)) (plist-get context :environment))
+            (append (list :name name :arguments (list "test" "-json" "-count=1" "-run" pattern ".")
+                          :cleanup (lambda () (traceforge-test-go--remove temp)))
+                    context))))
+    (file-error (user-error "無法建立 Go 測試設定，%s" (error-message-string err)))))
+
+(defun traceforge-test-go-preview (root choice)
+  "儲存前預檢 ROOT 的選擇 CHOICE，回傳執行名稱，不配發暫存目錄。"
+  (traceforge-test-go--prepare root choice t))
 
 (defun traceforge-test-go-configuration (root choice)
   "為 ROOT 下的選擇 CHOICE 建立一次執行設定。
 先取得信任並儲存檔案。未啟動或程序已結束後呼叫 :cleanup。"
-  (condition-case err
-      (traceforge-test-go--configuration root choice)
-    (file-error (user-error "無法建立 Go 測試設定，%s" (error-message-string err)))))
+  (traceforge-test-go--prepare root choice nil))
 
 (provide 'traceforge-test-go)
 ;;; traceforge-test-go.el ends here

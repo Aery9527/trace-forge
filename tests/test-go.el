@@ -362,6 +362,109 @@
       (should stopped)
       (should-not (file-exists-p (tf-tg-folder cfg))))))
 
+(ert-deftest tf-tg-position ()
+  (tf-tg
+    (let ((start (1+ (length tf-tg-header))))
+      (should (= start (traceforge-test-go-position tf-tg-first)))
+      (should (= start (traceforge-test-go-position (concat tf-tg-first "/甲/乙"))))
+      (should (= (+ start (length tf-tg-one)) (traceforge-test-go-position tf-tg-second))))))
+
+(ert-deftest tf-tg-position-edited ()
+  (tf-tg
+    (tf-tg-store (concat tf-tg-header tf-tg-two tf-tg-one))
+    (insert "// func TestOne() {}\n")
+    (let ((expected (+ (point) (length tf-tg-header) (length tf-tg-two))))
+      (search-forward tf-tg-second)
+      (let ((pos (point)))
+        (narrow-to-region (1- pos) (1+ pos))
+        (set-mark (point-min))
+        (setq mark-active t)
+        (string-match "字" "文字")
+        (let ((data (match-data)))
+          (should (= expected (traceforge-test-go-position tf-tg-first)))
+          (should (equal data (match-data)))
+          (should (equal (list (point-min) (point-max) (point) (mark) mark-active (buffer-modified-p))
+                         (list (1- pos) (1+ pos) pos (1- pos) t t))))))))
+
+(ert-deftest tf-tg-position-unknown ()
+  (tf-tg
+    (tf-tg-store (concat tf-tg-header tf-tg-other tf-tg-two))
+    (dolist (name (list nil 1 "" "/x" "TestMain" "TestMethod" tf-tg-first "test二" "Test二級" "Test.*"))
+      (should-error (traceforge-test-go-position name) :type 'user-error))))
+
+(ert-deftest tf-tg-position-duplicate ()
+  (tf-tg
+    (insert tf-tg-one)
+    (should-error (traceforge-test-go-position tf-tg-first) :type 'user-error)
+    (should (integerp (traceforge-test-go-position tf-tg-second)))))
+
+(ert-deftest tf-tg-position-file ()
+  (tf-tg
+    (let ((buffer-file-name (expand-file-name "main.go" tf-tg-root)))
+      (should-error (traceforge-test-go-position tf-tg-first) :type 'user-error))
+    (let ((major-mode 'fundamental-mode))
+      (should-error (traceforge-test-go-position tf-tg-first) :type 'user-error))))
+
+(defun tf-tg-preview (&optional name)
+  "預檢 NAME 或整檔，核對環境、暫存目錄與清理佇列不變。"
+  (let* ((before (directory-files temporary-file-directory))
+         (environment (copy-sequence process-environment))
+         (dir (expand-file-name "待清理" temporary-file-directory))
+         (traceforge-test-go--pending (list dir))
+         (choice (tf-tg-choice name)))
+    (unwind-protect
+        (traceforge-test-go-preview tf-tg-root choice)
+      (should (equal choice (tf-tg-choice name)))
+      (should (equal before (directory-files temporary-file-directory)))
+      (should-not traceforge-test-go--directory)
+      (should (equal traceforge-test-go--pending (list dir)))
+      (should (equal environment process-environment)))))
+
+(ert-deftest tf-tg-preview ()
+  (tf-tg
+    (tf-tg-store (concat tf-tg-header tf-tg-one))
+    (goto-char (point-max))
+    (insert tf-tg-two)
+    (let ((single (tf-tg-preview tf-tg-second)) (whole (tf-tg-preview)))
+      (should (buffer-modified-p))
+      (should (equal single (concat tf-tg-second " in " tf-tg-pkg)))
+      (should (equal whole tf-tg-name))
+      (tf-tg-store tf-tg-both)
+      (should (equal single (plist-get (tf-tg-config tf-tg-second) :name)))
+      (should (equal whole (plist-get (tf-tg-config) :name))))))
+
+(ert-deftest tf-tg-preview-external ()
+  (tf-tg
+    (set-file-times tf-tg-file (time-subtract (current-time) 60))
+    (should-not (verify-visited-file-modtime (current-buffer)))
+    (should (equal (tf-tg-preview) tf-tg-name))
+    (tf-tg-error "磁碟" (tf-tg-config))))
+
+(ert-deftest tf-tg-preview-closed ()
+  (tf-tg
+    (setq buffer-file-name nil)
+    (tf-tg-error "開啟" (tf-tg-preview))))
+
+(ert-deftest tf-tg-preview-mode ()
+  (tf-tg
+    (let ((major-mode 'fundamental-mode))
+      (tf-tg-error tf-tg-mode (tf-tg-preview)))))
+
+(ert-deftest tf-tg-preview-removed ()
+  (tf-tg
+    (tf-tg-store (concat tf-tg-header tf-tg-two))
+    (tf-tg-error tf-tg-first (tf-tg-preview tf-tg-first))))
+
+(ert-deftest tf-tg-preview-over ()
+  (tf-tg
+    (tf-tg-large (1+ tf-tg-long))
+    (tf-tg-error "過長" (tf-tg-preview))))
+
+(ert-deftest tf-tg-preview-tool ()
+  (tf-tg
+    (setenv tf-tg-go "go.exe")
+    (tf-tg-error tf-tg-go (tf-tg-preview))))
+
 (defun tf-tg-run ()
   "在 Windows 原生視窗執行 Go 測試設定測試。"
   (prefer-coding-system 'utf-8)

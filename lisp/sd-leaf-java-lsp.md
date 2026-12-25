@@ -34,6 +34,11 @@ flowchart LR
     Source --> Event
     Reload[要求同步已儲存的建置設定] -->|許可仍有效| Update[更新專案設定]
     Update -->|收到狀態或診斷| Source
+    Update -->|送出要求| Await[等待更新訊息]
+    Await -->|更新中| Sync[等待專案狀態]
+    Sync -->|OK 或 WARNING| Done[同步完成]
+    Await -->|逾時| Expired[無法確認同步結果]
+    Sync -->|逾時| Expired
     Manage --> Event[狀態通知與診斷]
     Cache -->|占用或錯誤| Fail[顯示原因並保留編輯]
     Stop[停止或撤銷信任] --> End[取消查詢並停止服務]
@@ -78,7 +83,7 @@ flowchart LR
 ### Gradle 匯入
 
 - 只接受工作區已許可的 Gradle 8.5 與 JDK 21。重查時若舊許可失效或在純 Java、Maven、Gradle 之間切換，停止舊連線並提示重新載入。環境、初始化與重新載入使用核准的選項。每次重啟都可能再次執行建置腳本與外掛。信任與匯入許可都不限制它們的權限。
-- `traceforge-java-lsp-import-status`、`traceforge-java-lsp-import-reload` 和 `traceforge-java-lsp-import-stop` 對 Maven、Gradle 提供查詢目前分頁、重新載入與停止操作，純 Java 沒有匯入狀態，也不因停用匯入而停止。保留三個 Maven 專用介面，只適用 Maven。呼叫端在同步前確認建置設定已儲存，核對許可與等待期間的處理沿用 Maven。停止 Java 服務時若仍未收到 Gradle 初次就緒或重新載入通知（含逾時後），提示「Gradle 工作可能仍在進行」。不主動停止 daemon。
+- `traceforge-java-lsp-import-status`、`traceforge-java-lsp-import-reload` 和 `traceforge-java-lsp-import-stop` 對 Maven、Gradle 提供查詢目前分頁、重新載入與停止操作，純 Java 沒有匯入狀態，也不因停用匯入而停止。保留三個 Maven 專用介面，只適用 Maven。呼叫端在同步前確認建置設定已儲存，核對許可與等待期間的處理沿用 Maven。
 - 專用快取鍵在工作區與 JDK 後依序附加 `gradle`、正規化的分發目錄及相依快取路徑、根設定檔名、根建置檔名。以換行分隔，未指定的欄位用空字串。鎖定快取後建立獨立的 `gu`，每次啟動重寫其中的 `gradle.properties`，將 daemon 閒置時限設為 15 秒、工作執行緒上限設為 2，停用 Java 工具鏈自動偵測與下載。加入 `org.gradle.jvmargs=-Xmx1G` 取代專案的同名設定，不限制 `systemProp.*`、腳本或外掛在執行中改寫屬性。準備失敗不啟動。與其他快取一樣，使用者須保護此目錄，重啟會重用其中的檔案。
 - 另指定 `GRADLE_HOME`、`GRADLE_USER_HOME`，有核准相依快取才傳 `GRADLE_RO_DEP_CACHE`。不繼承父行程的 Gradle 選項或位置。以 `JAVA_TOOL_OPTIONS` 依序傳入專用的 `-Duser.home`、`-Djava.io.tmpdir`、`-Djdk.net.hosts.file`。每項用雙引號包住完整參數，以空格分隔，路徑保留長名。腳本啟動的 Java 行程也會繼承，不能當作沙箱。`jvmArguments` 只指定 `-Xmx1G`。路徑無法以系統字碼頁傳遞時拒絕啟動。
 - [同步試驗](../docs/java-gradle-trial.md#工作台語言服務試驗)中，服務產生的初始化腳本路徑會在空白處被拆開。JDT LS 命令列仍指定上述三個路徑，只有 Gradle 模式的暫存目錄含空白時，建立目錄後以 `w32-short-file-name` 查詢該目錄的短名。必須沒有空白且經 `file-equal-p` 核對為同一目錄。無法確認時拒絕啟動，提示原路徑與缺少可用短檔名。其他快取路徑與鎖不變。
@@ -86,6 +91,21 @@ flowchart LR
 - [隔離試驗](../docs/java-gradle-trial.md)的 Java 專案含 Groovy DSL 與 Kotlin DSL。握手仍限 60 秒，握手後等初次就緒或同步通知各限 180 秒，單檔查詢與工作區重查仍各限 10、15 秒。逾時提示無法確認，不停止服務。核對來源根時要求 `org.eclipse.buildship.core.gradleprojectnature`。查不到時提示檢查根設定檔是否列入該模組。匯入中、已納入、範圍外、錯誤與重試提示均依實際建置系統顯示。
 - 在篩除未開啟文件前接收專案內根目錄、根設定檔與各層 `build.gradle`、`build.gradle.kts` 的本機診斷。只處理正規的專案內路徑，不開檔。依完整路徑分別記錄與清除，重新載入期間收到這些診斷也觸發來源核對。通知可能晚到，來源核對與 Maven 有相同限制。
 - 只顯示目前 Java 文件所在目錄至根之間的錯誤。優先顯示以 `The supplied phased action failed with an exception.` 開頭的匯入失敗，其次為以 `Unresolved dependency:` 開頭的缺件，再其次為其他錯誤，同類取最近一層。沿用純文字與 480 字上限，腳本編譯失敗若含 `startup failed:`，優先顯示該段以保留錯誤位置。其他已辨認的匯入失敗移除固定開頭句後再截取，若沒有其他內容則保留原句。只有辨認出的匯入失敗會阻擋已納入文件的查詢，並標記文件待補送。缺件提示檢查 `TRACEFORGE_GRADLE_DEPENDENCY_CACHE`，仍可查詢。
+
+### 判斷同步完成
+
+- [通知試驗](../docs/java-gradle-trial.md#gradle-匯入完成通知)顯示，根目錄空診斷可使文件歸屬比同步完成早四秒以上。Gradle 與 Maven 分別追蹤文件歸屬與同步進度，共用以下判斷。初次等 `ServiceReady`，重新載入只認同一服務依序送達的完整訊息。診斷與歸屬回覆只影響一般查詢。同步完成不代表建置成功。同步中及無法建置的原因依服務顯示 Maven 或 Gradle，Maven 既有文字不變。
+- Gradle 的同步計時器獨立於文件查詢，上限 180 秒，Maven 仍為 60 秒。計時器只處理原服務、原輪次且仍在等候的要求。初次逾時後仍可接受遲到的就緒通知。未就緒就送出重新載入，或更新逾時後再送出，結果均無法區分。過期或無法區分時，重新同步可恢復一般查詢，仍須重開工作台才能重新判斷建置資格。
+- 停止 Gradle 服務時，只要仍在等初次就緒、重新載入通知，或同步進度為 `awaiting`、`updating`、`expired`、`ambiguous`，就提示「Gradle 工作可能仍在進行」。不主動停止 daemon。
+
+| 重新載入事件 | 進度與操作 |
+| --- | --- |
+| 正常送出更新 | `awaiting`，拒絕再次同步 |
+| 等待中收到 `Message` 的 `Updating project configurations...` | `updating`，仍拒絕再次同步 |
+| 更新中收到 `ProjectStatus` 的 `OK` 或 `WARNING` | `done`，可再同步 |
+| 送出失敗 | `failed`，可重新同步 |
+| 超過同步時限 | `expired`，遲到的通知不改變進度 |
+| 新舊要求無法區分 | `ambiguous`，後續通知不改變進度 |
 
 ### 匯入失敗後恢復文件同步
 

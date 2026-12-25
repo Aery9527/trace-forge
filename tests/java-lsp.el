@@ -2262,7 +2262,7 @@
       (should-not (jsonrpc-running-p server)))))
 
 (ert-deftest tf-jl-g-reload-timeout ()
-  "同步等候逾時後仍可接受通知，完成後停止不提示。"
+  "逾時後可接受通知恢復查詢，未確認更新結束仍須提示。"
   (tf-jl-gradle
     (let ((server (tf-jl-g-loaded root))
           (traceforge-java-lsp--gradle-timeout 0.1))
@@ -2271,7 +2271,7 @@
       (tf-jl-signal server tf-jl-status)
       (tf-jl-answer (tf-jl-g-sources root))
       (should (eq server (traceforge-java-lsp-server)))
-      (should-not (tf-jl-g-stop-warning)))))
+      (should (tf-jl-g-stop-warning)))))
 
 (ert-deftest tf-jl-g-revoked ()
   "撤銷信任後不能套用遲來的設定查詢。"
@@ -3061,6 +3061,128 @@
       (tf-jl-finish server root)
       (should (eq server (traceforge-java-lsp-server)))
       (tf-jl-context-reason tf-jl-restart))))
+
+(defun tf-jl-g-early (server root)
+  "模擬 SERVER 在同步中先收到 ROOT 的空診斷與來源回覆。"
+  (traceforge-java-lsp-import-reload)
+  (tf-jl-marker server)
+  (tf-jl-g-error server root nil)
+  (tf-jl-answer (tf-jl-g-sources root))
+  (should (eq server (traceforge-java-lsp-server))))
+
+(ert-deftest tf-jl-g-sync-early ()
+  "文件已恢復查詢仍須等待同步完成。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (tf-jl-g-early server root)
+      (should (eq 'updating (oref server maven-sync)))
+      (should (equal "Gradle 同步中" (traceforge-java-lsp--sync-reason server))))))
+
+(ert-deftest tf-jl-g-sync-busy ()
+  "診斷先到也不可送第二次更新。"
+  (tf-jl-gradle
+    (tf-jl-g-early (tf-jl-g-loaded root) root)
+    (let ((err (should-error (traceforge-java-lsp-import-reload) :type 'user-error)))
+      (should (equal "Gradle 同步中" (error-message-string err))))
+    (should (= 1 (length tf-jl-updates)))))
+
+(ert-deftest tf-jl-g-sync-stop ()
+  "診斷先到後停止仍須警告。"
+  (tf-jl-gradle
+    (tf-jl-g-early (tf-jl-g-loaded root) root)
+    (should (tf-jl-g-stop-warning))))
+
+(ert-deftest tf-jl-g-sync-order ()
+  "只有專案狀態或訊息多一個空白都不能完成同步。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (traceforge-java-lsp-import-reload)
+      (eglot-handle-notification server 'language/status :type "Message" :message (concat tf-jl-marker " "))
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq 'awaiting (oref server maven-sync)))
+      (should (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-sync-warning ()
+  "更新完成後再收到建置檔錯誤，查詢受阻但更新已結束。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (eglot-handle-notification server 'language/status :type tf-jl-status :message "WARNING")
+      (tf-jl-g-error server (expand-file-name tf-jl-g-build root) tf-jl-g-failure)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (stringp (traceforge-java-lsp-server)))
+      (should (eq 'done (oref server maven-sync)))
+      (should-not (oref server maven-timer))
+      (should-not (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-sync-deadline ()
+  "兩個計時器均使用 Gradle 的時限，後續文件查詢不縮短同步時限。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (start (current-time)))
+      (traceforge-java-lsp-import-reload)
+      (dolist (timer (list (oref server deadline) (oref server maven-timer)))
+        (should (timerp timer))
+        (should (<= 179 (float-time (time-subtract (timer--time timer) start)) 185)))
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (should (eq 'done (oref server maven-sync)))
+      (should-not (oref server maven-timer)))))
+
+(ert-deftest tf-jl-g-sync-expired ()
+  "診斷先到後仍可逾時，遲到的完成通知不能解除逾時。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (traceforge-java-lsp--gradle-timeout 0.2))
+      (tf-jl-g-early server root)
+      (should (timerp (oref server maven-timer)))
+      (tf-jl-until (lambda () (eq 'expired (oref server maven-sync))))
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq server (traceforge-java-lsp-server)))
+      (should (string-search "Gradle 同步逾時" (traceforge-java-lsp--sync-reason server)))
+      (should (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-sync-overlap ()
+  "逾時後手動重試，更新通知已無法區分。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)) (traceforge-java-lsp--gradle-timeout 0.1))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-until (lambda () (eq 'expired (oref server deadline))))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq 'ambiguous (oref server maven-sync)))
+      (should (string-search "Gradle 同步重疊" (traceforge-java-lsp--sync-reason server)))
+      (should (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-sync-initial ()
+  "初次逾時未就緒就重新同步，後續的通知不能證明兩者都已完成。"
+  (tf-jl-gradle
+    (let* ((traceforge-java-lsp--gradle-timeout 0.1)
+           (server (tf-jl-g-connect)))
+      (tf-jl-until (lambda () (eq 'expired (oref server deadline))))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (tf-jl-answer (tf-jl-g-sources root))
+      (should (eq 'ambiguous (oref server maven-sync)))
+      (should (tf-jl-g-stop-warning)))))
+
+(ert-deftest tf-jl-g-sync-retry ()
+  "送出失敗後可重試，完整更新後解除警告。"
+  (tf-jl-gradle
+    (let ((server (tf-jl-g-loaded root)))
+      (cl-letf (((symbol-function 'jsonrpc-notify) (lambda (&rest _) (error "未送出"))))
+        (traceforge-java-lsp-import-reload))
+      (should (eq 'failed (oref server maven-sync)))
+      (should (string-search "Gradle 更新要求失敗" (traceforge-java-lsp--sync-reason server)))
+      (traceforge-java-lsp-import-reload)
+      (tf-jl-marker server)
+      (tf-jl-signal server tf-jl-status)
+      (should (eq 'done (oref server maven-sync)))
+      (should-not (tf-jl-g-stop-warning)))))
 
 (defun tf-jl-run ()
   "在 Windows 原生視窗執行 Java 服務測試。"

@@ -135,8 +135,8 @@
 
 (defclass traceforge-java-server (traceforge-eglot-server)
   ((phase :initform 'initial :documentation "尚未收到初次就緒或重新載入的通知時為非 nil。")
-   (maven-sync :initform nil :documentation "本輪 Maven 更新訊號的接收進度，只供建置判斷。")
-   (maven-timer :initform nil :documentation "獨立於文件歸屬核對的 Maven 同步時限。")
+   (maven-sync :initform nil :documentation "本輪 Maven 或 Gradle 的更新進度，獨立於文件歸屬。")
+   (maven-timer :initform nil :documentation "獨立於文件歸屬核對的建置專案同步時限。")
    (maven-job :initform nil :documentation "已送出更新，等待同步與來源歸屬的工作。")
    (recheck :initform nil :documentation "重新載入前正在等待的工作區檢查。")
    (repairs :initform (make-hash-table :weakness 'key) :documentation "依緩衝區記錄待補送的檔名與進度。")
@@ -416,7 +416,8 @@
 (defvar traceforge-java-lsp--gradle-timeout 180 "Gradle 匯入等待秒數。")
 (defvar traceforge-java-lsp--settings-timeout 10 "單檔來源根查詢的等待秒數。")
 (defconst traceforge-java-lsp--source-grace 15 "等待同步後來源核對的額外秒數。")
-(defconst traceforge-java-lsp--sync-busy-text "Maven 同步中" "拒絕重複同步的提示。")
+(defconst traceforge-java-lsp--unconfirmed '(awaiting updating expired ambiguous)
+  "未確認建置系統完成更新的狀態。")
 (defconst traceforge-java-lsp--need-maven "請先載入 Maven 專案" "缺少 Maven 連線的提示。")
 (defvar traceforge-java-lsp--recheck-timeout 15 "重新核對工作區的等待秒數。")
 
@@ -639,14 +640,17 @@
     (when (timerp timer) (cancel-timer timer))
     (oset server deadline nil)))
 
+(defun traceforge-java-lsp--limit (server)
+  "依 SERVER 的建置系統取得匯入和同步時限。"
+  (if (traceforge-java-lsp--gradle-p server)
+      traceforge-java-lsp--gradle-timeout
+    traceforge-java-lsp--import-timeout))
+
 (defun traceforge-java-lsp--wait (server)
   "為 SERVER 此輪匯入設定等待上限，逾時後仍接受有效通知。"
   (traceforge-java-lsp--clear-timeout server)
   (oset server deadline
-        (run-at-time (if (traceforge-java-lsp--gradle-p server)
-                         traceforge-java-lsp--gradle-timeout
-                       traceforge-java-lsp--import-timeout)
-                     nil
+        (run-at-time (traceforge-java-lsp--limit server) nil
                      (lambda ()
                        (when (traceforge-java-lsp--active-p server)
                          (oset server deadline 'expired)
@@ -677,17 +681,17 @@
     (traceforge-java-lsp--notify)))
 
 (defun traceforge-java-lsp--begin-sync (server)
-  "為 SERVER 等候 Maven 更新訊號。已送出且未完成的兩輪無法區分。"
+  "為 SERVER 等候建置系統更新訊號。已送出且未完成的兩輪無法區分。"
   (if (or (eq (oref server phase) 'initial)
-          (memq (oref server maven-sync) '(awaiting updating expired ambiguous)))
+          (memq (oref server maven-sync) traceforge-java-lsp--unconfirmed))
       (traceforge-java-lsp--end-sync server 'ambiguous)
     (oset server maven-sync 'awaiting)
     (oset server maven-timer
-          (run-at-time traceforge-java-lsp--import-timeout nil
+          (run-at-time (traceforge-java-lsp--limit server) nil
                        #'traceforge-java-lsp--sync-timeout server (oref server round)))))
 
 (defun traceforge-java-lsp--sync-status (server type message)
-  "按 SERVER 回報的 TYPE 與 MESSAGE 順序確認 Maven 更新，不推論建置成功。"
+  "按 SERVER 回報的 TYPE 與 MESSAGE 順序確認專案更新，不推論建置成功。"
   (pcase (oref server maven-sync)
     ('awaiting
      (when (and (equal type "Message") (equal message "Updating project configurations..."))
@@ -912,13 +916,18 @@
       (unless (traceforge-java-lsp--gradle-p server)
         (traceforge-java-lsp--ancestor folder problems)))))
 
+(defun traceforge-java-lsp--sync-busy-text (server)
+  "依 SERVER 的建置系統提示同步中。"
+  (concat (traceforge-java-lsp--label server) " 同步中"))
+
 (defun traceforge-java-lsp--sync-reason (server)
-  "取得 SERVER 不能提供 Maven 建置資料的同步原因。"
-  (pcase (oref server maven-sync)
-    ('ambiguous "多次 Maven 同步重疊，無法確認結果，請關閉並重開工作台")
-    ('expired "Maven 同步逾時，未收到完成狀態，請關閉並重開工作台")
-    ('failed "Maven 更新要求失敗，請重新同步")
-    ((or 'awaiting 'updating) traceforge-java-lsp--sync-busy-text)))
+  "取得 SERVER 不能提供建置資料的同步原因。"
+  (let ((label (traceforge-java-lsp--label server)))
+    (pcase (oref server maven-sync)
+      ('ambiguous (concat "多次 " label " 同步重疊，無法確認結果，請關閉並重開工作台"))
+      ('expired (concat label " 同步逾時，未收到完成狀態，請關閉並重開工作台"))
+      ('failed (concat label " 更新要求失敗，請重新同步"))
+      ((or 'awaiting 'updating) (traceforge-java-lsp--sync-busy-text server)))))
 
 (defun traceforge-java-lsp-maven-context ()
   "取得目前文件的 Maven 建置資料或阻擋原因，沒有相符連線時為 nil。
@@ -966,7 +975,7 @@
   "依重查的 TOOLS 要求 SERVER 更新根建置設定。"
   (let ((uri (traceforge-java-lsp--build-uri tools)))
     (oset server round (make-symbol "reload"))
-    (when (traceforge-maven-option-p (nth 4 tools)) (traceforge-java-lsp--begin-sync server))
+    (traceforge-java-lsp--begin-sync server)
     (oset server phase 'reload)
     (traceforge-java-lsp--wait server)
     (condition-case err
@@ -1124,9 +1133,9 @@
      (lambda (tools reason) (traceforge-java-lsp--checked job tools reason)))))
 
 (defun traceforge-java-lsp--sync-busy (server)
-  "SERVER 有尚未完成的 Maven 更新或工作時拒絕重入。"
+  "SERVER 有尚未完成的專案更新或工作時拒絕重入。"
   (when (or (oref server maven-job) (memq (oref server maven-sync) '(awaiting updating)))
-    (user-error "%s" traceforge-java-lsp--sync-busy-text)))
+    (user-error "%s" (traceforge-java-lsp--sync-busy-text server))))
 
 (defun traceforge-java-lsp-maven-sync (allowed callback)
   "重查目前 Maven 文件後同步。ALLOWED 是原文件的無參數許可函式。
@@ -1177,7 +1186,9 @@ CALLBACK 可能立即收到建置資料與 nil，或 nil 與原因。回傳可�
 
 (defun traceforge-java-lsp--stop-import (server tools)
   "解除 SERVER 的匯入與重查，按 TOOLS 提示背景工作，回傳待通知的工作。"
-  (when (and (oref server phase) (traceforge-gradle-option-p (nth 4 tools)))
+  (when (and (traceforge-gradle-option-p (nth 4 tools))
+             (or (oref server phase)
+                 (memq (oref server maven-sync) traceforge-java-lsp--unconfirmed)))
     (message "Gradle 工作可能仍在進行"))
   (traceforge-java-lsp--clear-timeout server)
   (traceforge-java-lsp--end-sync server nil)

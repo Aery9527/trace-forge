@@ -44,7 +44,7 @@ function New-QuickFixProject([string]$Directory, [bool]$Real) {
 }
 
 # 以安裝端的初始化檔載入核心，使用獨立的設定、工具快取與測試專案。
-function Invoke-QuickFixSample([string]$Directory, [bool]$Real) {
+function Invoke-QuickFixSample([string]$Directory, [bool]$Real, [bool]$Line = $false) {
     $project = New-QuickFixProject $Directory $Real
     $info = [Diagnostics.ProcessStartInfo]::new($emacs)
     $info.CreateNoWindow = $true
@@ -65,6 +65,7 @@ function Invoke-QuickFixSample([string]$Directory, [bool]$Real) {
     $vars['TRACEFORGE_NO_PLUGINS'] = '1'
     $vars['TRACEFORGE_NO_LSP'] = if ($Real) { '0' } else { '1' }
     $vars['TF_FIX_REAL'] = if ($Real) { '1' } else { '0' }
+    $vars['TF_FIX_LINE'] = if ($Line) { '1' } else { '0' }
     $vars['TF_FIX_LAB'] = $Directory.Replace('\','/')
     foreach ($arg in '-Q', '--init-directory', "$Directory/profile/TraceForge",
              '-l', "$PSScriptRoot/benchmark-quick-fix.el", '-l', "$root/scripts/bootstrap.el") {
@@ -97,25 +98,35 @@ if (![IO.Path]::IsPathFullyQualified($Jdk) -or ![IO.File]::Exists("$Jdk/bin/java
     throw '請指定 JDK 完整路徑'
 }
 $revision = Get-QuickFixRevision
-$cold = @()
-$warm = @()
-foreach ($n in 1..5) {
-    $rows = @(Invoke-QuickFixSample "$lab/$n" $false)
-    if ((Get-QuickFixRevision) -ne $revision) { throw '量測期間受測版本變動' }
-    $cold += $rows[0]
-    $warm += $rows[1..4]
-    "第 $n 組完成，最大停頓 $((($rows | ForEach-Object { $_.maxima.pause }) | Measure-Object -Maximum).Maximum) 毫秒"
+function Measure-QuickFixGroup([string]$Prefix, [bool]$Line) {
+    $cold = @()
+    $warm = @()
+    foreach ($n in 1..5) {
+        $rows = @(Invoke-QuickFixSample "$lab/$Prefix$n" $false $Line)
+        if ((Get-QuickFixRevision) -ne $revision) { throw '量測期間受測版本變動' }
+        $cold += $rows[0]
+        $warm += $rows[1..4]
+        $worst = ($rows | ForEach-Object { $_.maxima.pause } | Measure-Object -Maximum).Maximum
+        Write-Host "第 $Prefix$n 組完成，最大停頓 $worst 毫秒"
+    }
+    return @{Cold = Get-QuickFixStats $cold; Warm = Get-QuickFixStats $warm}
 }
+
+$normal = Measure-QuickFixGroup '' $false
+$line = Measure-QuickFixGroup 'line' $true
 $real = @(Invoke-QuickFixSample "$lab/real" $true)
 if ((Get-QuickFixRevision) -ne $revision) { throw '量測期間受測版本變動' }
 $report = [ordered]@{
     Commit = $revision
     Limit = $limit
-    Cold = Get-QuickFixStats $cold
-    Warm = Get-QuickFixStats $warm
+    Cold = $normal.Cold
+    Warm = $normal.Warm
+    LineCold = $line.Cold
+    LineWarm = $line.Warm
     Java = Get-QuickFixStats $real
 }
 $report.Passed = $report.Cold.pause.Max -le $limit -and $report.Warm.pause.Max -le $limit -and
+                 $report.LineCold.pause.Max -le $limit -and $report.LineWarm.pause.Max -le $limit -and
                  $report.Java.pause.Max -le $limit
 $json = ConvertTo-Json -InputObject $report -Depth 6
 [IO.File]::WriteAllText("$lab/report.json", $json)

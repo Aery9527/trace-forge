@@ -95,7 +95,7 @@
 
 *符號重新命名*以原地輸入為優先。一般符號按 Enter 後直接套用通過檢查的整批修改，Esc 取消。參考 [IDEA 的預覽選項](https://www.jetbrains.com/help/idea/rename-refactorings.html)、[GoLand 的原地改名](https://www.jetbrains.com/help/go/rename-refactorings.html)及 [PyCharm 的套用與確認](https://www.jetbrains.com/help/pycharm/rename-refactorings.html)。需要改檔名或目錄的操作先拒絕。下一項缺口為 Java 公開類別與檔名一起重新命名，另待補上預覽、其他選項及衝突處理。
 
-*快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。初期只處理語言服務提供的目前文件文字修正。同列其他位置的錯誤、跨檔修正、完整意圖動作、子選單及預覽仍有差異。
+*快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。目前可從編輯器右鍵選單開啟，限語言服務提供的目前文件文字修正。沒有選區且游標處無錯誤時，最多補查同一行的三個錯誤。跨檔修正、完整意圖動作、子選單及預覽仍有差異。
 
 ## 組合與資料流
 

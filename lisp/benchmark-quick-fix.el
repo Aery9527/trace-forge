@@ -6,12 +6,17 @@
 (defconst tfqp-base (file-name-as-directory (getenv "TF_FIX_LAB")) "本程序的隔離目錄。")
 (defconst tfqp-root (expand-file-name "sample/" tfqp-base) "合成專案。")
 (defconst tfqp-real (equal (getenv "TF_FIX_REAL") "1") "是否改用實際 JDT LS。")
+(defconst tfqp-line (equal (getenv "TF_FIX_LINE") "1") "是否量測三次補查。")
+(defconst tfqp-added "補充匯入" "第三次補查才出現的標題。")
+(defvar tfqp-more nil "包含新增項目的合成回覆。")
+(defvar tfqp-columns nil "本輪收到的要求起始欄，最新的在前。")
+(defvar tfqp-marks nil "當輪建立的診斷標記。")
 (defvar tfqp-samples nil "本輪已量測的事件。")
 (defvar tfqp-response nil "合成的服務回覆。")
 (defvar tfqp-source nil "測試來源分頁。")
 (defvar tfqp-original nil "磁碟原文。")
 (defvar tfqp-before nil "快捷鍵派送前的時間。")
-(defvar tfqp-waiting nil "首次等待或解析等待開始的時間。")
+(defvar tfqp-waiting nil "清單查詢或解析開始等候的時間。")
 (defvar tfqp-replied nil "收到回覆的時間。")
 
 (defun tfqp-stamp ()
@@ -45,9 +50,11 @@
       (prog1 (apply original args) (tfqp-painted label start)))))
 
 (defun tfqp-before-wait (&rest _)
-  "計入從按鍵到開始等候的模組載入與送出時間。"
+  "首輪自快捷鍵計時。補查自前一次收到回覆開始計時。"
   (setq tfqp-waiting (tfqp-stamp))
-  (tfqp-log "beforeWait" tfqp-before))
+  (if tfqp-replied
+      (tfqp-log "between" tfqp-replied)
+    (tfqp-log "beforeWait" tfqp-before)))
 
 (defun tfqp-reply (job &rest _)
   "把查詢與解析的等待時間分開，記錄 JOB 交付起點。"
@@ -73,11 +80,51 @@
               for changes = (list uri (vector (list :range range :newText text)))
               collect (list :title title :kind "quickfix" :edit (list :changes changes))))))
 
-(defun tfqp-send (_server method _params &rest options)
-  "只在合成測試回覆 METHOD，透過 OPTIONS 提供的回呼送出。"
+;; 設定診斷後端的 setf 需要在展開下方函式前取得 Flymake 的結構宣告。
+(when tfqp-line (require 'flymake))
+
+(defun tfqp-diagnostics ()
+  "為目前行的 List 重建三筆錯誤，核對補查候選。"
+  (mapc #'delete-overlay tfqp-marks)
+  (setq tfqp-marks nil)
+  (let (wanted)
+    (dotimes (i 3)
+      (let* ((at (+ (point) 4 i)) (overlay (make-overlay at (1+ at)))
+             (raw (list :range (eglot-region-range at (1+ at)) :message "缺少匯入" :severity 1))
+             (data (list (cons 'eglot-lsp-diag raw) (cons 'eglot--doc-version eglot--docver)))
+             (diag (flymake-make-diagnostic (current-buffer) at (1+ at) :error "缺少匯入" data)))
+        (setf (flymake--diag-backend diag) #'eglot-flymake-backend)
+        (overlay-put overlay 'flymake-diagnostic diag)
+        (push overlay tfqp-marks)
+        (push raw wanted)))
+    (unless (equal (traceforge-lsp-query-line-errors) (nreverse wanted))
+      (error "三個補查位置不符"))))
+
+(defun tfqp-send (_server method params &rest options)
+  "核對 METHOD 與 PARAMS，依 OPTIONS 非同步回覆。"
   (unless (eq method :textDocument/codeAction) (error "非預期查詢 %S" method))
-  (run-at-time 0.03 nil (plist-get options :success-fn) tfqp-response)
-  '(1))
+  (when tfqp-line
+    (let* ((range (plist-get params :range)) (start (plist-get range :start))
+           (column (plist-get start :character)))
+      (unless (and (= (plist-get start :line) 1)
+                   (equal (plist-get range :end)
+                          (list :line 1 :character (if (zerop column) 0 (1+ column)))))
+        (error "要求範圍錯誤 %S" range))
+      (push column tfqp-columns)))
+  (run-at-time 0.03 nil (plist-get options :success-fn)
+               (if (length= tfqp-columns 4) tfqp-more tfqp-response))
+  (list (max 1 (length tfqp-columns))))
+
+(defun tfqp-verify-line ()
+  "確認四次要求、每段計時和最後的新增項目。"
+  (unless (equal (reverse tfqp-columns) '(0 4 5 6)) (error "補查順序不符 %S" tfqp-columns))
+  (let ((names (mapcar (lambda (event) (plist-get event :name)) tfqp-samples)))
+    (pcase-dolist (`(,key ,count) '(("beforeWait" 1) ("between" 3) ("query" 4)))
+      (unless (= count (cl-count key names :test #'equal)) (error "區間次數錯誤 %s" key))))
+  (tfqp-command "end" [end])
+  (unless (string-search tfqp-added (buffer-string)) (error "沒有新增項目"))
+  (tfqp-command "home" [home])
+  (unless (string-search "001" (buffer-string)) (error "沒有回到第一筆")))
 
 (defun tfqp-core ()
   "核對所有核心來自本次工作台的位元組快取。"
@@ -109,6 +156,9 @@
   "從按鍵派送到清單重繪，排除等待服務的時間。"
   (goto-char (point-min))
   (search-forward "List")
+  (when tfqp-line
+    (beginning-of-line)
+    (tfqp-diagnostics))
   (redisplay t)
   (setq tfqp-before (tfqp-stamp))
   (execute-kbd-macro [M-return])
@@ -173,8 +223,9 @@
 
 (defun tfqp-round ()
   "完成一次操作並核對所有必要區間都有取樣。"
-  (let (tfqp-samples tfqp-before tfqp-replied tfqp-waiting)
+  (let (tfqp-samples tfqp-before tfqp-replied tfqp-waiting tfqp-columns)
     (tfqp-open)
+    (when tfqp-line (tfqp-verify-line))
     (tfqp-filter)
     (tfqp-confirm)
     (tfqp-check-undo)
@@ -191,6 +242,9 @@
   (setq-local eglot--docver 0 eglot-current-linepos-function #'eglot-utf-16-linepos
               eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos)
   (setq tfqp-response (tfqp-actions))
+  (when tfqp-line
+    (let ((added (plist-put (copy-sequence (aref tfqp-response 0)) :title tfqp-added)))
+      (setq tfqp-more (vconcat tfqp-response (vector added)))))
   (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () 'sample))
             ((symbol-function 'eglot-server-capable) (lambda (_) t))
             ((symbol-function 'eglot--managed-buffers) (lambda (_) nil))

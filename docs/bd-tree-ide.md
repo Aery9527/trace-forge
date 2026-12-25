@@ -48,7 +48,7 @@
     - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
     - [背景目標準備](../lisp/sd-leaf-edit-targets.md): 核對目標路徑，等待背景分頁加入原服務，清理暫開分頁。
     - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對分頁與快照，必要時重查建議和路徑，交付整批編輯。
-    - [純 Java 來源目錄涵蓋](../lisp/sd-leaf-java-coverage.md) (planned): 核對可能含有舊名稱的 Java 檔案是否都在服務已知的來源目錄內。
+    - [純 Java 來源目錄涵蓋](../lisp/sd-leaf-java-coverage.md): 核對可能含有舊名稱的 Java 檔案是否都在服務已知的來源目錄內。
     - [符號重新命名](../lisp/sd-leaf-rename.md) (planned): 在游標處更改名稱，更新服務辨識的用法。
     - [快速修正](../lisp/sd-leaf-quick-fix.md) (planned): 列出目前位置可用的修正，套用選取的文字修改。
     - [程式碼格式化](../lisp/sd-leaf-reformat.md) (planned): 依選取範圍向服務要求格式化。
@@ -108,8 +108,9 @@ flowchart LR
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI
     Action -->|預計在純 Java 改名前檢查| Coverage[純 Java 來源目錄涵蓋]
-    Coverage -->|預計查詢來源目錄| Service
-    Coverage -->|預計補入缺少的來源目錄| Targets[背景目標準備]
+    Coverage -->|查詢來源目錄| Service
+    Coverage -->|搜尋舊名稱| TextSearch[文字搜尋]
+    Coverage -->|補入缺少的來源目錄| Targets[背景目標準備]
     Coverage -->|已涵蓋| Edit[語言服務編輯]
     Service -->|預計回傳文字建議| Edit
     Edit -->|解析與換算| Review[編輯回應驗證]

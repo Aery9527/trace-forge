@@ -969,13 +969,13 @@ pwsh -NoProfile -File .\tests\launch.ps1
 & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --batch --eval "(setq load-prefer-newer t)" -L lisp -l tests/actions.el -l tests/editing.el -l tests/edit-batch.el -l tests/plugins.el -l tests/trust.el -l tests/symbols.el -l tests/text-search.el -f ert-run-tests-batch-and-exit
 ```
 
-若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Go 編輯、Go 模組目錄、語言服務、自動啟動、語言服務查詢、文件跳轉、位置清單、專案用法、程式開發、問題清單、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗和跨檔搜尋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
+若採用上述 31.1 專用安裝目錄，可在儲存庫根目錄執行外觀、工作台、Go 編輯、Go 模組目錄、語言服務、自動啟動、語言服務查詢、文件跳轉、位置清單、專案用法、程式開發、問題清單、專案信任提示、Find 工具窗、檔內尋找、共用彈窗、全域導覽、命中預覽、跨檔搜尋和設定測試。全域導覽、Find 工具窗、跨檔搜尋和純 Java 來源目錄涵蓋測試需要 PATH 中的 rg.exe。兩項實機路徑案例需要 Windows 系統字碼頁 950，並分別要求暫存目錄所在磁碟區可為含 `😀` 與 `𠮷` 的目錄提供可用短名，或短名仍含 `caféx`。環境不符時會略過對應案例，整組回傳非零結束碼。測試會另開原生視窗，完成後自動關閉。測試紀錄會寫到暫存目錄。
 
 請使用 PowerShell 7.6 以上版本。編輯路徑、共用及各語言的工作區測試會使用目前版本的 PowerShell 查詢路徑。編輯路徑測試還需要暫存磁碟支援硬連結。Java 工作區與服務測試使用模擬檔案及 PowerShell 測試伺服器，無須安裝 JDK 或 JDT LS。Go 服務測試使用 PowerShell 模擬伺服器，無須安裝 gopls。Python 工作區、Python 服務及自動啟動測試需要 `%ProgramFiles%\nodejs\node.exe` 20.13.1 以上。測試使用本機模擬服務，無須安裝 basedpyright。暫存目錄須允許建立接合點。若磁碟區未提供短檔名，相關案例會略過，整組回傳非零結束碼。
 
 ```powershell
 $env:TRACEFORGE_SHELL = Join-Path $PSHOME 'pwsh.exe'
-foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
+foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', 'go-workspace', 'go-lsp', 'service', 'python-workspace', 'python-lsp', 'java-workspace', 'java-lsp', 'java-source', 'maven', 'lsp', 'lsp-query', 'edit-response', 'edit-targets', 'workspace-edit', 'java-coverage', 'navigation', 'locations', 'usages', 'code', 'problems', 'trust-ui', 'find-window', 'find', 'popup', 'search', 'text-preview', 'find-in-path', 'settings') {
     $env:TF_ERT_LOG = Join-Path $env:TEMP ("TraceForge-ert-" + [guid]::NewGuid() + ".txt")
     & "$env:LOCALAPPDATA\TraceForge\emacs-31.1\bin\emacs.exe" -Q --eval "(setq load-prefer-newer t)" --init-directory "$env:LOCALAPPDATA\TraceForge\test-user" -L lisp -l "tests/$suite.el"
     Get-Content -LiteralPath $env:TF_ERT_LOG -Encoding utf8
@@ -1019,6 +1019,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [編輯回應驗證](lisp/sd-leaf-edit-response.md) 核對語言服務回覆的目標、版本與修改範圍。[測試](tests/edit-response.el) 涵蓋不同欄位編碼、混合換行與過期快照。
 - [背景目標準備](lisp/sd-leaf-edit-targets.md) 在工作台背景開啟文件，核對同一服務並清理暫開分頁。[測試](tests/edit-targets.el) 涵蓋分批準備、逾時、取消與保留草稿。
 - [語言服務編輯](lisp/sd-leaf-workspace-edit.md) 依分頁快照決定是否重查修改建議，在記憶體中整批套用。[測試](tests/workspace-edit.el) 涵蓋跨檔修改、失效、取消和復原。
+- [純 Java 來源目錄涵蓋](lisp/sd-leaf-java-coverage.md) 在改名前搜尋含舊名稱的文件，必要時讓服務在背景辨認其他來源目錄。[測試](tests/java-coverage.el) 涵蓋多個來源目錄、未儲存分頁、搜尋不完整及中止清理。
 - [外觀模組](lisp/sd-leaf-appearance.md) 管理字型、配色與預覽。警告圖示、文字與連結採用本機 IDEA Islands 主題的配色。已在 Windows 測試提示列上確認三者跟隨介面主題預覽與取消，編輯器仍保留原配色。[外觀測試](tests/appearance.el) 以原生視窗驗證 Emacs 顯示屬性。
 - [語言服務自動啟動](lisp/sd-leaf-lsp.md) 已通過 [137 項測試](tests/lsp.el)。已連線的來源分頁可要求核對指定背景分頁是否由同一服務接管。第一次需要服務時會分次載入相依套件。切換分頁後等候 0.2 秒，優先檢查目前的 Go、Python 或 Java 分頁，再相隔 0.5 秒逐一檢查未儲存的其他支援分頁。本視窗信任狀態或位置記錄變更時立即停止服務，再依新選擇重新檢查。其他視窗的變更不保證即時生效。
 - [編輯路徑檢查](lisp/sd-leaf-edit-paths.md)每批最多核對 32 份文件，遇到接合點、硬連結或遺失檔案時拒絕整批。尚未接入重新命名。實測 32 檔、編碼後 29,940 字元的清單通過路徑檢查，但本機 Emacs 31.1 無法讀取其中一個完整路徑長 270 字元的檔案。背景開檔會再核對讀寫能力。

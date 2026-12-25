@@ -52,7 +52,7 @@
     - [符號重新命名](../lisp/sd-leaf-rename.md): 在游標處更改名稱，更新服務辨識的用法。
     - [快速修正](../lisp/sd-leaf-quick-fix.md): 列出目前位置可用的修正，套用選取的文字修改。
     - [快速修正重查](../lisp/sd-leaf-fix-recheck.md): 準備未開啟的目標，重新取得並比對完整修改。
-    - [程式碼格式化](../lisp/sd-leaf-reformat.md) (planned): 依選取範圍向服務要求格式化。
+    - [程式碼格式化](../lisp/sd-leaf-reformat.md): 依選區要求全檔或選段格式化，核對並套用單檔修改。
     - [整理匯入](../lisp/sd-leaf-optimize-imports.md) (planned): 要求服務整理目前檔案的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。

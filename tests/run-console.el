@@ -649,6 +649,209 @@
     (tf-rc-build-error config "環境變數")
     (tf-rc-build-error (plist-put (tf-rc-env-config nil) :before config) "環境變數")))
 
+(defconst tf-rc-check-reason "啟動條件已改變" "拒絕交接的測試診斷。")
+(defconst tf-rc-check-failed "無法確認主程式可以啟動，請重新執行" "無效回傳值的診斷。")
+(defconst tf-rc-check-field ":check-main" "交接檢查設定名稱。")
+
+(defun tf-rc-check-config (check)
+  "建立會呼叫 CHECK 的成功建置與主程式。"
+  (let ((cfg (tf-rc-config tf-rc-success)))
+    (setq cfg (plist-put cfg :before (tf-rc-builder tf-rc-success)))
+    (plist-put cfg :check-main check)))
+
+(defun tf-rc-check-start (cfg)
+  "以 CFG 啟動並記錄回呼所在的緩衝區。"
+  (traceforge-run-console-start
+   (traceforge-run-console-prepare cfg tf-rc-lib)
+   (lambda (code reason) (push (list code reason (current-buffer)) tf-rc-results))))
+
+(ert-deftest tf-rc-check-invalid ()
+  "準備階段拒絕非函式，不停止目前執行。"
+  (tf-rc-with tf-rc-idle
+    (let ((proc (get-buffer-process buffer)))
+      (tf-rc-build-error (tf-rc-check-config t) tf-rc-check-field)
+      (should (process-live-p proc)))))
+
+(ert-deftest tf-rc-check-single ()
+  "無建置時不接受交接函式。"
+  (tf-rc-build-error (plist-put (tf-rc-config tf-rc-success) :check-main #'ignore) tf-rc-check-field))
+
+(ert-deftest tf-rc-check-builder ()
+  "建置階段不能指定交接函式。"
+  (let ((cfg (tf-rc-check-config nil)))
+    (plist-put cfg :before (plist-put (plist-get cfg :before) :check-main #'ignore))
+    (tf-rc-build-error cfg tf-rc-check-field)))
+
+(ert-deftest tf-rc-check-snapshot ()
+  "啟動前只呼叫準備時的檢查一次，允許檢查暫時切換緩衝區。"
+  (let (tf-rc-results seen)
+    (with-temp-buffer
+      (let* ((other (current-buffer))
+             (check (lambda ()
+                      (push (list (current-buffer) (traceforge-run-console-live-p)
+                                  (string-search (tf-rc-win tf-rc-file) (buffer-string))) seen)
+                      (set-buffer other)
+                      t))
+             (cfg (tf-rc-check-config check))
+             (request (traceforge-run-console-prepare cfg tf-rc-lib)))
+        (plist-put cfg :check-main #'ignore)
+        (with-temp-buffer
+          (traceforge-run-console-start
+           request (lambda (code reason) (push (list code reason (current-buffer)) tf-rc-results)))
+          (tf-rc-finished 0)
+          (should (equal seen (list (list (current-buffer) t nil))))
+          (should (string-search (tf-rc-win tf-rc-file) (buffer-string)))))
+      (should (zerop (buffer-size))))))
+
+(defun tf-rc-check-rejected (check reason)
+  "確認 CHECK 只在原主控台顯示 REASON 一次，沒有啟動主程式。"
+  (let (tf-rc-results)
+    (with-temp-buffer
+      (tf-rc-check-start (tf-rc-check-config check))
+      (tf-rc-wait (lambda () tf-rc-results))
+      (should (equal tf-rc-results (list (list nil reason (current-buffer)))))
+      (should-not (traceforge-run-console-live-p))
+      (should-not (string-search (tf-rc-win tf-rc-file) (buffer-string)))
+      (should (= 1 (count-matches (regexp-quote reason) (point-min) (point-max)))))))
+
+(ert-deftest tf-rc-check-deny ()
+  "切換緩衝區後否決，另一個緩衝區不變。"
+  (with-temp-buffer
+    (let ((other (current-buffer)) (reason (concat " " tf-rc-check-reason " ")))
+      (tf-rc-check-rejected (lambda () (set-buffer other) reason) reason)
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-check-result ()
+  "只有 t 放行，無效值都回報相同診斷。"
+  (dolist (value '(nil "" " \t\n" 1 yes))
+    (tf-rc-check-rejected (lambda () value) tf-rc-check-failed)))
+
+(ert-deftest tf-rc-check-error ()
+  "檢查報錯時回報診斷。"
+  (tf-rc-check-rejected (lambda () (error "%s" tf-rc-check-reason)) tf-rc-check-reason))
+
+(ert-deftest tf-rc-check-quit ()
+  "檢查中斷時回報診斷。"
+  (tf-rc-check-rejected (lambda () (signal 'quit nil)) (error-message-string '(quit))))
+
+(ert-deftest tf-rc-check-input ()
+  "檢查期間不能送出輸入，交接後保留待送文字及游標。"
+  (let* ((tf-rc-results nil) checked (step (tf-rc-builder tf-rc-hold))
+         (cfg (tf-rc-check-config
+               (lambda ()
+                 (setq checked t)
+                 (condition-case err (traceforge-run-console-send)
+                   (user-error (and (string-search "建置" (error-message-string err)) t))))))
+         (text "待送文字"))
+    (with-temp-buffer
+      (plist-put cfg :before step)
+      (plist-put cfg :arguments (plist-get (tf-rc-config tf-rc-main) :arguments))
+      (tf-rc-check-start cfg)
+      (tf-rc-until tf-rc-build-ready)
+      (insert text)
+      (backward-char)
+      (tf-rc-build-allow step)
+      (tf-rc-until tf-rc-main-ready)
+      (should checked)
+      (should (string-suffix-p text (buffer-string)))
+      (should (= (point) (1- (point-max))))
+      (traceforge-run-console-stop))))
+
+(defun tf-rc-check-outcome (choice)
+  "以 CHOICE 模擬已失效的檢查結果。"
+  (pcase choice
+    ('deny tf-rc-check-reason)
+    ('error (error "%s" tf-rc-check-reason))
+    ('quit (signal 'quit nil))
+    ('invalid nil)
+    (_ t)))
+
+(defun tf-rc-check-cancel (close choice)
+  "檢查中依 CLOSE 關閉或停止，忽略隨後的 CHOICE。"
+  (let* (tf-rc-results checked
+         (before (process-list))
+         (owner (generate-new-buffer " *交接取消*"))
+         (check (lambda ()
+                  (setq checked t)
+                  (if close (kill-buffer owner) (traceforge-run-console-stop))
+                  (tf-rc-check-outcome choice))))
+    (unwind-protect
+        (progn
+          (with-current-buffer owner (tf-rc-check-start (tf-rc-check-config check)))
+          (tf-rc-wait (lambda () (or checked tf-rc-results)))
+          (should checked)
+          (should-not tf-rc-results)
+          (if close (should-not (buffer-live-p owner))
+            (with-current-buffer owner
+              (should-not (traceforge-run-console-live-p))
+              (should (string-suffix-p "Process stopped\n" (buffer-string)))
+              (should-not (string-search (tf-rc-win tf-rc-file) (buffer-string)))))
+          (should-not (seq-difference (process-list) before)))
+      (when (buffer-live-p owner) (kill-buffer owner)))))
+
+(defconst tf-rc-check-late '(accept deny invalid error quit) "取消後不應再處理的回傳與例外。")
+
+(ert-deftest tf-rc-check-stop ()
+  "檢查中停止，不啟動、不通知。"
+  (dolist (choice tf-rc-check-late) (tf-rc-check-cancel nil choice)))
+
+(ert-deftest tf-rc-check-close ()
+  "檢查中關閉，不啟動、不通知。"
+  (dolist (choice tf-rc-check-late) (tf-rc-check-cancel t choice)))
+
+(ert-deftest tf-rc-check-replace ()
+  "檢查中停止原執行並在另一個主控台執行，不干擾新程序。"
+  (let (tf-rc-results checked)
+    (with-temp-buffer
+      (let* ((other (current-buffer))
+             (check (lambda ()
+                      (traceforge-run-console-stop)
+                      (set-buffer other)
+                      (tf-rc-start tf-rc-success)
+                      (setq checked t)
+                      tf-rc-check-reason)))
+        (with-temp-buffer
+          (tf-rc-check-start (tf-rc-check-config check))
+          (tf-rc-wait (lambda () (or checked tf-rc-results)))
+          (should checked)
+          (should-not (traceforge-run-console-live-p))
+          (should-not (string-search tf-rc-check-reason (buffer-string)))))
+      (tf-rc-finished 0)
+      (should-not (string-search tf-rc-check-reason (buffer-string))))))
+
+(ert-deftest tf-rc-check-build-fail ()
+  "建置失敗不檢查。"
+  (let* (called tf-rc-results (cfg (tf-rc-check-config (lambda () (setq called t)))))
+    (with-temp-buffer
+      (tf-rc-check-start (plist-put cfg :before (tf-rc-builder "31")))
+      (tf-rc-finished 31)
+      (should-not called))))
+
+(ert-deftest tf-rc-check-missing ()
+  "缺少主程式不檢查。"
+  (let* (called (cfg (tf-rc-check-config (lambda () (setq called t)))))
+    (plist-put cfg :program (expand-file-name "missing-main.exe" tf-rc-root))
+    (should (string-search "missing-main.exe" (tf-rc-build-diagnostic cfg)))
+    (should-not called)))
+
+(ert-deftest tf-rc-check-no-report ()
+  "建置回報無效不檢查。"
+  (let* (called (cfg (tf-rc-check-config (lambda () (setq called t)))))
+    (cl-letf (((symbol-function 'traceforge-run-console--code) (lambda (_) nil)))
+      (should (stringp (tf-rc-build-diagnostic cfg))))
+    (should-not called)))
+
+(ert-deftest tf-rc-check-cancel-build ()
+  "建置中停止或關閉都不檢查或回呼。"
+  (dolist (close '(nil t))
+    (let* (called tf-rc-results (cfg (tf-rc-check-config (lambda () (setq called t)))))
+      (with-temp-buffer
+        (tf-rc-check-start (plist-put cfg :before (tf-rc-builder tf-rc-hold)))
+        (tf-rc-until tf-rc-build-ready)
+        (if close (kill-buffer (current-buffer)) (traceforge-run-console-stop)))
+      (should-not called)
+      (should-not tf-rc-results))))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

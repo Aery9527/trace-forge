@@ -88,7 +88,11 @@
          (args (plist-get config :arguments))
          (packet (traceforge-run-console--packet (list program directory) (plist-get config :environment) args))
          (line (mapconcat #'traceforge-run-console--display-argument (cons program args) " ")))
+    (when-let* ((check (plist-get config :check-main)))
+      (unless (and pending (functionp check))
+        (user-error ":check-main 只接受有建置時指定的主程式檢查函式")))
     (list :helper helper :program program :packet packet :line line
+          :check-main (plist-get config :check-main)
           :unset-environment (traceforge-run-console--exclusions config))))
 
 (defun traceforge-run-console-prepare (config source)
@@ -181,16 +185,36 @@
            (t (traceforge-run-console--status code))))
     (funcall callback code reason)))
 
+(defun traceforge-run-console--check-main (request)
+  "核對 REQUEST 的執行檔和選用檢查，回傳診斷或 nil。"
+  (let ((program (plist-get request :program))
+        (check (plist-get request :check-main)))
+    (cond
+     ((not (file-regular-p program)) (concat "Compiled binary cannot be executed\n" program))
+     (check
+      (let ((result (funcall check)))
+        (cond ((eq result t) nil)
+              ((and (stringp result) (not (string-blank-p result))) result)
+              (t "無法確認主程式可以啟動，請重新執行")))))))
+
+(defun traceforge-run-console--handoff (request)
+  "啟動 REQUEST，換上新管線後失敗也須清理並回報。"
+  (condition-case err
+      (traceforge-run-console--launch request)
+    ((error quit) (traceforge-run-console--complete nil (error-message-string err)))))
+
 (defun traceforge-run-console--advance ()
-  "建置成功後接續主程式。交接失敗時將診斷交回呼叫端。"
-  (let* ((request traceforge-run-console--next)
-         (program (plist-get request :program))
-         (failure (condition-case err
-                      (if (file-regular-p program)
-                          (progn (traceforge-run-console--launch request) nil)
-                        (concat "Compiled binary cannot be executed\n" program))
-                    ((error quit) (error-message-string err)))))
-    (when failure (traceforge-run-console--complete nil failure))))
+  "建置成功後檢查並交接，忽略檢查期間已停止或關閉的執行。"
+  (let* ((owner (current-buffer))
+         (proc traceforge-run-console--process)
+         (request traceforge-run-console--next)
+         (reason (condition-case err
+                     (save-current-buffer (traceforge-run-console--check-main request))
+                   ((error quit) (error-message-string err)))))
+    (when (and (buffer-live-p owner) (eq owner (current-buffer))
+               (eq proc traceforge-run-console--process) (eq request traceforge-run-console--next))
+      (if reason (traceforge-run-console--complete nil reason)
+        (traceforge-run-console--handoff request)))))
 
 (defun traceforge-run-console--notify ()
   "兩條管線都已結束時，依本階段的回報決定是否繼續。"

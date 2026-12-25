@@ -51,6 +51,12 @@
 (defclass traceforge-go-server (traceforge-eglot-server) ()
   "由工作台啟動的 gopls 連線。")
 
+(cl-defmethod eglot-handle-notification :around
+  ((server traceforge-go-server) (method (eql textDocument/publishDiagnostics))
+   &key uri version diagnostics &allow-other-keys)
+  "gopls 省略版本 0。避免 Eglot 把延遲送達的開檔診斷當成目前版本。"
+  (cl-call-next-method server method :uri uri :version (or version 0) :diagnostics diagnostics))
+
 (cl-defmethod eglot-initialization-options ((_server traceforge-go-server))
   "由 gopls 在背景監看檔案，不要求使用者變更遙測設定。"
   '(:fileWatcher "fsnotify" :telemetryPrompt :json-false))

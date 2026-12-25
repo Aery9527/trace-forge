@@ -505,6 +505,88 @@
       (should (eq :json-false (plist-get (plist-get (tf-gl-answer 102) :result) :success)))
       (should (eq :json-false (plist-get (plist-get (tf-gl-answer 103) :result) :applied))))))
 
+(defun tf-gl-version-send (server version &optional clear)
+  "讓 SERVER 處理 VERSION 的真實通知流程，CLEAR 非空時清除。"
+  (let ((diag '(:code "UnusedImport" :source "compiler" :severity 1 :message "未使用"
+                :range (:start (:line 1 :character 7) :end (:line 1 :character 11)))))
+    (apply #'eglot-handle-notification server 'textDocument/publishDiagnostics
+           :uri (eglot-path-to-uri buffer-file-name) :diagnostics (if clear [] (vector diag))
+           (when version (list :version version)))))
+
+(defun tf-gl-version-ready (edit)
+  "在已開啟的來源分頁準備版本 0。EDIT 非空時再輸入一次。"
+  (goto-char (point-min))
+  (forward-line 1)
+  (insert "import \"os\"\n")
+  (let ((server (tf-gl-ready)))
+    (tf-gl-wait (lambda () (flymake-diagnostics)))
+    (should (= 0 eglot--docver))
+    (tf-gl-version-send server nil t)
+    (should-not (flymake-diagnostics))
+    (when edit
+      (goto-char (point-max))
+      (insert "// 草稿\n")
+      (should (= 1 eglot--docver)))
+    server))
+
+(defun tf-gl-version-current ()
+  "取得目前唯一一筆診斷的版本。"
+  (let ((items (flymake-diagnostics)))
+    (should (length= items 1))
+    (alist-get 'eglot--doc-version (flymake-diagnostic-data (car items)))))
+
+(ert-deftest tf-gl-version-open ()
+  "未附版本的通知在開檔版本可作為未使用證明。"
+  (tf-gl
+    (require 'traceforge-imports-go)
+    (tf-gl-version-send (tf-gl-version-ready nil) nil)
+    (should (equal 0 (tf-gl-version-current)))
+    (let ((reply (traceforge-imports-go-check tf-gl-body)))
+      (should-not (plist-get reply :reason))
+      (should-not (plist-get reply :pending)))))
+
+(ert-deftest tf-gl-version-delayed ()
+  "編輯後收到未附版本的通知，不能用來核准移除匯入。"
+  (tf-gl
+    (require 'traceforge-imports-go)
+    (tf-gl-version-send (tf-gl-version-ready t) nil)
+    (let ((reply (traceforge-imports-go-check (concat tf-gl-body "// 草稿\n"))))
+      (should (equal (plist-get reply :pending) '("os"))))
+    (should-not (flymake-diagnostics))))
+
+(ert-deftest tf-gl-version-explicit ()
+  "明示同版的通知通過並保留原始版本。"
+  (tf-gl
+    (tf-gl-version-send (tf-gl-version-ready t) 1)
+    (should (equal 1 (tf-gl-version-current)))))
+
+(ert-deftest tf-gl-version-old ()
+  "編輯後仍拒絕明示版本 0 的通知。"
+  (tf-gl
+    (tf-gl-version-send (tf-gl-version-ready t) 0)
+    (should-not (flymake-diagnostics))))
+
+(ert-deftest tf-gl-version-base ()
+  "基底類別沿用 Eglot 將無版本通知視為目前版本的行為。"
+  (let ((traceforge-go-lsp--profile (copy-traceforge-profile traceforge-go-lsp--profile)))
+    (setf (traceforge-profile-class traceforge-go-lsp--profile) 'traceforge-eglot-server)
+    (tf-gl
+      (let ((server (tf-gl-version-ready t)))
+        (should (eq (eieio-object-class-name server) 'traceforge-eglot-server))
+        (tf-gl-version-send server nil)
+        (should (equal 1 (tf-gl-version-current)))))))
+
+(ert-deftest tf-gl-version-clear ()
+  "無版本的空通知可清除版本 0，但不能清除新版診斷。"
+  (tf-gl
+    (let ((server (tf-gl-version-ready t)))
+      (tf-gl-version-send server 1)
+      (should (equal 1 (tf-gl-version-current)))
+      (tf-gl-version-send server nil t)
+      (should (equal 1 (tf-gl-version-current)))
+      (tf-gl-version-send server 1 t)
+      (should-not (flymake-diagnostics)))))
+
 (ert-deftest tf-gl-diagnose ()
   "大小寫與編碼不同仍收到診斷，修正後清除，忽略其他文件。"
   (tf-gl

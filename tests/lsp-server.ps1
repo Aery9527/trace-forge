@@ -81,7 +81,7 @@ while ($null -ne ($message = Read-Message)) {
     }
     if ($message.method -eq 'textDocument/didChange') {
         Send-Reply @{ method='textDocument/publishDiagnostics'; params=@{
-            uri=$message.params.textDocument.uri; diagnostics=@()
+            uri=$message.params.textDocument.uri; version=$message.params.textDocument.version; diagnostics=@()
         } }
     }
 }

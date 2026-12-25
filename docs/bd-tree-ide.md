@@ -62,6 +62,7 @@
     - [Run 操作介面](../lisp/sd-leaf-run-view.md): 顯示執行分頁、處理輸入編輯並轉送工具操作。
     - [純 Java 執行設定](../lisp/sd-leaf-run-java.md): 選取 JDK，準備編譯與主類別啟動資料。
     - [Maven 執行準備](../lisp/sd-leaf-maven-prepare.md) (planned): 確認工作區變更並協調同步、建置與執行路徑查詢。
+    - [Maven 建置請求](../lisp/sd-leaf-maven-requests.md): 讀取 Maven 執行模型、要求增量建置並重新核對模型。
     - [Maven 執行路徑](../lisp/sd-leaf-maven-paths.md): 核對建置模組、主要來源與執行類別路徑。
     - [Go 執行設定](../lisp/sd-leaf-run-go.md): 選擇 Go 工具，準備套件建置與啟動資料。
     - [Python 執行設定](../lisp/sd-leaf-run-python.md): 選擇直譯器並建立目前檔案的執行設定。
@@ -135,8 +136,11 @@ flowchart LR
     JavaRun -->|編譯、執行與清理| Run
     Run -->|要求 Maven 執行設定| MavenPrepare[Maven 執行準備]
     MavenPrepare -->|確認同步狀態與文件歸屬| Java
-    MavenPrepare -->|核對模組與相依範圍| MavenPaths[Maven 執行路徑]
-    MavenPaths -->|模組與類別路徑| MavenPrepare
+    MavenPrepare -->|要求查詢或增量建置| MavenRequests[Maven 建置請求]
+    MavenRequests -->|核對服務與輪次| Java
+    MavenRequests -->|核對模組與相依範圍| MavenPaths[Maven 執行路徑]
+    MavenPaths -->|模組與類別路徑| MavenRequests
+    MavenRequests -->|交付模型或失敗原因| MavenPrepare
     MavenPrepare -->|建置結果與執行資料| Run
     Run -->|要求執行設定| PyRun[Python 執行設定]
     PyRun -->|工具與引數| Run

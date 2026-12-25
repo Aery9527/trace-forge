@@ -1084,7 +1084,7 @@ foreach ($suite in 'appearance', 'workbench', 'workspace', 'edit-paths', 'go', '
 - [編輯回應驗證](lisp/sd-leaf-edit-response.md) 核對語言服務回覆的目標、版本與修改範圍。[測試](tests/edit-response.el) 涵蓋不同欄位編碼、混合換行與過期快照。
 - [背景目標準備](lisp/sd-leaf-edit-targets.md) 在工作台背景開啟文件，核對同一服務並清理暫開分頁。[測試](tests/edit-targets.el) 涵蓋分批準備、逾時、取消與保留草稿。
 - [語言服務編輯](lisp/sd-leaf-workspace-edit.md) 依分頁快照決定是否重查修改建議，在記憶體中整批套用。[測試](tests/workspace-edit.el) 涵蓋跨檔修改、失效、取消和復原。
-- [程式碼格式化](lisp/sd-leaf-reformat.md) 已通過 30 項[原生視窗測試](tests/reformat.el)。在 Windows Emacs 31.1 的隔離工作台以模擬按鍵驗證 [Ctrl+Alt+L](#格式化程式碼)。gopls 和 JDT LS 都能取消後重試全檔格式化。純 Java 另測試整行、從行中開始及 Tab 縮排選段。五例都能一次復原、重做，磁碟原文不變。Go 選段和 Python 全檔、選段都會提示不支援，未送出格式化要求。主選單和動作搜尋保留選區的測試使用模擬服務。實體鍵盤和四款 IDE 的並排操作尚未驗收。
+- [程式碼格式化](lisp/sd-leaf-reformat.md) 已通過 30 項[原生視窗測試](tests/reformat.el)。在 Windows Emacs 31.1 的隔離工作台以模擬按鍵驗證 [Ctrl+Alt+L](#格式化程式碼)。gopls 和 JDT LS 都能取消後重試全檔格式化。純 Java 另測試整行、從行中開始及 Tab 縮排選段。五例都能一次復原、重做，磁碟原文不變。Go 選段和 Python 全檔、選段都會提示不支援，未送出格式化要求。主選單和動作搜尋保留選區的測試使用模擬服務。[2,000 行格式化量測](lisp/sd-leaf-reformat-perf.md)共 52 輪，全部能復原、重做及再次復原。111 個受限區間最長 146.387 毫秒，出現在合成選段套用。實體鍵盤和四款 IDE 的並排操作尚未驗收。
 - [快速修正重查](lisp/sd-leaf-fix-recheck.md) 可在背景準備未開啟的目標，再向語言服務確認完整修改是否相同。[54 項原生視窗測試](tests/fix-recheck.el) 使用模擬服務回覆。
 - [符號改名效能](lisp/sd-leaf-rename-perf.md) 在 Windows Emacs 31.1、Go 1.27.3 與 gopls 0.22.0，以 [PowerShell 腳本](lisp/benchmark-rename.ps1) 指定 `-Go`、`-Gopls` 完整路徑執行。版本 `3a908c7` 的 25 輪測試每輪修改 32 份文件共 96 處。最大同步停頓 106.563 毫秒，從按鍵到完成最長 2.420 秒。每檔 300 行且大多是註解，結果不能推及大型文件、Python 或 Java。
 - [純 Java 來源目錄涵蓋](lisp/sd-leaf-java-coverage.md) 在改名前搜尋含舊名稱的文件，必要時讓服務在背景辨認其他來源目錄。[測試](tests/java-coverage.el) 涵蓋多個來源目錄、未儲存分頁、搜尋不完整及中止清理。

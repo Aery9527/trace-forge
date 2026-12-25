@@ -171,6 +171,7 @@ flowchart LR
     RunView -->|重跑、停止、關閉、收合或切換焦點| Run
     RunView -->|送出輸入及檔案結尾| RunConsole
     Run -->|顯示或收合| UI
+    Run -.->|測試執行名稱| UI
     Action -->|受信任專案手動開啟| Terminal[終端機工具窗]
     Terminal -->|開啟及聚焦| TerminalView[終端操作介面]
     TerminalView -->|開啟、按鍵及尺寸| Session[終端工作階段]

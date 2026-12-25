@@ -9,6 +9,7 @@
 (require 'tab-bar)
 (require 'tab-line)
 
+(defvar traceforge-workbench-test-name-function nil "在目前的 Go 測試檔取得右鍵執行名稱的無引數函式。")
 (defvar traceforge-workbench-move-hook nil "搜尋命令完成文件定位後呼叫，不接收參數。")
 (defvar traceforge-workbench-stop-hook nil "工作台開始停用時，逐一呼叫不接收參數的清理函式。")
 
@@ -1211,15 +1212,19 @@
       item)))
 
 (defun traceforge-workbench--run-name (file)
-  "依 FILE 名稱標示執行項目，顯示選單時不檢查工具或來源內容。"
+  "依 FILE 選擇執行項目名稱，測試檔由提供者依目前游標判斷。"
   (let ((name (file-name-nondirectory file)))
     (cond
      ((string-suffix-p ".py" name t) (file-name-base name))
      ((and (string-suffix-p ".java" name)
            (not (member name '("module-info.java" "package-info.java"))))
       (file-name-base name))
+     ((string-suffix-p "_test.go" name)
+      (when-let* (((functionp traceforge-workbench-test-name-function))
+                  (label (save-mark-and-excursion (funcall traceforge-workbench-test-name-function)))
+                  ((stringp label)) ((not (string-blank-p label))))
+        label))
      ((and (string-suffix-p ".go" name)
-           (not (string-suffix-p "_test.go" name))
            (not (string-match-p "\\`[._]" name)))
       (concat "go build " (file-name-nondirectory (directory-file-name (file-name-directory file))))))))
 

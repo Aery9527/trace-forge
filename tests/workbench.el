@@ -3654,6 +3654,92 @@
 (defconst tf-wb-go-run "Run 'go build server'")
 (defconst tf-wb-go-edit "Paste")
 
+(defvar traceforge-workbench-test-name-function)
+(defconst tf-wb-test-file "server/x_test.go")
+(defconst tf-wb-test-name "Test甲 in server")
+(defconst tf-wb-test-label "Run 'Test甲 in server'")
+
+(ert-deftest tf-workbench-test-point ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (traceforge-workbench-test-name-function
+            (lambda () (if (= 3 (point)) tf-wb-test-name "Test乙 in server"))))
+      (tf-wb-ctx-click 3)
+      (should (equal tf-wb-test-label (cadr (car (last (tf-wb-ctx-items))))))
+      (setq tf-wb-ctx-choice "Run 'Test乙 in server'")
+      (tf-wb-ctx-click 5)
+      (should (= called 5)))))
+
+(ert-deftest tf-workbench-test-filter ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (traceforge-workbench-test-name-function
+            (lambda () (push (point) called) nil)))
+      (tf-wb-ctx-click 3)
+      (should (equal called '(3)))
+      (dolist (result '(nil "" "  " t))
+        (setq traceforge-workbench-test-name-function (lambda () result))
+        (tf-wb-ctx-click 4)
+        (should (equal tf-wb-go-edit (cadr (car (last (tf-wb-ctx-items))))))))))
+
+(ert-deftest tf-workbench-test-width ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (traceforge-workbench-test-name-function (lambda () (make-string 64 ?x))))
+      (tf-wb-ctx-click 4)
+      (should (equal (cadr (car (last (tf-wb-ctx-items))))
+                     (concat "Run '" (make-string (- 40 (string-width "…")) ?x) "…'"))))))
+
+(ert-deftest tf-workbench-test-scope ()
+  (tf-wb-run-context
+    (let ((traceforge-workbench-test-name-function (lambda () (push buffer-file-name called) tf-wb-test-name)))
+      (dolist (file (list tf-wb-go-main "a.py" "Main.java" "x_TEST.go" tf-wb-test-file))
+        (let ((buffer-file-name (expand-file-name file root)))
+          (tf-wb-ctx-click 4)))
+      (should (equal called (list (expand-file-name tf-wb-test-file root)))))))
+
+(ert-deftest tf-workbench-test-region ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (traceforge-workbench-test-name-function
+            (lambda () (push (list (point) (use-region-p)) called) tf-wb-test-name)))
+      (goto-char 5)
+      (set-mark 2)
+      (setq mark-active t)
+      (tf-wb-ctx-click 3)
+      (should (equal called '((5 t))))
+      (tf-wb-ctx-click 6)
+      (should (equal (car called) '(6 nil))))))
+
+(ert-deftest tf-workbench-test-restore ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (original (current-buffer))
+           (traceforge-workbench-test-name-function
+            (lambda ()
+              (set-mark 4)
+              (goto-char 1)
+              (setq mark-active nil)
+              (set-buffer (get-buffer "*Messages*"))
+              tf-wb-test-name)))
+      (goto-char 5)
+      (set-mark 2)
+      (setq mark-active t tf-wb-ctx-choice tf-wb-test-label)
+      (tf-wb-ctx-click 3)
+      (should (eq original (current-buffer)))
+      (should (equal (list called (point) (mark) mark-active) '(5 5 2 t))))))
+
+(ert-deftest tf-workbench-test-error ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name tf-wb-test-file root))
+           (traceforge-workbench-test-name-function
+            (lambda () (goto-char 1) (set-mark 4) (setq mark-active nil) (error "無法取得名稱"))))
+      (goto-char 5)
+      (set-mark 2)
+      (setq mark-active t)
+      (should-error (traceforge-workbench-context-menu (tf-wb-ctx-event 3)))
+      (should (equal (list (point) (mark) mark-active) '(5 2 t))))))
+
 (ert-deftest tf-workbench-go-package ()
   "同一目錄顯示相同名稱，動作接收點擊位置並依鍵位方案顯示。"
   (tf-wb-run-context

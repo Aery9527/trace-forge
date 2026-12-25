@@ -1,0 +1,122 @@
+#requires -Version 7.6
+# code-mereology-leaf: lisp/sd-leaf-run-console.md
+[CmdletBinding()]
+param(
+    [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
+    [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
+    [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$Compile
+)
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+$lab = [IO.Directory]::CreateTempSubdirectory('TF-Console-').FullName
+$lab
+$project = [IO.Directory]::CreateDirectory("$lab/專案 [A] 😀").FullName
+$init = [IO.Directory]::CreateDirectory("$lab/init").FullName
+$lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
+$emacs = Join-Path $EmacsHome 'bin/emacs.exe'
+$source = 'traceforge-run-console.el'
+$digest = [IO.File]::ReadAllText("$root/native/runner.sha256").Trim()
+if ($digest -cnotmatch '^[A-F0-9]{64}$') { throw '摘要格式不符' }
+$helper = "native/$digest/traceforge-runner.exe"
+if ((Get-FileHash -LiteralPath "$Runtime/$helper").Hash -cne $digest) { throw '執行器不符' }
+[void][IO.Directory]::CreateDirectory("$init/native/$digest")
+[void][IO.Directory]::CreateDirectory("$lab/native")
+[IO.File]::Copy("$Runtime/$helper", "$init/$helper")
+[IO.File]::Copy("$root/native/runner.sha256", "$lab/native/runner.sha256")
+[IO.File]::Copy("$root/lisp/$source", "$lib/$source")
+if (![IO.Path]::IsPathFullyQualified($Python) -or ![IO.File]::Exists($Python)) { throw '需要 Python 完整路徑' }
+
+# 只傳遞測試環境，避免從使用者目錄載入設定。
+function New-TestEmacs {
+    $info = [Diagnostics.ProcessStartInfo]::new($emacs)
+    $info.WorkingDirectory = $lab
+    $info.CreateNoWindow = $true
+    $envs = $info.Environment
+    $envs.Clear()
+    foreach ($key in 'WINDIR','SystemRoot','SystemDrive','ComSpec','ProgramFiles','ProgramData',
+             'PROCESSOR_ARCHITECTURE','PATHEXT','OS','USERNAME') { $envs[$key] = [Environment]::GetEnvironmentVariable($key) }
+    foreach ($key in 'USERPROFILE','HOME','APPDATA','LOCALAPPDATA','TEMP','TMP') { $envs[$key] = $init }
+    $envs['PATH'] = "$PSHOME;$env:SystemRoot\System32;$env:SystemRoot"
+    $envs['TF_PYTHON'] = $Python
+    $envs['PYTHONNOUSERSITE'] = '1'
+    foreach ($key in 'ROOT','FILE','NO_PLUGINS','NO_LSP') { $envs["TRACEFORGE_$key"] = '測試' }
+    $envs['TRACEFORGE_SHELL'] = Join-Path $PSHOME 'pwsh.exe'
+    $envs['TF_ERT_LOG'] = "$lab/console.log"
+    foreach ($arg in '-Q','--init-directory',$init,'-L',$lib) { $info.ArgumentList.Add($arg) }
+    return $info
+}
+
+[IO.File]::WriteAllText("$project/主程式 😀.py", @'
+import ctypes, os, sys, threading, time
+from pathlib import Path
+limit = threading.Timer(20, os._exit, [98])
+limit.daemon = True
+limit.start()
+mode = sys.argv[1]
+if mode.isdigit():
+    print("完成", mode)
+    ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(int(mode)))
+if mode == "check":
+    assert Path.cwd() == Path(__file__).parent == Path(os.environ["PYTHONPATH"])
+    for name in ("ROOT", "FILE", "SHELL", "NO_LSP", "NO_PLUGINS"):
+        assert "TRACEFORGE_" + name not in os.environ
+    assert "EM_PARENT_PROCESS_ID" not in os.environ
+    assert sys.argv[2:] == ["", '引"號', '尾端 \\', 'a&b']
+    print("標準錯誤", file=sys.stderr)
+    print("EXIT=9")
+if mode == "error":
+    raise ValueError("失敗示例")
+if mode == "format":
+    for b in '10%\r20%\r\n\x1b[31m紅色😀\x1b[0m\r\n'.encode():
+        os.write(1, bytes([b]))
+        time.sleep(.022)
+if mode == "echo":
+    for line in sys.stdin:
+        print("回覆", line.strip())
+    print("結束輸入")
+if mode == "line":
+    sys.stdout.buffer.write(b'x' * 1000000)
+    print("尾")
+if mode in ("sleep", "eof", "both"):
+    print("就緒")
+    if mode == "both":
+        sys.stdout.buffer.write(b'y' * 1500000)
+    else:
+        time.sleep(2)
+    data = sys.stdin.buffer.read()
+    assert data == b'x' * (16383 if mode == "sleep" else 1048575) + b'\n'
+    print("完整輸入")
+if mode == "busy":
+    time.sleep(.2)
+    while True:
+        sys.stdout.buffer.write((b'Q' * 99 + b'\n') * 100)
+        time.sleep(.002)
+if mode in ("closed-output", "closed-stop"):
+    os.close(0)
+    print("主程式識別碼", os.getpid())
+    print("未接收")
+    time.sleep(1 if mode == "closed-output" else 7)
+    print("仍有輸出")
+    sys.exit(41)
+if mode == "idle":
+    print("就緒")
+    time.sleep(12)
+'@)
+if ($Compile) {
+    $compileInfo = New-TestEmacs
+    $compileInfo.RedirectStandardError = $true
+    foreach ($arg in '--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/$source") {
+        $compileInfo.ArgumentList.Add($arg)
+    }
+    $compiler = [Diagnostics.Process]::Start($compileInfo)
+    $log = $compiler.StandardError.ReadToEndAsync()
+    if (!$compiler.WaitForExit(30000) -or !$log.Wait(2000)) { throw '編譯逾時' }
+    if ($compiler.ExitCode -or ![IO.File]::Exists("$lib/${source}c")) { throw "編譯失敗 $($log.Result)" }
+}
+$info = New-TestEmacs
+foreach ($arg in '-l',"$PSScriptRoot/run-console.el") { $info.ArgumentList.Add($arg) }
+$gui = [Diagnostics.Process]::Start($info)
+if (!$gui.WaitForExit(180000)) { throw "測試逾時 Emacs PID $($gui.Id)" }
+Get-Content -LiteralPath "$lab/console.log" -Encoding utf8
+exit $gui.ExitCode

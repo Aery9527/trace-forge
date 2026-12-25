@@ -60,7 +60,7 @@
     - [工具鏈與建置](../lisp/sd-leaf-toolchain.md) (planned): 管理工具鏈選擇與建置。
     - [Run 工具窗](../lisp/sd-leaf-run.md) (planned): 協調專案信任、執行組態、手動執行、重跑與停止。
     - [Python 執行設定](../lisp/sd-leaf-run-python.md): 選擇直譯器並建立目前檔案的執行設定。
-    - [執行主控台](../lisp/sd-leaf-run-console.md) (planned): 顯示輸出、接受輸入並管理執行器。
+    - [執行主控台](../lisp/sd-leaf-run-console.md): 顯示輸出、接受輸入並管理執行器。
     - [本機程式執行器](../native/sd-leaf-runner.md): 啟動採用一般管線的程式並管理其程序樹。
     - [測試執行](../lisp/sd-leaf-tests.md) (planned): 執行測試並顯示結果樹。
     - [偵錯](../lisp/sd-leaf-debug.md) (planned): 管理偵錯工作階段、斷點與變數。

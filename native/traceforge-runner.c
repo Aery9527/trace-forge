@@ -142,7 +142,7 @@ static HANDLE launch(void) {
     if (!CreateProcessW(fields, command, NULL, NULL, TRUE, flags, NULL, directory, &info.StartupInfo, &child))
         return NULL;
     CloseHandle(child.hThread);
-    CloseHandle(inherited[0]);
+    // 保留輸入讀端直到退出，避免主程式關閉輸入後，Emacs 再送資料時斷線。
     CloseHandle(inherited[1]);
     return child.hProcess;
 }

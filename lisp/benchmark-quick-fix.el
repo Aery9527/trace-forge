@@ -6,7 +6,16 @@
 (defconst tfqp-base (file-name-as-directory (getenv "TF_FIX_LAB")) "本程序的隔離目錄。")
 (defconst tfqp-root (expand-file-name "sample/" tfqp-base) "合成專案。")
 (defconst tfqp-real (equal (getenv "TF_FIX_REAL") "1") "是否改用實際 JDT LS。")
-(defconst tfqp-line (equal (getenv "TF_FIX_LINE") "1") "是否量測三次補查。")
+(defconst tfqp-line (equal (getenv "TF_FIX_CASE") "line") "是否量測三次補查。")
+(defconst tfqp-cross (member (getenv "TF_FIX_CASE") '("open" "closed")) "是否量測跨檔。")
+(defconst tfqp-closed (equal (getenv "TF_FIX_CASE") "closed") "目標是否尚未開啟。")
+(defconst tfqp-peer (expand-file-name "More.java" tfqp-root) "第二份文件。")
+(defconst tfqp-other "class More { }" "第二份文件的原文。")
+(defvar tfqp-choice nil "合成的第 99 項及其完整修改。")
+(defvar tfqp-requests nil "本輪依序送出的要求與背景開檔，最近的在前。")
+(defvar tfqp-steps nil "確認後尚未量測的回覆和預期同步段。")
+(defvar tfqp-joining nil "開檔後仍待服務接管。")
+(defvar tfqp-gap nil "等候期間扣除逾時後的最長讀取間隔。")
 (defconst tfqp-added "補充匯入" "第三次補查才出現的標題。")
 (defvar tfqp-more nil "包含新增項目的合成回覆。")
 (defvar tfqp-columns nil "本輪收到的要求起始欄，最新的在前。")
@@ -61,12 +70,68 @@
   (setq tfqp-replied (tfqp-stamp))
   (tfqp-log (if (eq (car (traceforge-query-spec job)) 'quickfix) "query" "resolve") tfqp-waiting))
 
+(defun tfqp-read (original &rest args)
+  "計算每次 ORIGINAL 讀取事件超過 ARGS 所訂逾時的時間，保留最長的一筆。"
+  (let ((timeout (nth 2 args)) (start (tfqp-stamp)))
+    (prog1 (apply original args)
+      (when (member timeout '(0.01 0.02))
+        (let* ((row (tfqp-sample "gap" start))
+               (excess (max 0.0 (- (plist-get row :ms) (* 1000 timeout)))))
+          (when (or (null tfqp-gap) (> excess (plist-get tfqp-gap :ms)))
+            (setq tfqp-gap (plist-put row :ms excess))))))))
+
+(defun tfqp-progress (event original args)
+  "核對 EVENT 順序，以 ARGS 執行 ORIGINAL 並計至重繪。"
+  (let ((step (pop tfqp-steps)) (start (tfqp-stamp)))
+    (unless (eq event (car step)) (error "未預期的回覆 %S，應為 %S" event step))
+    (tfqp-log (nth 1 step) tfqp-waiting)
+    (prog1 (apply original args)
+      (tfqp-painted (nth 2 step) start)
+      (setq tfqp-waiting (tfqp-stamp))
+      (when (eq event 'prepare)
+        (setq tfqp-joining (not (eq (car tfqp-requests) 'quickfix)))))))
+
+(defun tfqp-service (original job &rest args)
+  "首次清單沿用原計時。後續 JOB 以 ARGS 和 ORIGINAL 量解析及重查。"
+  (if tfqp-steps
+      (tfqp-progress (car (traceforge-query-spec job)) original (cons job args))
+    (tfqp-reply job)
+    (apply original job args)))
+
+(defun tfqp-paths (original &rest args)
+  "以 ARGS 執行 ORIGINAL，分開計時開檔前與套用前的核准。"
+  (tfqp-progress (if (and tfqp-closed (not (memq 'open tfqp-requests))) 'prepare 'final)
+                 original args))
+
+(defun tfqp-resume (original &rest args)
+  "若開檔後仍在等候服務，記錄每次喚醒時 ORIGINAL 處理 ARGS 的工作。"
+  (if (not tfqp-joining) (apply original args)
+    (let ((start (tfqp-stamp)))
+      (tfqp-log "join" tfqp-waiting)
+      (prog1 (apply original args)
+        (tfqp-painted "resume" start)
+        (setq tfqp-waiting (tfqp-stamp)
+              tfqp-joining (not (eq (car tfqp-requests) 'quickfix)))))))
+
+(defun tfqp-observe-cross ()
+  "計時跨檔的回覆，另記錄要求次數與實際開檔次數。"
+  (advice-add 'read-event :around #'tfqp-read)
+  (advice-add 'traceforge-lsp-query--send :before
+              (lambda (job) (push (car (traceforge-query-spec job)) tfqp-requests)))
+  (advice-add 'traceforge-workbench-open-background :before (lambda (_) (push 'open tfqp-requests)))
+  (advice-add 'traceforge-edit-paths-check :before (lambda (&rest _) (push 'paths tfqp-requests)))
+  (advice-add 'traceforge-edit-paths--complete :around #'tfqp-paths)
+  (advice-add 'traceforge-edit-targets--resume :around #'tfqp-resume)
+  (advice-add 'traceforge-lsp-query--finish :around #'tfqp-service)
+  (advice-add 'traceforge-edit-batch-apply :around (tfqp-wrap "apply")))
+
 (defun tfqp-observe ()
   "記錄等待、交付與同步編輯的界線。"
   (advice-add 'traceforge-popup-wait :before #'tfqp-before-wait)
-  (advice-add 'traceforge-lsp-query--finish :before #'tfqp-reply)
   (advice-add 'traceforge-popup-close :around (tfqp-wrap "close"))
-  (advice-add 'traceforge-workspace-edit-source :around (tfqp-wrap "apply")))
+  (if tfqp-cross (tfqp-observe-cross)
+    (advice-add 'traceforge-lsp-query--finish :before #'tfqp-reply)
+    (advice-add 'traceforge-workspace-edit-source :around (tfqp-wrap "apply"))))
 
 (defun tfqp-actions ()
   "產生 100 項建議，第一項含千字標題，只有第 99 項提供目標修改。"
@@ -102,7 +167,9 @@
 
 (defun tfqp-send (_server method params &rest options)
   "核對 METHOD 與 PARAMS，依 OPTIONS 非同步回覆。"
-  (unless (eq method :textDocument/codeAction) (error "非預期查詢 %S" method))
+  (unless (or (eq method :textDocument/codeAction)
+              (and tfqp-closed (eq method :codeAction/resolve) (equal params (aref tfqp-response 98))))
+    (error "非預期查詢 %S" method))
   (when tfqp-line
     (let* ((range (plist-get params :range)) (start (plist-get range :start))
            (column (plist-get start :character)))
@@ -112,7 +179,9 @@
         (error "要求範圍錯誤 %S" range))
       (push column tfqp-columns)))
   (run-at-time 0.03 nil (plist-get options :success-fn)
-               (if (length= tfqp-columns 4) tfqp-more tfqp-response))
+               (cond ((eq method :codeAction/resolve) tfqp-choice)
+                     ((length= tfqp-columns 4) tfqp-more)
+                     (t tfqp-response)))
   (list (max 1 (length tfqp-columns))))
 
 (defun tfqp-verify-line ()
@@ -144,6 +213,7 @@
   "核對實際執行的快速修正相關函式均來自指定的原始碼目錄。"
   (pcase-dolist (`(,fn . ,module)
                  '((traceforge-quick-fix-start . "quick-fix")
+                   (traceforge-fix-recheck-start . "fix-recheck")
                    (traceforge-edit-batch-replay . "edit-batch")
                    (traceforge-edit-response-parse . "edit-response")
                    (traceforge-edit-targets-prepare . "edit-targets")
@@ -155,7 +225,9 @@
 (defun tfqp-open ()
   "從按鍵派送到清單重繪，排除等待服務的時間。"
   (goto-char (point-min))
-  (search-forward "List")
+  (if (and tfqp-real tfqp-cross)
+      (progn (search-forward "missing") (backward-char))
+    (search-forward "List"))
   (when tfqp-line
     (beginning-of-line)
     (tfqp-diagnostics))
@@ -176,9 +248,11 @@
     (tfqp-command "page" [next])
     (unless (string-search "020" (buffer-string)) (error "沒有翻頁"))
     (tfqp-command "page" [prior]))
-  (seq-doseq (key (if tfqp-real "java.util" "99"))
+  (seq-doseq (key (cond ((not tfqp-real) "99") (tfqp-cross "create") (t "java.util")))
     (tfqp-command "filter" (vector key)))
-  (unless (string-search (if tfqp-real "Import 'List' (java.util)" "099") (buffer-string))
+  (unless (string-search (cond ((not tfqp-real) "099") (tfqp-cross "Create method 'missing()'")
+                               (t "Import 'List' (java.util)"))
+                         (buffer-string))
     (error "篩選結果不符")))
 
 (defun tfqp-confirm ()
@@ -211,6 +285,70 @@
     (unless (equal tfqp-original (with-temp-buffer (insert-file-contents file) (buffer-string)))
       (error "磁碟內容變更"))))
 
+(defun tfqp-peer-tab ()
+  "取得本次工作台中唯一的目標分頁。"
+  (let ((tab (get-file-buffer tfqp-peer)))
+    (unless (and tab (memq tab (traceforge-workbench-tabs))) (error "目標分頁未開啟"))
+    tab))
+
+(defun tfqp-cross-wait ()
+  "推進實際的事件迴圈，逐筆核對要求與回覆。"
+  (setq tfqp-steps
+        (append (when tfqp-closed
+                  '((resolveAction "resolve" "plan") (prepare "prepareWait" "open")
+                    (quickfix "requery" "choose") (resolveAction "secondResolve" "match")))
+                '((final "finalWait" "complete"))))
+  (tfqp-command "confirm" [return])
+  (setq tfqp-waiting (tfqp-stamp))
+  (let ((until (+ 95 (float-time))))
+    (while (and (traceforge-quick-fix-active-p) (< (float-time) until))
+      (read-event nil nil 0.01)))
+  (unless (and (not (traceforge-quick-fix-active-p)) tfqp-gap (not tfqp-steps)
+               (equal (reverse tfqp-requests)
+                      (if tfqp-closed '(quickfix resolveAction paths open quickfix resolveAction paths)
+                        '(quickfix paths))))
+    (error "跨檔要求或回覆不符 %S %S" tfqp-requests tfqp-steps))
+  (push tfqp-gap tfqp-samples))
+
+(defun tfqp-both (source target)
+  "核對 SOURCE 與 TARGET 兩份分頁。"
+  (unless (and (equal source (with-current-buffer tfqp-source (buffer-string)))
+               (equal target (with-current-buffer (tfqp-peer-tab) (buffer-string))))
+    (error "跨檔修改或整批復原結果不符")))
+
+(defun tfqp-disk (file original)
+  "核對 FILE 仍保留磁碟原文 ORIGINAL。"
+  (unless (equal original (with-temp-buffer (insert-file-contents file) (buffer-string)))
+    (error "磁碟原文已改變 %s" file)))
+
+(defun tfqp-verify-cross ()
+  "核對兩份文字、復原與重做，關閉本輪暫開的目標。"
+  (let ((source (buffer-string))
+        (other (with-current-buffer (tfqp-peer-tab) (buffer-string))))
+    (unless (and (eq (current-buffer) tfqp-source) (eq (window-buffer) tfqp-source)
+                 (eq (selected-window) (traceforge-workbench-editor-window))
+                 (buffer-modified-p (tfqp-peer-tab))
+                 (if tfqp-real
+                     (and (equal source tfqp-original) (string-search "public int missing()" other))
+                   (and (buffer-modified-p) (equal other "class More { int n; }")
+                        (equal source (string-replace "List" "java.util.List" tfqp-original)))))
+      (error "跨檔套用結果或焦點不符"))
+    (when tfqp-real (tfqp-command "switch" (kbd "M-<right>")))
+    (unless (eq (window-buffer) (if tfqp-real (tfqp-peer-tab) tfqp-source))
+      (error "未選取可復原的分頁"))
+    (tfqp-command "undo" (kbd "C-z"))
+    (tfqp-both tfqp-original tfqp-other)
+    (tfqp-command "redo" (kbd "C-S-z"))
+    (tfqp-both source other)
+    (tfqp-command "undo" (kbd "C-z"))
+    (tfqp-both tfqp-original tfqp-other))
+  (tfqp-disk (buffer-file-name tfqp-source) tfqp-original)
+  (tfqp-disk tfqp-peer tfqp-other)
+  (when tfqp-closed
+    (when (buffer-modified-p (tfqp-peer-tab)) (error "目標復原後仍有修改"))
+    (let ((inhibit-interaction t)) (traceforge-workbench-close (tfqp-peer-tab)))
+    (when (get-file-buffer tfqp-peer) (error "目標未關閉"))))
+
 (defun tfqp-maxima ()
   "保留每種量測的最大值。外部等待與全程另列，不重複加總巢狀停頓。"
   (let ((values (list :pause 0.0)))
@@ -218,42 +356,78 @@
       (let* ((label (plist-get entry :name)) (ms (plist-get entry :ms))
              (key (intern (concat ":" label))))
         (setq values (plist-put values key (max (or (plist-get values key) 0) ms)))
-        (unless (member label '("query" "resolve"))
+        (unless (member label '("query" "resolve" "prepareWait" "join" "requery" "secondResolve" "finalWait"))
           (setq values (plist-put values :pause (max (plist-get values :pause) ms))))))))
 
 (defun tfqp-round ()
   "完成一次操作並核對所有必要區間都有取樣。"
-  (let (tfqp-samples tfqp-before tfqp-replied tfqp-waiting tfqp-columns)
+  (let (tfqp-samples tfqp-before tfqp-replied tfqp-waiting tfqp-columns
+        tfqp-requests tfqp-steps tfqp-joining tfqp-gap)
+    (when (and tfqp-closed (get-file-buffer tfqp-peer)) (error "目標已開啟"))
+    (when (and tfqp-cross (not tfqp-closed)) (tfqp-peer-tab))
     (tfqp-open)
     (when tfqp-line (tfqp-verify-line))
     (tfqp-filter)
-    (tfqp-confirm)
-    (tfqp-check-undo)
+    (if tfqp-cross
+        (progn (tfqp-cross-wait) (tfqp-verify-cross))
+      (tfqp-confirm)
+      (tfqp-check-undo))
     (tfqp-lazy)
     (let ((maxima (tfqp-maxima)))
       (dolist (key (append '(:beforeWait :query :display :filter :close :confirm :apply :undo :redo)
-                           (if tfqp-real '(:resolve :resolved) '(:move :page))))
+                           (unless tfqp-real '(:move :page))
+                           (when (and tfqp-real (not tfqp-cross)) '(:resolve :resolved))
+                           (when tfqp-cross '(:gap :finalWait :complete))
+                           (when tfqp-closed '(:resolve :plan :prepareWait :open :requery
+                                               :choose :secondResolve :match))))
         (unless (plist-get maxima key) (error "缺少量測 %s" key)))
       (list :maxima maxima :events (vconcat (nreverse tfqp-samples))))))
+
+(defun tfqp-manage (buffer)
+  "在合成測試中設定 BUFFER 的文件版本和欄位編碼。"
+  (with-current-buffer buffer
+    (setq-local eglot--docver 0 eglot-current-linepos-function #'eglot-utf-16-linepos
+                eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos))
+  buffer)
+
+(defun tfqp-cross-setup ()
+  "讓第 99 項同時修改來源與目標。需要解析時先隱藏修改。"
+  (let* ((item (aref tfqp-response 98))
+         (changes (plist-get (plist-get item :edit) :changes))
+         (uri (intern (concat ":" (eglot-path-to-uri tfqp-peer))))
+         (at '(:line 0 :character 12))
+         (edit (list :range (list :start at :end at) :newText " int n;")))
+    (setq tfqp-choice (append item nil))
+    (plist-put tfqp-choice :edit (list :changes (append changes (list uri (vector edit)))))
+    (aset tfqp-response 98
+          (if tfqp-closed (list :title (plist-get item :title) :kind "quickfix" :data 99)
+            tfqp-choice)))
+  (unless tfqp-closed
+    (traceforge-workbench-open tfqp-peer)
+    (tfqp-manage (current-buffer))
+    (traceforge-workbench-open (buffer-file-name tfqp-source))))
 
 (defun tfqp-synthetic ()
   "用可重複的 100 項回覆量測首輪與後續四輪。"
   (require 'eglot)
-  (setq-local eglot--docver 0 eglot-current-linepos-function #'eglot-utf-16-linepos
-              eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos)
+  (tfqp-manage tfqp-source)
   (setq tfqp-response (tfqp-actions))
+  (when tfqp-cross (tfqp-cross-setup))
   (when tfqp-line
     (let ((added (plist-put (copy-sequence (aref tfqp-response 0)) :title tfqp-added)))
       (setq tfqp-more (vconcat tfqp-response (vector added)))))
   (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () 'sample))
-            ((symbol-function 'eglot-server-capable) (lambda (_) t))
+            ((symbol-function 'eglot-server-capable)
+             (lambda (key) (if (and tfqp-closed (eq key :codeActionProvider)) '(:resolveProvider t) t)))
+            ((symbol-function 'traceforge-lsp-request-background) #'tfqp-manage)
+            ((symbol-function 'traceforge-lsp-background-state) (lambda (_) 'ready))
             ((symbol-function 'eglot--managed-buffers) (lambda (_) nil))
             ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
             ((symbol-function 'jsonrpc-async-request) #'tfqp-send))
     (vconcat (cl-loop repeat 5 collect (tfqp-round)))))
 
 (defun tfqp-jdt ()
-  "等候實際服務就緒後要求、解析並套用匯入建議。"
+  "等候實際服務就緒後要求、解析並套用匯入或新增方法建議。"
   (let ((limit (+ 90 (float-time))))
     (while (and (stringp (traceforge-lsp-server)) (< (float-time) limit))
       (accept-process-output nil 0.05)))
@@ -270,6 +444,7 @@
                (file-equal-p (traceforge-workbench-root) tfqp-root)
                (file-equal-p buffer-file-name (expand-file-name "Main.java" tfqp-root))
                (eq (key-binding [M-return]) #'traceforge-code-quick-fix)
+               (not (featurep 'traceforge-fix-recheck))
                (not (featurep 'traceforge-quick-fix)))
     (error "隔離專案或快速修正初始狀態不符"))
   (tfqp-core)

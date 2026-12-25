@@ -58,7 +58,7 @@ function Initialize-LaunchFixture {
                           'traceforge-python-workspace.el','traceforge-python-lsp.el',
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
-                          'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el') {
+                          'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     $bootstrap = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/bootstrap.el') -Encoding utf8 -Raw
@@ -391,6 +391,35 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     }
 }
 $settings = Join-Path $local 'TraceForge/settings.json'
+# 確認三種啟動方式都能使用 Run，且不提前載入執行模組。
+function Assert-RunEntry($View, [bool]$Custom) {
+    $run = $View.run
+    if (!$run.entry -or !$run.keys -or !$run.current -or !$run.late -or
+        [bool]$run.default -eq $Custom -or [bool]$run.custom -ne $Custom) {
+        throw "Run 入口、鍵位或載入狀態不符 $run"
+    }
+    Assert-SamePath $run.source (Join-Path $temp 'lisp')
+}
+
+Test-LaunchCase '安全預覽保留 Run 預設鍵，延後載入介面、主控台和 Python 設定' {
+    Assert-RunEntry (Read-LaunchWindow $fromFile) $false
+    Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoPlugins')) $false
+    Assert-RunEntry (Read-LaunchWindow ($fromFile + '-NoLsp')) $false
+}
+Test-LaunchCase '信任專案後還原 Run 工具窗個人鍵位，不自動執行' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateRunToolWindow","C-k C-r"]]]]]}'
+    try {
+        Set-LaunchChoice $workspace 'trusted'
+        Assert-RunEntry (Read-LaunchWindow $fromFile) $false
+        [IO.File]::WriteAllText($settings, $data)
+        $view = Read-LaunchWindow ($fromFile + '-NoPlugins' + '-NoLsp')
+        if ($view.diagnostic) { throw $view.diagnostic }
+        Assert-RunEntry $view $true
+    } finally {
+        [IO.File]::Delete($settings)
+        Set-LaunchChoice $workspace 'preview'
+    }
+}
 # 核對工作台保留終端入口，但啟動不建立工作階段。
 function Assert-TerminalEntry($View, [bool]$Custom) {
     $terminal = $View.terminal
@@ -977,10 +1006,10 @@ Test-LaunchCase '外觀模組失敗時顯示原因' {
 # 核對獨立模組清單與載入順序。不可從受測啟動器取得預期的檔名。
 $coreNames = @('appearance','actions','editing','plugins','workbench','popup','trust','go','settings','find','symbols',
                'text-search','search','text-preview','find-window','trust-ui','find-in-path','lsp',
-               'lsp-query','navigation','locations','usages','code','maven','terminal')
+               'lsp-query','navigation','locations','usages','code','maven','terminal','run')
 $sourceDir = Join-Path $temp 'lisp'
 $firstCore = Join-Path $sourceDir 'traceforge-appearance.el'
-$lastCore = Join-Path $sourceDir 'traceforge-terminal.el'
+$lastCore = Join-Path $sourceDir 'traceforge-run.el'
 
 # 每一個案例都有獨立的資料目錄，避免沿用其他案例的快取。
 function Test-LaunchCache([string]$Name, [scriptblock]$Body) {
@@ -1339,7 +1368,7 @@ Test-LaunchCache '延後載入的 Go 模組損壞時仍可編輯且只提示一�
 }
 
 # 只暫時改名本次測試建立的副本，確認兩類缺檔顯示不同結果。
-foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el','traceforge-maven.el','traceforge-terminal.el') {
+foreach ($moduleName in 'traceforge-go-workspace.el','traceforge-lsp.el','traceforge-locations.el','traceforge-usages.el','traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el') {
     Test-LaunchCache "缺少 $moduleName 時依模組角色回報" {
         $null = Copy-LaunchGoMode
         Set-LaunchChoice $workspace 'trusted'

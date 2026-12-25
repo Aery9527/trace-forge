@@ -10,6 +10,8 @@
   "啟動器隨附的 Java 工作區檢查腳本完整路徑。")
 (defvar traceforge-edit-paths-script nil
   "啟動器隨附的跨檔編輯路徑檢查腳本完整路徑。")
+(defvar traceforge-run-directory nil
+  "延後載入執行模組的原始碼目錄。")
 (defvar traceforge-terminal-directory nil
   "延後載入終端機模組的原始碼目錄。")
 (defvar traceforge-lsp-directory nil
@@ -66,7 +68,7 @@
     "traceforge-find-window.el" "traceforge-trust-ui.el" "traceforge-find-in-path.el"
     "traceforge-lsp.el" "traceforge-lsp-query.el" "traceforge-navigation.el"
     "traceforge-locations.el" "traceforge-usages.el" "traceforge-code.el"
-    "traceforge-maven.el" "traceforge-terminal.el")
+    "traceforge-maven.el" "traceforge-terminal.el" "traceforge-run.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
@@ -190,7 +192,10 @@
         ("traceforge-maven.el" (traceforge-maven-mode 1))
         ("traceforge-terminal.el"
          (setq traceforge-terminal-directory source)
-         (traceforge-terminal-mode 1))))))
+         (traceforge-terminal-mode 1))
+        ("traceforge-run.el"
+         (setq traceforge-run-directory source)
+         (traceforge-run-mode 1))))))
 
 (defun traceforge-launch--tool-directory-p (directory)
   "判斷 DIRECTORY 是否為完整的磁碟機或 UNC 目錄，不存取目標。"

@@ -33,6 +33,15 @@
        (not (featurep 'traceforge-terminal-view))
        (not (featurep 'eat))))
 
+(defun traceforge-benchmark-run-p ()
+  "核對執行入口已就緒，相關模組仍未載入。"
+  (and (bound-and-true-p traceforge-run-mode)
+       (eq (key-binding (kbd "M-4")) 'traceforge-run-toggle)
+       (eq (key-binding (kbd "S-<f10>")) 'traceforge-run-start)
+       (not (featurep 'traceforge-run-console))
+       (not (featurep 'traceforge-run-view))
+       (not (featurep 'traceforge-run-python))))
+
 (defun traceforge-benchmark-go-p ()
   "確認文字檔啟動時導覽鍵位和協調器已就緒，Go 套件主檔及語言服務未載入。"
   (and (autoloadp (symbol-function 'go-mode))
@@ -62,6 +71,7 @@
            (summary (list :pid (emacs-pid) :gui window-system
                           :preview (traceforge-benchmark-preview-p) :go (traceforge-benchmark-go-p)
                           :terminal (traceforge-benchmark-terminal-p)
+                          :run (traceforge-benchmark-run-p)
                           :windows (length (window-list nil 'no-minibuffer))
                           :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)

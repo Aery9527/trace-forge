@@ -41,6 +41,20 @@
         (progn (call-interactively (key-binding (kbd key))) nil)
       (user-error (error-message-string failure)))))
 
+(defun traceforge-test-run-entry ()
+  "核對執行動作、來源與按需載入狀態。"
+  (when (bound-and-true-p traceforge-run-mode)
+    (let ((id "ActivateRunToolWindow"))
+      (list :source (bound-and-true-p traceforge-run-directory)
+            :entry (equal id (cdr (assoc "Run" (traceforge-workbench-tools))))
+            :keys (traceforge-test-default-keys '(("Run" "S-<f10>") ("Rerun" "C-<f5>") ("Stop" "C-<f2>")))
+            :current (traceforge-test-action-key "RunClass" "C-S-<f10>")
+            :default (traceforge-test-action-key id "M-4")
+            :custom (traceforge-test-action-key id "C-k C-r")
+            :late (not (or (featurep 'traceforge-run-console)
+                           (featurep 'traceforge-run-view)
+                           (featurep 'traceforge-run-python)))))))
+
 (defun traceforge-test-terminal ()
   "核對終端入口、來源與延後載入狀態。"
   (when (bound-and-true-p traceforge-terminal-mode)
@@ -162,7 +176,7 @@
     traceforge-find-window--px traceforge-trust--normalize traceforge-trust-ui--px
     traceforge-find-in-path--buffer traceforge-lsp--tick traceforge-lsp-query-active-p
     traceforge-navigation-jump traceforge-locations-show traceforge-usages-show traceforge-code-declaration
-    traceforge-maven--sync traceforge-terminal-toggle)
+    traceforge-maven--sync traceforge-terminal-toggle traceforge-run-toggle)
   "每個核心模組各選一個一般函式，核對載入後的執行形式。")
 
 (defun traceforge-test-excerpt ()
@@ -512,6 +526,7 @@
                        :code (traceforge-test-code) :codeOff (traceforge-test-code-off)
                        :positionOff (traceforge-test-position-reasons)
                        :maven (traceforge-test-maven) :terminal (traceforge-test-terminal)
+                       :run (traceforge-test-run-entry)
                        :ran (bound-and-true-p tf-ran)
                        :attempted (bound-and-true-p tf-attempted)
                        :skip (eq (bound-and-true-p traceforge-plugins--started) 'skipped)

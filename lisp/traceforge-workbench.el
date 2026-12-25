@@ -472,6 +472,18 @@
     (setcdr entry t)
     (setq traceforge-workbench--baseline nil)))
 
+(defun traceforge-workbench--context-key (command)
+  "只在中央編輯窗格處理右鍵 COMMAND，其他窗格沿用原繫結。"
+  (unless (and (mouse-event-p last-input-event)
+               (eq (event-basic-type last-input-event) 'mouse-3)
+               (not (eq (posn-window (event-start last-input-event)) traceforge-workbench--editor)))
+    command))
+
+(define-minor-mode traceforge-workbench--context-mode
+  "在工作台分頁啟用編輯器右鍵選單。"
+  :keymap (define-keymap "<mouse-3>" '(menu-item "" traceforge-workbench-context-menu
+                                       :filter traceforge-workbench--context-key)))
+
 (defun traceforge-workbench--decorate ()
   "讓目前檔案顯示分頁、行號與狀態列。"
   (unless traceforge-workbench--saved
@@ -485,6 +497,7 @@
                 tab-line-close-button-show t tab-line-new-button-show nil
                 tab-line-separator (traceforge-workbench--space 4 42) display-line-numbers t cursor-type '(bar . 3)
                 line-spacing (traceforge-workbench--px 6) truncate-lines t)
+    (traceforge-workbench--context-mode 1)
     (add-hook 'after-change-functions #'traceforge-workbench--edited nil t)
     (add-hook 'window-buffer-change-functions #'traceforge-workbench--tab-changed nil t)
     (tab-line-mode 1)
@@ -520,6 +533,7 @@
       (kill-local-variable 'traceforge-workbench--temporary)
       (kill-local-variable 'traceforge-workbench--deferred)
       (kill-local-variable 'traceforge-workbench--baseline)
+      (traceforge-workbench--context-mode -1)
       (remove-hook 'after-change-functions #'traceforge-workbench--edited t)
       (remove-hook 'window-buffer-change-functions #'traceforge-workbench--tab-changed t)
       (tab-line-mode (if (caddr (assq 'tab-line-mode traceforge-workbench--saved)) 1 -1))
@@ -1080,13 +1094,65 @@
            (traceforge-workbench--action-menu "Refactor" '(("RenameElement" . "Rename…")))
            (traceforge-workbench--action-menu "Tools" tools)))))
 
+(defun traceforge-workbench--context ()
+  "記下中央分頁目前的執行位置與內容版本。"
+  (when (and (eq (selected-window) (traceforge-workbench-editor-window))
+             (eq (window-buffer) (current-buffer))
+             (memq (current-buffer) traceforge-workbench--tabs))
+    (list (selected-window) (current-buffer) (point) (and (use-region-p) (mark))
+          (buffer-chars-modified-tick))))
+
+(defun traceforge-workbench--show-menu (map position &optional context)
+  "在 POSITION 顯示 MAP。有 CONTEXT 時，執行前確認仍在同一編輯位置。"
+  (let* ((path (condition-case nil (x-popup-menu position map) (quit nil)))
+         (choice (and (consp path) (lookup-key map (vconcat path)))))
+    (when (commandp choice)
+      (when (and context (not (equal context (traceforge-workbench--context))))
+        (user-error "編輯位置或文件已改變，請重新開啟選單"))
+      (call-interactively choice))))
+
 (defun traceforge-workbench-menu ()
   "在頂欄顯示可執行的工作台選單。"
   (interactive)
-  (let* ((map (traceforge-workbench--main-menu))
-         (path (condition-case nil (x-popup-menu t map) (quit nil)))
-         (choice (and (consp path) (lookup-key map (vconcat path)))))
-    (when (commandp choice) (call-interactively choice))))
+  (traceforge-workbench--show-menu (traceforge-workbench--main-menu) t))
+
+(defun traceforge-workbench--context-item (id)
+  "建立動作 ID 的右鍵選單項目，停用唯讀文件的剪下與貼上。"
+  (when-let* ((item (traceforge-workbench--action-item id (traceforge-actions-name id))))
+    (if (or (not (traceforge-actions-available-p id))
+            (and buffer-read-only (member id '("$Cut" "$Paste"))))
+        (list 'menu-item (cadr item) nil :keys (plist-get (nthcdr 3 item) :keys) :enable nil)
+      item)))
+
+(defun traceforge-workbench--context-items ()
+  "依編輯器選單順序列出已註冊的動作，只在兩組都有項目時分隔。"
+  (let ((fix (traceforge-workbench--context-item "ShowIntentionActions"))
+        (edit (delq nil (mapcar #'traceforge-workbench--context-item '("$Cut" "$Copy" "$Paste")))))
+    (if fix
+        (cons fix (if edit (cons '(menu-item "--" nil) edit) nil))
+      edit)))
+
+(defun traceforge-workbench--context-at (event at)
+  "依 EVENT 點擊位置 AT 更新選區，再於該處開啟選單。"
+  (unless (and (use-region-p) (<= (region-beginning) at) (< at (region-end)))
+    (deactivate-mark)
+    (goto-char at))
+  (when-let* ((context (traceforge-workbench--context))
+              (items (traceforge-workbench--context-items)))
+    (redisplay t)
+    (traceforge-workbench--show-menu (traceforge-workbench--menu-map items) event context)))
+
+(defun traceforge-workbench-context-menu (event)
+  "在中央分頁的正文收到右鍵 EVENT 時，聚焦並顯示編輯器選單。"
+  (interactive "e")
+  (when-let* ((pos (event-start event))
+              (window (traceforge-workbench-editor-window))
+              (at (posn-point pos))
+              (_ (and (eq (posn-window pos) window) (not (posn-area pos)) (integerp at)
+                      (memq (window-buffer window) traceforge-workbench--tabs))))
+    (select-window window)
+    (when (<= (point-min) at (point-max))
+      (traceforge-workbench--context-at event at))))
 
 (defun traceforge-workbench--top ()
   "建立主選單、專案選擇和檔案入口。"

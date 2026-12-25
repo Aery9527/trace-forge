@@ -79,6 +79,276 @@
     (map-keymap (lambda (event entry) (when (eq event (car (last path))) (setq item entry))) menu)
     (plist-get (nthcdr 3 item) :keys)))
 
+(defconst tf-wb-ctx-id "ShowIntentionActions" "快速修正動作。")
+(defconst tf-wb-ctx-title "Show Context Actions" "快速修正顯示文字。")
+(defconst tf-wb-ctx-text "甲123456" "來源文字。")
+(defvar tf-wb-ctx-menus nil "最近顯示的選單在前。")
+(defvar tf-wb-ctx-choice nil "要選取的選單項目。")
+(defvar tf-wb-ctx-during nil "在原生選單等待期間呼叫的函式。")
+(defvar tf-wb-ctx-calls nil "測試用動作收到的編輯情境。")
+
+(defun tf-wb-ctx-state ()
+  "取得目前編輯窗格與選區。"
+  (list (selected-window) (current-buffer) (point) (and (use-region-p) (mark))))
+
+(defun tf-wb-ctx-action ()
+  "記錄快速修正動作實際收到的情境。"
+  (interactive)
+  (push (tf-wb-ctx-state) tf-wb-ctx-calls))
+
+(defun tf-wb-ctx-menu (position map)
+  "在 POSITION 接收原生選單 MAP，模擬選取或取消。"
+  (push (cons position map) tf-wb-ctx-menus)
+  (when tf-wb-ctx-during (funcall tf-wb-ctx-during))
+  (when tf-wb-ctx-choice (tf-wb-path map (list tf-wb-ctx-choice))))
+
+(defmacro tf-wb-ctx (&rest body)
+  "使用隔離的剪貼內容和實際編輯動作執行 BODY。"
+  (declare (indent 0))
+  `(tf-workspace t
+     (require 'traceforge-editing)
+     (let ((saved (traceforge-actions-snapshot)) (transient-mark-mode t)
+           (select-enable-clipboard nil) (select-enable-primary nil)
+           interprogram-cut-function interprogram-paste-function kill-ring kill-ring-yank-pointer
+           tf-wb-ctx-choice tf-wb-ctx-during tf-wb-ctx-menus tf-wb-ctx-calls)
+       (unwind-protect
+           (progn
+             (traceforge-editing-mode 1)
+             (traceforge-actions-register tf-wb-ctx-id #'tf-wb-ctx-action
+                                          '(:context editor :keys ("M-<return>")))
+             (goto-char (point-max))
+             (insert "123456")
+             (goto-char 2)
+             (undo-boundary)
+             (redisplay t)
+             (cl-letf (((symbol-function 'x-popup-menu) #'tf-wb-ctx-menu))
+               ,@body))
+         (traceforge-actions-restore saved)
+         (when (assoc tf-wb-ctx-id (traceforge-actions-catalog))
+           (traceforge-actions-unregister tf-wb-ctx-id))
+         (traceforge-editing-mode -1)))))
+
+(defun tf-wb-ctx-event (point)
+  "取得編輯窗格內 POINT 的右鍵事件。"
+  (list 'mouse-3 (posn-at-point point (traceforge-workbench-editor-window))))
+
+(defun tf-wb-ctx-click (point)
+  "在目前分頁的 POINT 按右鍵。"
+  (should (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu))
+  (execute-kbd-macro (vector (tf-wb-ctx-event point))))
+
+(defun tf-wb-ctx-items ()
+  "讀取目前選單的完整原生項目。"
+  (let (items)
+    (map-keymap (lambda (_ entry) (push entry items)) (cdar tf-wb-ctx-menus))
+    (nreverse items)))
+
+(ert-deftest tf-workbench-ctx-double ()
+  "快速連按右鍵的第二次點擊同樣只開選單。"
+  (tf-wb-ctx
+    (let* ((event (tf-wb-ctx-event 5))
+           (double (list 'double-mouse-3 (event-start event) 2)))
+      (execute-kbd-macro (vector event double))
+      (should (equal (buffer-string) tf-wb-ctx-text))
+      (should (length= tf-wb-ctx-menus 2))
+      (should-not kill-ring))))
+
+(ert-deftest tf-workbench-ctx-repeat ()
+  "連按兩次右鍵只顯示選單，兩次取消都不刪除或複製文字。"
+  (tf-wb-ctx
+    (let ((event (tf-wb-ctx-event 5)))
+      (execute-kbd-macro (vector event event))
+      (should (equal (buffer-string) tf-wb-ctx-text))
+      (should (length= tf-wb-ctx-menus 2))
+      (should (equal (caar tf-wb-ctx-menus) event))
+      (should-not kill-ring)
+      (should-not (use-region-p))
+      (should (= (point) 5)))))
+
+(ert-deftest tf-workbench-ctx-items ()
+  "選單符合已註冊的動作與順序，未註冊時不留下分隔線。"
+  (tf-wb-ctx
+    (tf-wb-ctx-click 4)
+    (let ((items (tf-wb-ctx-items)))
+      (should (equal (mapcar #'cadr items) '("Show Context Actions" "--" "Cut" "Copy" "Paste")))
+      (should (equal (mapcar (lambda (item) (plist-get (nthcdr 3 item) :keys)) items)
+                     '("Alt+Enter" nil "Ctrl+X" "Ctrl+C" "Ctrl+V"))))
+    (traceforge-actions-unregister tf-wb-ctx-id)
+    (tf-wb-ctx-click 4)
+    (should (equal (mapcar #'cadr (tf-wb-ctx-items)) '("Cut" "Copy" "Paste")))))
+
+(ert-deftest tf-workbench-ctx-keys ()
+  "快捷鍵提示隨個人方案變動，改綁右鍵本身優先於選單。"
+  (tf-wb-ctx
+    (traceforge-actions-copy "選單")
+    (traceforge-actions-bind tf-wb-ctx-id '("C-k C-j" "M-<return>"))
+    (tf-wb-ctx-click 4)
+    (should (equal (plist-get (nthcdr 3 (car (tf-wb-ctx-items))) :keys) "Ctrl+K, Ctrl+J"))
+    (traceforge-actions-bind tf-wb-ctx-id nil)
+    (tf-wb-ctx-click 4)
+    (should (equal (plist-get (nthcdr 3 (car (tf-wb-ctx-items))) :keys) ""))
+    (traceforge-actions-bind tf-wb-ctx-id '("<mouse-3>"))
+    (execute-kbd-macro (vector (tf-wb-ctx-event 5)))
+    (should (length= tf-wb-ctx-calls 1))
+    (should (length= tf-wb-ctx-menus 2))))
+
+(ert-deftest tf-workbench-ctx-region ()
+  "含起點不含終點，內部點擊保留選取方向，外部點擊清除選區。"
+  (tf-wb-ctx
+    (setq tf-wb-ctx-choice tf-wb-ctx-title)
+    (pcase-dolist (`(,at ,mark-at ,click ,target ,kept)
+                   '((2 5 3 2 5) (5 2 2 5 2) (2 5 5 5 nil) (5 2 6 6 nil) (2 5 1 1 nil)))
+      (goto-char at)
+      (push-mark mark-at t t)
+      (tf-wb-ctx-click click)
+      (should (equal (pop tf-wb-ctx-calls) (list (selected-window) (current-buffer) target kept)))
+      (should (equal (buffer-string) tf-wb-ctx-text)))))
+
+(ert-deftest tf-workbench-ctx-blank ()
+  "行尾後方空白對應行尾。"
+  (tf-wb-ctx
+    (let* ((window (selected-window))
+           (y (+ (window-tab-line-height window) (window-header-line-height window) 6))
+           (pos (posn-at-x-y 300 y window)))
+      (should (= (posn-point pos) (point-max)))
+      (execute-kbd-macro (vector (list 'mouse-3 pos)))
+      (should (length= tf-wb-ctx-menus 1))
+      (should (= (point) (point-max))))))
+
+(ert-deftest tf-workbench-ctx-tree ()
+  "從專案樹按編輯區右鍵，先聚焦原分頁再交付動作。"
+  (tf-wb-ctx
+    (let ((event (tf-wb-ctx-event 4)) (editor (selected-window)) (source (current-buffer)))
+      (traceforge-workbench-project)
+      (should-not (eq editor (selected-window)))
+      (should-not (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu))
+      (setq tf-wb-ctx-choice tf-wb-ctx-title)
+      (execute-kbd-macro (vector event))
+      (should (equal (car tf-wb-ctx-calls) (list editor source 4 nil))))))
+
+(ert-deftest tf-workbench-ctx-read-only ()
+  "唯讀檔案停用剪下與貼上，仍可複製。"
+  (tf-wb-ctx
+    (setq buffer-read-only t tf-wb-ctx-choice "Copy")
+    (push-mark 5 t t)
+    (tf-wb-ctx-click 3)
+    (dolist (item (tf-wb-ctx-items))
+      (let ((prop (nthcdr 3 item)))
+        (should (eq (and (plist-member prop :enable) (null (plist-get prop :enable)))
+                    (and (member (cadr item) '("Cut" "Paste")) t)))))
+    (should (equal (car kill-ring) "123"))
+    (should (equal (buffer-string) tf-wb-ctx-text))))
+
+(ert-deftest tf-workbench-ctx-cut ()
+  "剪下選區後可一次復原。"
+  (tf-wb-ctx
+    (setq tf-wb-ctx-choice "Cut")
+    (push-mark 5 t t)
+    (tf-wb-ctx-click 3)
+    (should (equal (car kill-ring) "123"))
+    (should (equal (buffer-string) "甲456"))
+    (undo-boundary)
+    (tf-wb-key "C-z")
+    (should (equal (buffer-string) tf-wb-ctx-text))))
+
+(ert-deftest tf-workbench-ctx-paste ()
+  "貼上取代選區後可一次復原。"
+  (tf-wb-ctx
+    (kill-new "xyz")
+    (setq tf-wb-ctx-choice "Paste")
+    (push-mark 5 t t)
+    (tf-wb-ctx-click 3)
+    (should (equal (buffer-string) "甲xyz456"))
+    (undo-boundary)
+    (tf-wb-key "C-z")
+    (should (equal (buffer-string) tf-wb-ctx-text))))
+
+(defun tf-wb-ctx-invoke (event)
+  "直接呼叫右鍵命令以檢查 EVENT 的失敗原因。"
+  (call-interactively #'traceforge-workbench-context-menu nil (vector event)))
+
+(ert-deftest tf-workbench-ctx-service ()
+  "保留動作本身提供的語言服務提示。"
+  (tf-wb-ctx
+    (setq tf-wb-ctx-choice tf-wb-ctx-title)
+    (cl-letf (((symbol-function 'tf-wb-ctx-action)
+               (lambda () (interactive) (user-error "語言服務準備中"))))
+      (should (string-match-p "語言服務準備中"
+                              (error-message-string
+                               (should-error (tf-wb-ctx-invoke (tf-wb-ctx-event 3)) :type 'user-error))))
+      (should (equal (buffer-string) tf-wb-ctx-text)))))
+
+(ert-deftest tf-workbench-ctx-stale ()
+  "選單顯示中若編輯情境變動，拒絕作用在不同位置或檔案。"
+  (dolist (change '(text point mark file window))
+    (tf-wb-ctx
+      (setq tf-wb-ctx-choice tf-wb-ctx-title
+            tf-wb-ctx-during
+            (lambda ()
+              (pcase change
+                ('text (save-excursion (insert "異動")))
+                ('point (goto-char 4))
+                ('mark (push-mark 6 t t))
+                ('file (traceforge-workbench-open other))
+                ('window (traceforge-workbench-project)))))
+      (should (string-match-p "已改變"
+                              (error-message-string
+                               (should-error (tf-wb-ctx-invoke (tf-wb-ctx-event 3)) :type 'user-error))))
+      (should-not tf-wb-ctx-calls))))
+
+(ert-deftest tf-workbench-ctx-lifecycle ()
+  "背景開檔、換主模式及重新讀檔持續生效，停止後兩個分頁皆還原。"
+  (tf-wb-ctx
+    (let ((front (current-buffer)) (back (car (traceforge-workbench-open-background other))))
+      (with-current-buffer back
+        (should (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu)))
+      (fundamental-mode)
+      (should (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu))
+      (revert-buffer t t)
+      (should (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu))
+      (traceforge-workbench-stop)
+      (dolist (buffer (list front back))
+        (with-current-buffer buffer
+          (should-not (eq (key-binding [mouse-3]) #'traceforge-workbench-context-menu)))))))
+
+(ert-deftest tf-workbench-ctx-areas ()
+  "分頁列、標頭、邊緣及狀態列不開正文選單。"
+  (tf-wb-ctx
+    (dolist (area '(tab-line header-line left-fringe right-margin mode-line))
+      (should-not (eq (key-binding (vector area 'mouse-3)) #'traceforge-workbench-context-menu))
+      (tf-wb-ctx-invoke (list 'mouse-3 (list (selected-window) area '(5 . 4) 0))))
+    (should-not tf-wb-ctx-menus)
+    (should (= (point) 2))))
+
+(ert-deftest tf-workbench-ctx-popup ()
+  "一般彈窗關閉後顯示右鍵選單，保留編輯與強制回應模式則攔截。"
+  (require 'traceforge-popup)
+  (dolist (kind '(ordinary keep response))
+    (tf-wb-ctx
+      (let ((event (tf-wb-ctx-event 4))
+            (frame (traceforge-popup-create "測試" #'ignore #'ignore))
+            (map (and (eq kind 'response) (define-keymap "<escape>" #'ignore))))
+        (unwind-protect
+            (progn
+              (traceforge-popup-size frame '(220 . 90))
+              (traceforge-popup-show frame map (eq kind 'keep))
+              (setq tf-wb-ctx-during (lambda () (should-not (frame-live-p frame))))
+              (execute-kbd-macro (vector event))
+              (should (length= tf-wb-ctx-menus (if (eq kind 'ordinary) 1 0)))
+              (should (eq (not (frame-live-p frame)) (eq kind 'ordinary))))
+          (traceforge-popup-close frame))))))
+
+(ert-deftest tf-workbench-ctx-wait ()
+  "右鍵中止等待，原事件只交還一次。"
+  (require 'traceforge-popup)
+  (tf-wb-ctx
+    (let* ((event (tf-wb-ctx-event 4)) (unread-command-events (list ?x event)))
+      (should (eq 'quit (condition-case nil (traceforge-popup-wait #'always "等待") (quit 'quit))))
+      (should (equal unread-command-events (list event)))
+      (execute-kbd-macro (vector (pop unread-command-events)))
+      (should (length= tf-wb-ctx-menus 1))
+      (should-not unread-command-events))))
+
 (ert-deftest tf-workbench-popup-keys ()
   "快捷鍵欄跟隨第一個設定、連續鍵、解綁和還原。"
   (tf-workspace t

@@ -30,6 +30,9 @@ flowchart LR
     Editor --> Status[路徑、游標位置、換行與編碼]
     Keys[動作與快捷鍵] --> Tools
     Keys --> Tabs
+    Editor -->|正文右鍵| Context[核對點擊位置與選區]
+    Context -->|已登記的項目| Menu[原生選單]
+    Menu -->|來源仍相同| Keys
     Keys -->|已登記的動作| Bottom[下方工具視窗]
     Layout -->|主窗格與可選的右窗格| Bottom
     Bottom -->|入口與焦點| Tools
@@ -47,6 +50,9 @@ View 的 Tool Windows 子選單依序列出已登記的 Project、Find 和 Probl
 View 在最近檔案入口前依序列出已註冊的 Quick Documentation、Parameter Info 和 Error Description，顯示目前第一組快捷鍵並由動作表檢查情境。主選單在 File 與 View 之間加入 Edit，透過 Find Usages 子選單依序提供 Find Usages 和 Show Usages。Navigate 依序列出 Back、Forward、Next Highlighted Error、Previous Highlighted Error、Declaration or Usages（`GotoDeclaration`）、Implementation(s) 和 Type Declaration。兩組選單只顯示已註冊的動作，空群組不顯示。執行時由動作表檢查情境。沒有歷史時尚未灰化返回與前進。
 若已註冊 CodeCompletion，在 Navigate 與 Tools 之間提供 Code → Code Completion → Basic，沿用目前鍵位與編輯區情境。
 若已註冊 `RenameElement`，在 Code 之後、Tools 之前提供 Refactor → Rename…，顯示目前鍵位並由動作表檢查編輯區情境。
+在中央檔案分頁正文按右鍵，`traceforge-workbench-context-menu` 先聚焦該窗格。點在有效選區內（含起點、不含終點）保留原方向與游標；其餘位置取消選區並移到點擊處，行尾後空白對應行尾。顯示前要求重繪。取消選單保留點選後狀態，不改文字。分頁列、標頭、邊緣、狀態列、工具窗與非工作台分頁沿用原本的事件處理。
+右鍵選單依序提供已註冊的 Show Context Actions、Cut、Copy、Paste，第一項與其後的編輯動作之間有分隔線。唯讀分頁停用 Cut 和 Paste。沿用動作表的名稱、第一組快捷鍵及執行情境。沒有服務時由快速修正動作提示原因。顯示期間若窗格、分頁、游標、有效選區或文字序號改變，拒絕執行並提示。
+右鍵繫結隨分頁建立與清理，切換主模式、重新讀檔及背景開檔後也適用。使用者在鍵位方案中另綁右鍵時，優先執行其動作。一般彈窗在主視窗點擊時先關閉；需要保留輸入或強制回應的彈窗仍攔截背景點擊。
 開啟時依目前方案建立原生按鍵映射選單，動作右側顯示第一組快捷鍵的 Windows 名稱。沒有鍵位或沒有對應動作時留白。各項使用獨立事件，依完整路徑執行，取消或收到無效路徑時不執行命令。
 已啟用擴充的選單加入主選單 Tools，工具窗入口依登記位置顯示在左右側欄。點擊入口與快捷鍵執行同一動作。提供公開函式，依已登記的工具窗名稱顯示指定的有效緩衝區。在窗格頂端顯示工具名稱並隱藏原生底列，保留緩衝區的設定及自訂欄名。最多顯示一個擴充工具窗，開啟另一個時取代。左側與 Project 共用位置，Alt+1 可切回 Project。右側工具不影響 Project。已顯示的工具再次點擊側欄入口便收合，未顯示才執行動作。擴充可用 `show-tool` 顯示或更新內容，重複顯示只聚焦。以 `toggle-tool` 實現 IDE 式切換快捷鍵，已聚焦同一工具及緩衝區時才收合。收合及停用工作台保留擴充的緩衝區。Shift+Escape 收合工具並返回編輯區。入口不存在或內容無效時保留原畫面並提示原因。
 開啟初始檔案前先檢查是否存在。建立版面中途失敗時撤銷已建立的版面和按鍵，再於主視窗顯示錯誤。

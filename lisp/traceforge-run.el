@@ -30,11 +30,12 @@
 
 (cl-defstruct (traceforge-run-plan (:constructor traceforge-run--plan))
   "一次執行要求。MAVEN 是預檢時的來源分頁與服務，純 Java 等其他設定為 nil。"
-  root token file maven job timer)
+  root token file maven job timer remove-progress)
 
 (defvar traceforge-run--preparing nil "尚在準備或等待顯示的 Maven 執行要求。")
 (defconst traceforge-run--wait 0.2 "其他視窗仍在操作時重查的間隔秒數。")
 (defconst traceforge-run--stop-id "Stop" "停止程序或取消準備的動作。")
+(defconst traceforge-run--preparation "正在準備 Maven 執行" "準備期間的固定提示。")
 (defconst traceforge-run--building "正在同步並建置 Maven" "等待同步與建置的提示。")
 (defconst traceforge-run--changed "Java 分頁或服務已變更，請重新執行" "預檢後可能已變更專案。")
 
@@ -68,10 +69,17 @@
   (and traceforge-run--file (buffer-live-p traceforge-run--buffer)
        (with-current-buffer traceforge-run--buffer (traceforge-run-console-live-p))))
 
+(defun traceforge-run--finish-plan (plan)
+  "只有 PLAN 仍是目前工作時才解除，並移除該工作的進度。"
+  (when (eq plan traceforge-run--preparing)
+    (setq traceforge-run--preparing nil)
+    (when-let* ((remove (traceforge-run-plan-remove-progress plan))) (funcall remove))
+    t))
+
 (defun traceforge-run--withdraw ()
   "先解除目前的 Maven 要求，再撤回在途工作，保留舊程序。"
   (when-let* ((plan traceforge-run--preparing))
-    (setq traceforge-run--preparing nil)
+    (traceforge-run--finish-plan plan)
     (when-let* ((timer (traceforge-run-plan-timer plan))) (cancel-timer timer))
     (when-let* ((job (traceforge-run-plan-job plan)))
       (save-current-buffer (traceforge-maven-prepare-cancel job)))))
@@ -234,11 +242,17 @@
       (traceforge-run--clean)
       (traceforge-run-view-refresh))))
 
+(defun traceforge-run--cancel-plan (plan)
+  "只撤回 PLAN，不得停止目前程序或其他工作。"
+  (when (eq plan traceforge-run--preparing)
+    (traceforge-run--withdraw)
+    (message "已取消 Maven 執行準備")))
+
 (defun traceforge-run-stop ()
   "取消準備中的 Maven 執行，沒有準備工作時停止目前程序。"
   (interactive)
   (if traceforge-run--preparing
-      (progn (traceforge-run--withdraw) (message "已取消 Maven 執行準備"))
+      (traceforge-run--cancel-plan traceforge-run--preparing)
     (traceforge-run--stop-process)))
 
 (defun traceforge-run--notify (event)
@@ -411,8 +425,7 @@
     (traceforge-run--authorize (traceforge-run-plan-root plan) (traceforge-run-plan-token plan))
     (let ((request (traceforge-run--console plan config)))
       (unless (funcall (plist-get config :validate)) (user-error "Maven 啟動檢查失敗"))
-      (when (eq plan traceforge-run--preparing)
-        (setq traceforge-run--preparing nil)
+      (when (traceforge-run--finish-plan plan)
         (traceforge-run--replace plan request origin)))))
 
 (defun traceforge-run--resume (plan config)
@@ -426,7 +439,7 @@
                   (run-at-time traceforge-run--wait nil #'traceforge-run--resume plan config))
           (traceforge-run--ready plan config))
       ((error quit)
-       (when (eq plan traceforge-run--preparing) (setq traceforge-run--preparing nil))
+       (traceforge-run--finish-plan plan)
        (message "無法啟動 Maven 程式。%s" (error-message-string err))))))
 
 (defun traceforge-run--prepared (plan config reason)
@@ -434,7 +447,7 @@
   (when (eq plan traceforge-run--preparing)
     (setf (traceforge-run-plan-job plan) nil)
     (if reason
-        (progn (setq traceforge-run--preparing nil) (message "%s" reason))
+        (progn (traceforge-run--finish-plan plan) (message "%s" reason))
       (setf (traceforge-run-plan-timer plan)
             (run-at-time 0 nil #'traceforge-run--resume plan config)))))
 
@@ -450,6 +463,9 @@
   (let (answered job)
     (unwind-protect
         (with-current-buffer (car (traceforge-run-plan-maven plan))
+          (setf (traceforge-run-plan-remove-progress plan)
+                (traceforge-workbench-progress (concat traceforge-run--preparation "…")
+                                               (lambda () (traceforge-run--cancel-plan plan))))
           (setq job
                 (traceforge-maven-prepare-start
                  (lambda (info reply) (traceforge-run--permission plan info reply))
@@ -461,7 +477,7 @@
        (answered nil)
        ((not (eq plan traceforge-run--preparing)) (when job (traceforge-maven-prepare-cancel job)))
        (job (setf (traceforge-run-plan-job plan) job))
-       (t (setq traceforge-run--preparing nil))))))
+       (t (traceforge-run--finish-plan plan))))))
 
 (defun traceforge-run--launch (plan)
   "儲存後執行 PLAN，只有 Maven 使用非同步準備。"
@@ -491,7 +507,7 @@
 (defun traceforge-run--request (file rerun)
   "執行 FILE。RERUN 表示重用目前分頁，可直接替換。"
   (cond
-   (traceforge-run--preparing (traceforge-run--progress "正在準備 Maven 執行"))
+   (traceforge-run--preparing (traceforge-run--progress traceforge-run--preparation))
    ((not (or traceforge-run--busy traceforge-run--pending traceforge-run--timer))
     (traceforge-run--select file rerun))))
 

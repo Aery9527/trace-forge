@@ -1479,6 +1479,138 @@
     (should (zerop started))
     (should (equal loaded '(traceforge-run-java traceforge-run-java)))))
 
+(defconst tf-rx-status-label "正在準備 Maven 執行…" "檔案下方持續顯示的進度。")
+
+(defun tf-rx-status-p ()
+  "即使焦點在其他窗格或彈窗，也核對編輯區的進度。"
+  (let* ((window (traceforge-workbench-editor-window)) (buffer (window-buffer window)))
+    (with-current-buffer buffer
+      (string-search tf-rx-status-label (format-mode-line mode-line-format nil window buffer)))))
+
+(defun tf-rx-status-click ()
+  "用編輯區狀態列的實際位置查詢取消命令並執行，不模擬實體滑鼠派送。"
+  (redisplay t)
+  (let* ((window (traceforge-workbench-editor-window))
+         (y (- (window-pixel-height window) (/ (window-mode-line-height window) 2)))
+         (pos (cl-loop for x from 0 below (window-pixel-width window) by 3
+                       for at = (posn-at-x-y x y window t)
+                       for hit = (and (eq (posn-area at) 'mode-line) (posn-string at))
+                       when (and hit (eq ?消 (aref (car hit) (cdr hit)))) return at))
+         (event (list 'mouse-1 (should pos)))
+         (command (key-binding (vector 'mode-line event) nil nil pos)))
+    (should (commandp command))
+    (let ((click (lambda () (call-interactively command nil (vector event)))))
+      (funcall click)
+      click)))
+
+(ert-deftest tf-rx-maven-status-click ()
+  "改鍵與切換分頁不影響進度。連按取消、過期回覆都不改變舊程序和下一項準備。"
+  (tf-rx-maven
+    (traceforge-actions-copy "測試進度")
+    (traceforge-actions-bind "Stop" '("M-9"))
+    (let ((old (tf-rx-start)))
+      (funcall accept)
+      (should (tf-rx-status-p))
+      (traceforge-workbench-open tf-rx-b)
+      (should (tf-rx-status-p))
+      (let ((late done) (again (tf-rx-status-click)))
+        (funcall again)
+        (should-not (tf-rx-status-p))
+        (should (equal cancelled '(1)))
+        (tf-rx-preserved old)
+        (funcall accept)
+        (funcall again)
+        (funcall late config nil)
+        (should (tf-rx-status-p))
+        (should (equal cancelled '(1)))
+        (execute-kbd-macro (kbd "M-9"))
+        (should-not (tf-rx-status-p))
+        (should (equal cancelled '(2 1)))
+        (tf-rx-preserved old)))))
+
+(ert-deftest tf-rx-maven-status-busy ()
+  "無法登記進度時保留原狀，原工作結束後可再次執行。"
+  (tf-rx-maven
+    (let ((remove (traceforge-workbench-progress "其他工作" #'ignore)))
+      (should-error (funcall go) :type 'user-error)
+      (should (zerop started))
+      (should (string-search "其他工作" (format-mode-line mode-line-format)))
+      (funcall remove)
+      (funcall go)
+      (should (= 1 started))
+      (should (tf-rx-status-p)))))
+
+(ert-deftest tf-rx-maven-status-wait ()
+  "彈窗期間保留進度，完成核對且停止舊程序之前清除。"
+  (tf-rx-maven
+    (let ((old (tf-rx-start)) (stop (symbol-function 'traceforge-run-console-stop)) observed)
+      (funcall accept)
+      (let ((frame (traceforge-popup-create "等待進度" #'ignore #'ignore)))
+        (unwind-protect
+            (progn
+              (traceforge-popup-size frame '(240 . 100))
+              (traceforge-popup-show frame)
+              (funcall done config nil)
+              (tf-rx-maven-yield)
+              (tf-rx-preserved old)
+              (should (tf-rx-status-p)))
+          (traceforge-popup-close frame)))
+      (cl-letf (((symbol-function 'traceforge-run-console-stop)
+                 (lambda () (setq observed (list checks (tf-rx-status-p))) (funcall stop))))
+        (tf-rx-visible tf-rx-second))
+      (should (equal observed '(1 nil)))
+      (should-not (tf-rx-status-p)))))
+
+(ert-deftest tf-rx-maven-status-failed ()
+  "確認、回呼及啟動前檢查的各種失敗不可占住進度。"
+  (tf-rx-maven
+    (setq immediate (lambda (ask finish)
+                      (funcall ask nil (lambda (_) (funcall finish nil tf-rx-maven-failure)))))
+    (funcall go)
+    (should (tf-rx-status-p))
+    (funcall prompt nil)
+    (should-not (tf-rx-status-p))
+    (setq immediate (lambda (_ finish) (funcall finish nil tf-rx-maven-failure)))
+    (funcall go)
+    (should-not (tf-rx-status-p))
+    (setq immediate nil valid nil)
+    (funcall go)
+    (funcall done config nil)
+    (tf-rx-maven-yield)
+    (should (= checks 1))
+    (should-not (tf-rx-status-p))
+    (funcall go)
+    (funcall done (plist-put config :arguments (list (make-string 67000 ?x))) nil)
+    (tf-rx-maven-yield)
+    (should-not (tf-rx-status-p))))
+
+(ert-deftest tf-rx-maven-status-withdraw ()
+  "撤權、停用、退出、關閉或刪除舊分頁都要移除進度。"
+  (dolist (event '(revoke disable exit close kill))
+    (tf-rx-maven
+      (let ((old (tf-rx-start)))
+        (funcall accept)
+        (should (tf-rx-status-p))
+        (pcase event
+          ('revoke (tf-rx-trust 'preview))
+          ('disable (traceforge-run-mode -1))
+          ('exit (run-hooks 'kill-emacs-hook))
+          ('close (execute-kbd-macro tf-rx-toggle) (execute-kbd-macro tf-rx-close)
+                  (execute-kbd-macro [escape]))
+          ('kill (kill-buffer old)))
+        (should-not (tf-rx-status-p))
+        (should (equal cancelled '(1)))))))
+
+(ert-deftest tf-rx-maven-status-others ()
+  "純 Java、Go 和 Python 都不登記 Maven 進度。"
+  (let (calls)
+    (cl-letf (((symbol-function 'traceforge-workbench-progress)
+               (lambda (&rest _) (setq calls t) #'ignore)))
+      (tf-rx-java-with (tf-rx-java-start) (execute-kbd-macro tf-rx-stop))
+      (tf-rx-go-with (tf-rx-go-start) (execute-kbd-macro tf-rx-stop))
+      (tf-rx-with 'trusted (tf-rx-start)))
+    (should-not calls)))
+
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"
   (and (zerop (ert-stats-completed-unexpected stats))

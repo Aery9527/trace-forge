@@ -166,14 +166,14 @@
   "回到主控台目前的游標與可見區。"
   (let ((screen traceforge-terminal-session--screen))
     (goto-char (eat-term-display-cursor screen))
-    (when-let* ((window (get-buffer-window (current-buffer))))
+    (when-let* ((window (get-buffer-window (current-buffer) t)))
       (set-window-start window (eat-term-display-beginning screen) t)
       (set-window-point window (point)))))
 
 (defun traceforge-terminal-session--display (data)
   "處理 DATA，維持手動上捲的位置並淘汰過舊的歷史行。"
   (let* ((screen traceforge-terminal-session--screen)
-         (window (get-buffer-window (current-buffer)))
+         (window (get-buffer-window (current-buffer) t))
          (follow (or (not window)
                      (and (>= (window-start window) (eat-term-display-beginning screen))
                           (not (region-active-p)))))

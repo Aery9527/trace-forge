@@ -59,7 +59,8 @@
     - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點與變數。
     - [終端工作階段](../lisp/sd-leaf-terminal-session.md): 將本機連線的輸出呈現在終端畫面，轉送輸入與尺寸。
-    - [終端機工具窗](../lisp/sd-leaf-terminal.md) (planned): 在受信任專案手動開啟互動式終端，管理畫面、焦點與工作階段。
+    - [終端操作介面](../lisp/sd-leaf-terminal-view.md): 管理單一終端的按鍵、標題、顯示尺寸與關閉確認。
+    - [終端機工具窗](../lisp/sd-leaf-terminal.md) (planned): 在受信任專案手動開啟互動式終端，切換工具窗並管理工作階段的存續。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
@@ -117,11 +118,13 @@ flowchart LR
     UI -->|輸入| Action["action.#lt;context#gt;"]
     Extension["extension.#lt;provider#gt;"] -->|註冊動作| Action
     Action -->|受信任專案手動開啟| Terminal[終端機工具窗]
-    Terminal -->|開啟及操作| Session[終端工作階段]
+    Terminal -->|開啟及聚焦| TerminalView[終端操作介面]
+    TerminalView -->|開啟、按鍵及尺寸| Session[終端工作階段]
     Session -->|按需使用已安裝的套件| Display[終端畫面]
     Session -->|啟動、輸入與調整尺寸| Console[本機終端連線]
     Console -->|輸出與結束通知| Session
-    Session -->|畫面與結束通知| Terminal
+    Session -->|畫面與結束通知| TerminalView
+    TerminalView -->|收合或結束| Terminal
     Terminal -->|顯示或收合| UI
     Action -->|要求| Service["service.#lt;capability#gt;"]
     Service -->|結果或診斷| UI

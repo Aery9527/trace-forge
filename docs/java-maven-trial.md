@@ -71,6 +71,40 @@
 
 前兩項在要求重新載入前就加入第 71 行的修改。約 7 秒後核對，緩衝區內容、修改標記、主模式、游標、捲動位置與復原紀錄都保持不變。接著改為 `String memoryOnly = Helper.hello(9);`，只剩第 5、6 行的診斷。從新增呼叫能查到 `Helper.java`，補全含 `hello(int count)`，原始檔摘要未變。
 
+## 查詢 Maven 執行期類別路徑
+
+2026-12-25 在 `63c8191` 以 Windows Emacs 31.1、Microsoft JDK 21.0.13.1 和 JDT LS 1.61.0 做兩輪試驗。使用[量測腳本](../lisp/benchmark-maven.ps1)及其 [Emacs 測試程式](../lisp/benchmark-maven.el)的暫存副本，改為從工作台確認載入後查詢，不執行效能量測。每輪都使用新的合成專案與隔離目錄，路徑含中文和空白。離線儲存庫依清單逐一核對 229 筆 SHA-256，清單摘要見[量測記錄](../lisp/sd-leaf-maven-perf.md)。保持自動建置關閉，未要求建置或執行主程式。
+
+根 POM 列出 `core` 和 `app`。後者相依前者，另直接相依 commons-io 2.11.0（compile）、slf4j-api 1.7.36（runtime）、javax.inject 1（test）與 commons-lang3 3.20.0（provided）。在 `app/src/main/java/demo/Main.java` 等候工作台完成匯入。匯入中向工作台取得服務時，得到「正在匯入 Maven」。匯入完成後，服務宣告支援 `java.project.getClasspaths`。
+
+### 查詢格式與結果
+
+透過 `workspace/executeCommand` 送出 `java.project.getClasspaths`。第一個引數是 Java 文件的 URI。第一輪將第二個引數直接傳成 JSON 物件，收到 `-32001`，訊息指出 `options` 為空，無法讀取 `scope`。第二輪以 `json-serialize` 把選項編成字串後成功。例如查詢一般執行範圍時，Emacs Lisp 建立引數的方式如下。
+
+```elisp
+(vector (eglot-path-to-uri buffer-file-name)
+        (json-serialize '(:scope "runtime")))
+```
+
+下表依第二輪首次匯入後的回傳順序列出 `classpaths`。目錄相對於工作台根目錄，JAR 省略儲存庫路徑及版本。
+
+| 模組 | scope | 路徑順序 |
+| --- | --- | --- |
+| app | runtime | `app/target/classes`、commons-io、slf4j-api、commons-lang3、`core/target/classes` |
+| app | test | `app/target/test-classes`、`app/target/classes`、commons-io、slf4j-api、javax.inject、commons-lang3、`core/target/classes` |
+| core | runtime | `core/target/classes` |
+| core | test | `core/target/test-classes`、`core/target/classes` |
+
+- `projectRoot` 是各模組的檔案 URI，`modulepaths` 都是空陣列。類別路徑為 Windows 完整路徑，保留中文與空白。各清單內無重複，試驗結束後核對所有項目均存在。查詢兩個子模組以外的 `other/Outside.java` 時收到 `-32001`，提示啟動設定引用不存在的專案 `sample`。
+- **runtime 仍包含 provided 的 commons-lang3**。[Maven 相依範圍說明](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html#dependency-scope)將 provided 排除在執行期類別路徑之外。不能把這次回傳的清單直接視為 Maven 的執行期範圍。
+- `java.project.getSettings` 回報各模組的 `target/classes`、本次 JDK 目錄，以及來源、目標和相容版本 1.8。`release` 為 `disabled`。來源清單包含尚未建立的生成來源目錄。
+
+### 空目錄與舊路徑
+
+- 匯入前後比對，專案只多出各模組的 `target` 及其下空的 `classes` 與 `test-classes`。匯入完成後、查詢前取得的目錄與檔案清單及檔案內容 SHA-256，和查詢結束再等 1.5 秒的結果相同。沒有類別檔。
+- 在磁碟上的 `app/pom.xml` 加入 ASM 9.9.1，等 1.5 秒再查。工作台仍顯示「已納入 Maven 專案」，兩種範圍都回傳舊清單。從工作台重新同步後，兩者才在 commons-io 前列出 ASM。**「已納入」不能證明類別路徑已反映最新的 POM。**
+- 兩輪日誌均出現既有的 `services.gradle.org` 名稱解析失敗。本次未做 JFR，不能據此判斷有無其他連線。結果只適用於本次 Maven 樣本。
+
 ## 連線與寫入限制
 
 - 十組主要對照自 JVM 啟動記錄 JFR 各 25 秒，重新載入案例為 36 秒。Socket 讀寫門檻均為 0，另記錄 TLS 交握。這些時段未見對外連線。開啟缺少原始碼的相依 JAR 和重新載入後查詢同一類別的兩輪，各記錄一次對 `127.0.0.1` 的讀取與寫入，每次 16 位元組。其他八輪未見 Socket 讀寫。十輪皆無 TLS 交握。

@@ -36,7 +36,7 @@
     - [Java 建置專案操作](../lisp/sd-leaf-maven.md): 提示可載入的專案，確認許可並從動作表同步 Maven 或 Gradle。
     - [Java 類別原始碼](../lisp/sd-leaf-java-source.md): 向目前的 Java 服務取得類別內容，提供唯讀跳轉。
     - [語言服務自動啟動](../lisp/sd-leaf-lsp.md): 隨分頁和信任變化啟動或停止語言服務。
-    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 查詢目前文件的位置、說明、參數、改名範圍與建議、快速修正與解析結果、格式化修改，以及 Java 來源目錄與類別內容。撤銷過期查詢。
+    - [語言服務查詢](../lisp/sd-leaf-lsp-query.md): 查詢目前文件的位置、說明、參數、改名範圍與建議、快速修正、整理匯入與解析結果、格式化修改，以及 Java 來源目錄與類別內容。撤銷過期查詢。
     - [文件跳轉](../lisp/sd-leaf-navigation.md): 在工作台開啟目標文件，按指定編碼定位。
     - [位置清單](../lisp/sd-leaf-locations.md): 整理候選位置，顯示可供選取的程式碼摘要。
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。
@@ -44,7 +44,7 @@
     - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
     - [程式開發](../lisp/sd-leaf-code.md): 提供符號重新命名、快速修正、格式化、基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [編輯路徑檢查](../lisp/sd-leaf-edit-paths.md): 一次檢查所有編輯目標的本機路徑及信任範圍，攔下不合格的文件。
-    - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
+    - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，預覽單檔修改，整批套用或撤回文字修改。
     - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
     - [背景目標準備](../lisp/sd-leaf-edit-targets.md): 核對目標路徑，等待背景分頁加入原服務，清理暫開分頁。
     - [語言服務編輯](../lisp/sd-leaf-workspace-edit.md): 核對分頁與快照，必要時重查建議和路徑，交付整批編輯。
@@ -54,6 +54,8 @@
     - [快速修正重查](../lisp/sd-leaf-fix-recheck.md): 準備未開啟的目標，重新取得並比對完整修改。
     - [程式碼格式化](../lisp/sd-leaf-reformat.md): 依選區要求全檔或選段格式化，核對並套用單檔修改。
     - [整理匯入](../lisp/sd-leaf-optimize-imports.md) (planned): 要求服務整理目前檔案的匯入。
+    - [Java 匯入檢查](../lisp/sd-leaf-imports-java.md): 核對整理前後的匯入與正文，攔下可能仍在使用的匯入遭移除的建議。
+    - [Go 匯入檢查](../lisp/sd-leaf-imports-go.md) (planned): 核對路徑、別名和同版診斷，找出尚未確認可移除的匯入。
     - [執行與偵錯](../lisp/sd-leaf-execution.md) (planned): 管理工具鏈、建置、執行組態、測試、斷點、變數與終端機。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。

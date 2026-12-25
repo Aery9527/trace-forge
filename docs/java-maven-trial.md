@@ -105,6 +105,58 @@
 - 在磁碟上的 `app/pom.xml` 加入 ASM 9.9.1，等 1.5 秒再查。工作台仍顯示「已納入 Maven 專案」，兩種範圍都回傳舊清單。從工作台重新同步後，兩者才在 commons-io 前列出 ASM。**「已納入」不能證明類別路徑已反映最新的 POM。**
 - 兩輪日誌均出現既有的 `services.gradle.org` 名稱解析失敗。本次未做 JFR，不能據此判斷有無其他連線。結果只適用於本次 Maven 樣本。
 
+## 手動建置的範圍與副作用
+
+2026-12-25 在 `ece91fd` 沿用上述查詢試驗的工具版本、工作台匯入流程、離線儲存庫和雙模組結構。三輪各用新建的暫存專案。`app` 模組的主類別 `demo.Main` 引用 `core` 的 `demo.Helper`，另有 `app` 的 `AppTest` 及 `src/main/resources/message.txt`。透過 Eglot 向已載入的 JDT LS 手動要求建置，記錄專案目錄、檔案內容 SHA-256 與回覆。沒有執行主程式或測試。
+
+### 相依範圍
+
+第一輪另向 `java.project.getSettings` 查詢 `org.eclipse.jdt.ls.core.classpathEntries`。四個 JAR 的 `kind` 都是 1，以完整路徑比對前述 `runtime` 回覆。`attributes` 內的 `maven.scope` 能區分本例的四種範圍。
+
+| JAR | maven.scope | test 屬性 | 出現在 runtime |
+| --- | --- | --- | --- |
+| commons-io | compile | 無 | 是 |
+| slf4j-api | runtime | `"true"` | 是 |
+| javax.inject | test | `"true"` | 否 |
+| commons-lang3 | provided | 無 | 是 |
+
+只依 `test` 屬性排除相依項目會漏掉 slf4j-api。相依模組 `core` 的項目為 `kind=2`、路徑 `\core`、範圍 compile，路徑與回傳的類別目錄不同。未驗證間接相依或同名模組。
+
+### 建置要求與回覆
+
+`java/buildProjects` 的 `identifiers` 傳入來源文件的 URI 物件陣列，`isFullBuild` 為假時增量建置，為真時先清理再完整建置。核對本機 JDT LS 1.61.0 的 `BuildWorkspaceHandler`，呼叫 [IWorkspace.build](https://help.eclipse.org/latest/topic/org.eclipse.platform.doc.isv/reference/api/org/eclipse/core/resources/IWorkspace.html) 時開啟 `buildReferences`，會連帶建置參照圖可達的建置組態。建置後檢查錯誤標記時只走訪從要求解析出的專案。下表記錄收到的數值。依本機 `BuildWorkspaceStatus` 列舉順序，1 對應 `SUCCEED`，2 對應 `WITH_ERROR`。
+
+第一輪依序進行。除另註外，只指定 `Main.java`，使用增量建置。
+
+| 操作 | 回覆 | 檔案結果 |
+| --- | --- | --- |
+| 首次建置 | 1 | 產生 Main、Helper 及 AppTest 的類別檔。主程式輸出目錄中的 message.txt 與來源摘要相同。 |
+| 在工作台編輯並儲存 Helper | 1 | Helper.class 含新字串 `EDIT_A`。 |
+| 在 Helper 方法中引用未宣告的欄位 | 1 | Helper.class 已改變，含 `Unresolved compilation problem`。 |
+| 保留相同錯誤，同時指定 Main 與 Helper 的來源檔，再另送 `java/buildWorkspace`，參數為假 | 各 2 | 兩次的 Helper.class 都和前一步摘要相同。 |
+| 修正 Helper，同時指定兩個模組 | 1 | Helper.class 含修正後的 `OK_C`。 |
+| 只在 AppTest 引用不存在的變數，再修正 | 2、1 | 出錯時 AppTest.class 仍存在且摘要改變，Main.class 摘要未變。 |
+| 以 `damaged` 覆寫 Helper.class，依序增量、完整建置 | 各 1 | 增量保留損壞內容。完整建置恢復修正後的摘要。 |
+| 在工作台外直接改寫 Helper.java，未主動通知服務，依序增量、完整建置 | 各 1 | 增量仍是舊的 `OK_C`。完整建置才含 `EXTERNAL_B`。 |
+
+**只查主模組的成功回覆及類別檔是否存在，無法排除相依模組有編譯錯誤、輸出損壞或來源已變更。**
+
+### 處理器、外掛及取消
+
+第二輪在 `app` 加入自製註解處理器 JAR，以服務提供者檔登記，向編譯器指定的類別輸出位置寫入含時間的 `annotation-marker.txt`。另以 m2e 生命週期對應啟用 resources 3.4.0 的 `copy-resources`，設 `runOnConfiguration=false`、`runOnIncremental=true`，將 `test-marker/input.txt` 複製到 `target/test-marker`。
+
+- 匯入後未見兩者的輸出。首次增量建置後，主程式與測試類別目錄各有處理器標記，外掛也複製了輸入檔。
+- 修改 Main 和外掛輸入再增量建置，主程式標記與複製內容都更新，測試標記摘要不變。再次修改外掛輸入後完整建置，兩個標記的摘要都改變，複製內容也更新。
+- 在 Main 引用不存在的變數後，增量建置回覆 2，仍產生含 `Unresolved compilation problem` 的 Main.class。修正後回覆 1，類別檔含新字串。
+
+第三輪讓處理器在寫出標記後等待 1.3 秒。三組操作都在完整建置出現新的主程式標記後執行。
+
+- 再要求一次完整建置，兩次都回覆 1。從各自送出到收到回覆，分別為 2.74 秒和 5.30 秒。
+- 以建置要求的識別碼傳送 `$/cancelRequest`，收到錯誤碼 -32800。回覆後再等 4 秒，仍有 Helper.class 和部分標記，沒有 Main.class。
+- 另一次停用工作台語言服務，收到錯誤碼 -1 和 `Server died`。5 秒後服務程序已結束，仍有 Helper.class 和部分標記，沒有 Main.class。工作台退出後核對本輪 Emacs 及 Java 的行程編號，兩者均已退出，未見兩者的直接子程序。
+
+三輪的日誌都出現 `services.gradle.org` 名稱解析失敗。未做 JFR，不能判斷有無其他連線。建置會寫入專案，取消不會還原先前的輸出。以上結果不涵蓋 Gradle。
+
 ## 連線與寫入限制
 
 - 十組主要對照自 JVM 啟動記錄 JFR 各 25 秒，重新載入案例為 36 秒。Socket 讀寫門檻均為 0，另記錄 TLS 交握。這些時段未見對外連線。開啟缺少原始碼的相依 JAR 和重新載入後查詢同一類別的兩輪，各記錄一次對 `127.0.0.1` 的讀取與寫入，每次 16 位元組。其他八輪未見 Socket 讀寫。十輪皆無 TLS 交握。

@@ -465,6 +465,36 @@
         (traceforge-actions-unregister id))
       (should-not (assoc (car labels) (tf-wb-groups))))))
 
+(ert-deftest tf-workbench-reformat-menu ()
+  "格式化與補全依註冊狀態分別顯示，選單沿用自訂鍵位。"
+  (tf-workspace t
+    (let ((id "ReformatCode") (basic "CodeCompletion") (labels '("Code" "Reformat Code"))
+          (saved (traceforge-actions-snapshot)) called)
+      (should-not (assoc "Code" (tf-wb-groups)))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register id (lambda () (interactive) (setq called (selected-window)))
+                                         '(:context editor :keys ("C-M-l")))
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups)))) '("Reformat Code")))
+            (should (equal (tf-wb-hint labels) "Ctrl+Alt+L"))
+            (traceforge-actions-register basic #'ignore nil)
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups))))
+                           '("Code Completion" "Reformat Code")))
+            (traceforge-actions-copy "格式化選單")
+            (traceforge-actions-bind id '("C-k C-j"))
+            (should (equal (tf-wb-hint labels) "Ctrl+K, Ctrl+J"))
+            (traceforge-actions-bind id nil)
+            (should (equal (tf-wb-hint labels) ""))
+            (cl-letf (((symbol-function 'x-popup-menu) (lambda (_ menu) (tf-wb-path menu labels))))
+              (traceforge-workbench-menu))
+            (should (eq called (traceforge-workbench-editor-window)))
+            (traceforge-actions-unregister id)
+            (should (equal (mapcar #'car (cdr (assoc "Code" (tf-wb-groups)))) '("Code Completion"))))
+        (when (assoc id (traceforge-actions-catalog)) (traceforge-actions-unregister id))
+        (when (assoc basic (traceforge-actions-catalog)) (traceforge-actions-unregister basic))
+        (traceforge-actions-restore saved))
+      (should-not (assoc "Code" (tf-wb-groups))))))
+
 (ert-deftest tf-workbench-completion-menu ()
   "只有已註冊時提供巢狀補全入口，顯示個人方案並派發至目前編輯區。"
   (tf-workspace t

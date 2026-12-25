@@ -67,6 +67,7 @@
             :rename (traceforge-test-action-key "RenameElement" "S-<f6>")
             :quickFix (traceforge-test-action-key "ShowIntentionActions" "M-<return>")
             :quickFixLoaded (featurep 'traceforge-quick-fix)
+            :reformatLoaded (featurep 'traceforge-reformat)
             :renameLoaded (featurep 'traceforge-rename)
             :editScript (bound-and-true-p traceforge-edit-paths-script)
             :usages (traceforge-test-action-key "FindUsages" "M-<f7>")

@@ -1090,7 +1090,8 @@
            (traceforge-workbench--view-menu)
            (traceforge-workbench--action-menu "Navigate" traceforge-workbench--navigate)
            (traceforge-workbench--submenu
-            "Code" (list (traceforge-workbench--action-menu "Code Completion" '(("CodeCompletion" . "Basic")))))
+            "Code" (list (traceforge-workbench--action-menu "Code Completion" '(("CodeCompletion" . "Basic")))
+                         (traceforge-workbench--action-item "ReformatCode" "Reformat Code")))
            (traceforge-workbench--action-menu "Refactor" '(("RenameElement" . "Rename…")))
            (traceforge-workbench--action-menu "Tools" tools)))))
 

@@ -33,6 +33,7 @@
 (defconst traceforge-code--commands
   `((,traceforge-code--tool-id traceforge-code-problems :keys ("M-6"))
     ("ShowIntentionActions" traceforge-code-quick-fix :context editor :keys ("M-<return>"))
+    ("ReformatCode" traceforge-code-reformat :context editor :keys ("C-M-l"))
     ("RenameElement" traceforge-code-rename :context editor :keys ("S-<f6>"))
     ("CodeCompletion" traceforge-code-complete :context editor :keys ("C-SPC"))
     ("QuickJavaDoc" traceforge-code-documentation :context editor :keys ("C-q" "M-<mouse-2>"))
@@ -80,6 +81,9 @@
 (declare-function traceforge-quick-fix-active-p "traceforge-quick-fix" ())
 (declare-function traceforge-quick-fix-cancel "traceforge-quick-fix" ())
 (declare-function traceforge-quick-fix-start "traceforge-quick-fix" ())
+(declare-function traceforge-reformat-active-p "traceforge-reformat" ())
+(declare-function traceforge-reformat-cancel "traceforge-reformat" ())
+(declare-function traceforge-reformat-start "traceforge-reformat" ())
 (declare-function traceforge-rename-active-p "traceforge-rename" ())
 (declare-function traceforge-rename-cancel "traceforge-rename" ())
 (declare-function traceforge-rename-start "traceforge-rename" ())
@@ -93,12 +97,17 @@
   "是否有快速修正需要優先取消。"
   (and (featurep 'traceforge-quick-fix) (traceforge-quick-fix-active-p)))
 
+(defun traceforge-code--formatting-p ()
+  "是否有格式化操作需要優先取消。"
+  (and (featurep 'traceforge-reformat) (traceforge-reformat-active-p)))
+
 (defun traceforge-code--escape (command)
-  "在中央編輯區優先取消改名或快速修正，再關閉提示，最後才用 COMMAND 取消查詢。"
+  "在中央編輯區優先取消改名、快速修正或格式化，再關閉提示，最後才用 COMMAND 取消查詢。"
   (when (eq (selected-window) (traceforge-workbench-editor-window))
     (cond
      ((traceforge-code--renaming-p) #'traceforge-rename-cancel)
      ((traceforge-code--fixing-p) #'traceforge-quick-fix-cancel)
+     ((traceforge-code--formatting-p) #'traceforge-reformat-cancel)
      (traceforge-code--tip-timer #'traceforge-code--dismiss)
      ((or (traceforge-lsp-query-active-p) (traceforge-find-window-external-p)) command))))
 
@@ -301,6 +310,13 @@
   (traceforge-code--load 'traceforge-quick-fix)
   (traceforge-code--start-edit #'traceforge-quick-fix-start #'traceforge-code--fixing-p))
 
+(defun traceforge-code-reformat ()
+  "在編輯區格式化選段或整份文件。"
+  (interactive)
+  (traceforge-code--prepare-edit)
+  (traceforge-code--load 'traceforge-reformat)
+  (traceforge-code--start-edit #'traceforge-reformat-start #'traceforge-code--formatting-p))
+
 (defun traceforge-code-rename ()
   "在編輯區重新命名符號。"
   (interactive)
@@ -352,6 +368,7 @@
   (when traceforge-code--installed
     (when (traceforge-code--renaming-p) (traceforge-rename-cancel))
     (when (traceforge-code--fixing-p) (traceforge-quick-fix-cancel))
+    (when (traceforge-code--formatting-p) (traceforge-reformat-cancel))
     (when (featurep 'traceforge-completion) (traceforge-completion-stop))
     (traceforge-code--clear-find)
     (traceforge-lsp-query-cancel)

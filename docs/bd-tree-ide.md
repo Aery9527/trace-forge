@@ -42,7 +42,7 @@
     - [專案用法](../lisp/sd-leaf-usages.md): 依專案範圍整理用法，分批交付 Find 工具窗。
     - [程式碼補全](../lisp/sd-leaf-completion.md): 在受信任的編輯分頁取得、選擇及套用語言服務的候選項目。
     - [Problems 工具窗](../lisp/sd-leaf-problems.md): 在下方列出目前編輯分頁的問題，支援定位和複製說明。
-    - [程式開發](../lisp/sd-leaf-code.md): 提供符號重新命名、快速修正、基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
+    - [程式開發](../lisp/sd-leaf-code.md): 提供符號重新命名、快速修正、格式化、基本補全、快速文件、參數提示、宣告、用法、實作、型別宣告、錯誤導覽、Problems、返回與前進入口。完整的 Java、Go、Python 開發功能仍在規劃中。
     - [編輯路徑檢查](../lisp/sd-leaf-edit-paths.md): 一次檢查所有編輯目標的本機路徑及信任範圍，攔下不合格的文件。
     - [整批編輯](../lisp/sd-leaf-edit-batch.md): 核對各分頁原文，整批套用或撤回文字修改。
     - [編輯回應驗證](../lisp/sd-leaf-edit-response.md): 解析文字建議，核對版本並換算全文範圍。
@@ -90,13 +90,15 @@
 | ReformatCode | Ctrl+Alt+L | 全檔與選段 | 全檔 | 未宣告 |
 | OptimizeImports | Ctrl+Alt+O | 回傳待解析動作 | 回傳文字修改 | 宣告，範例未回傳動作 |
 
-表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名與快速修正。格式化和整理匯入尚未接入工作台。
+表中記錄原生 Emacs 的 Eglot 連線對小型雙檔範例的回應。三者均回傳重新命名範圍及兩份文件的修改。全檔格式化查過結果，選段只核對能力宣告。查詢快速修正及整理匯入時未附診斷。這些結果只代表當時的服務回覆。工作台已接入符號重新命名、快速修正及格式化。整理匯入尚未接入工作台。
 
 預期由同一動作接收快捷鍵、搜尋與選單操作。依現有連線決定能否提供建議，缺少能力或沒有適用結果時提示原因。操作須保留未儲存內容，跨檔修改須整批成功，並提供一起復原的入口。拒絕服務主動要求改檔、執行命令或變更檔案結構。
 
 *符號重新命名*以原地輸入為優先。一般符號按 Enter 後直接套用通過檢查的整批修改，Esc 取消。參考 [IDEA 的預覽選項](https://www.jetbrains.com/help/idea/rename-refactorings.html)、[GoLand 的原地改名](https://www.jetbrains.com/help/go/rename-refactorings.html)及 [PyCharm 的套用與確認](https://www.jetbrains.com/help/pycharm/rename-refactorings.html)。需要改檔名或目錄的操作先拒絕。下一項缺口為 Java 公開類別與檔名一起重新命名，另待補上預覽、其他選項及衝突處理。
 
 *快速修正*的操作以 [IDEA](https://www.jetbrains.com/help/idea/intention-actions.html)、[GoLand](https://www.jetbrains.com/help/go/intention-actions.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/intention-actions.html) 與 [DataGrip](https://www.jetbrains.com/help/datagrip/intention-actions.html) 的 Alt+Enter 清單為基準。以 Enter 或點擊確認。目前可從編輯器右鍵選單開啟，可套用同一服務已接管的工作台分頁文字修改。沒有選區且游標處無錯誤時，最多補查同一行的三個錯誤。需要解析的建議涉及未開啟的文件時，可在背景開檔重查，兩次完整修改相同才套用。直接附修改的建議仍須預先開啟所有目標。完整意圖動作、子選單及預覽仍有差異。
+
+*程式碼格式化*以 [IDEA](https://www.jetbrains.com/help/idea/reformat-and-rearrange-code.html)、[GoLand](https://www.jetbrains.com/help/go/reformat-and-rearrange-code.html)、[PyCharm](https://www.jetbrains.com/help/pycharm/reformat-and-rearrange-code.html) 和 [DataGrip](https://www.jetbrains.com/help/datagrip/reformat-and-rearrange-code.html) 的 Code → Reformat Code 及 Ctrl+Alt+L 為基準。只對目前編輯分頁操作。有選區時要求選段格式化，服務不支援時提示原因，不改為全檔格式化。沒有選區時要求全檔格式化。專案樹、選項視窗與只格式化變更行仍待實作。
 
 ## 組合與資料流
 
@@ -118,6 +120,10 @@ flowchart LR
     Recheck -->|依原位置或診斷重查與解析| Service
     Recheck -->|原建議或重新確認的修改與快照| Fix
     Fix -->|選定的文字修改與分頁快照| Edit
+    Action -->|編輯區 Ctrl+Alt+L| Format[程式碼格式化]
+    Format -->|全檔或選段| Service
+    Format -->|單檔修改與來源快照| Edit
+    Format -->|還原位置與顯示結果| UI
     Action -->|編輯區 Shift+F6| Rename[符號重新命名]
     Rename -->|查詢改名範圍| Service
     Rename -->|換算原文位置| Review

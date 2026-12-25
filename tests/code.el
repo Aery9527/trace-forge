@@ -645,6 +645,208 @@
         (setq menu (lookup-key menu (vector key)))))
     (nreverse events)))
 
+(defconst tf-code-reformat-id "ReformatCode" "工作台的格式化動作。")
+(defconst tf-code-reformat-key "C-M-l" "編輯區格式化的預設鍵位。")
+(defconst tf-code-reformat-edit
+  [(:range (:start (:line 0 :character 1) :end (:line 0 :character 1)) :newText " ")]
+  "在首行第二個字元前插入空格。")
+
+(defmacro tf-code-formatting (&rest body)
+  "設定格式化所需的載入目錄與欄位編碼後執行 BODY。"
+  (declare (indent 0))
+  `(tf-code
+     (let ((traceforge-lsp-directory (file-name-directory (locate-library "traceforge-code"))))
+       (setq-local eglot--docver 0 eglot-current-linepos-function #'eglot-utf-16-linepos
+                   eglot-move-to-linepos-function #'eglot-move-to-utf-16-linepos)
+       ,@body)))
+
+(ert-deftest tf-code-reformat-keys ()
+  "三方案均在編輯區生效，可解綁、改綁和停用。"
+  (tf-code
+    (let ((id tf-code-reformat-id) (key (kbd tf-code-reformat-key)))
+      (should (eq (cdr (assoc id (traceforge-actions-catalog))) 'editor))
+      (dolist (profile '("IDEA · Windows copy" "GoLand · Windows copy" "IntelliJ (Windows)"))
+        (traceforge-actions-select profile)
+        (should (equal (traceforge-actions-keys id) (list tf-code-reformat-key)))
+        (should (eq (key-binding key) #'traceforge-code-reformat)))
+      (traceforge-actions-copy tf-code-profile)
+      (traceforge-actions-bind id nil)
+      (should-not (eq (key-binding key) #'traceforge-code-reformat))
+      (traceforge-actions-bind id '("C-k C-j"))
+      (should-not (eq (key-binding key) #'traceforge-code-reformat))
+      (should (eq (key-binding (kbd "C-k C-j")) #'traceforge-code-reformat))
+      (traceforge-code-mode -1)
+      (should-not (assoc id (traceforge-actions-catalog)))
+      (should-error (traceforge-code-reformat) :type 'user-error))))
+
+(ert-deftest tf-code-reformat-project ()
+  "專案樹不提供編輯分頁的格式化動作。"
+  (tf-code
+    (should (assoc tf-code-reformat-id (traceforge-actions-catalog)))
+    (traceforge-workbench-project)
+    (should-not (eq (key-binding (kbd tf-code-reformat-key)) #'traceforge-code-reformat))
+    (should-not (traceforge-actions-available-p tf-code-reformat-id))
+    (should-error (traceforge-actions-execute tf-code-reformat-id) :type 'user-error)
+    (should-not tf-code-requests)))
+
+(ert-deftest tf-code-reformat-00-lazy ()
+  "模式啟用不載入格式化模組，兩次全檔查詢只從指定目錄載入一次。"
+  (tf-code-formatting
+    (should-not (featurep 'traceforge-reformat))
+    (let* ((file (expand-file-name "traceforge-reformat.el" traceforge-lsp-directory))
+           (loaded 0)
+           (after-load-functions
+            (cons (lambda (path) (when (equal file path) (cl-incf loaded))) after-load-functions)))
+      (dotimes (_ 2)
+        (execute-kbd-macro (kbd tf-code-reformat-key))
+        (should (eq (cadar tf-code-requests) :textDocument/formatting))
+        (tf-code-reply []))
+      (should (= (length tf-code-requests) 2))
+      (should (= loaded 1)))))
+
+(ert-deftest tf-code-reformat-deps ()
+  "各語言的格式化途徑都只要求共用編輯與格式化功能。"
+  (tf-code
+    (dolist (major-mode '(go-mode python-mode java-mode))
+      (let (loaded)
+        (cl-letf (((symbol-function 'traceforge-code--load) (lambda (name) (push name loaded)))
+                  ((symbol-function 'traceforge-reformat-start) (lambda () (push 'start loaded))))
+          (traceforge-code-reformat)
+          (should (equal (nreverse loaded) (append tf-code-edit-deps '(traceforge-reformat start)))))))))
+
+(defun tf-code-reformat-search ()
+  "在動作搜尋中依名稱執行格式化。"
+  (traceforge-search-mode 1)
+  (execute-kbd-macro (kbd "C-S-a"))
+  (should (eq (current-buffer) traceforge-search--query))
+  (erase-buffer)
+  (insert "Reformat Code")
+  (let ((until (+ (float-time) 5)))
+    (while (and traceforge-search--timer (< (float-time) until)) (read-event nil nil 0.02))
+    (should-not traceforge-search--timer))
+  (execute-kbd-macro [return]))
+
+(defun tf-code-reformat-menu ()
+  "從 Code 主選單選取格式化。"
+  (cl-letf (((symbol-function 'x-popup-menu)
+             (lambda (_ menu) (tf-code-menu-path menu '("Code" "Reformat Code")))))
+    (traceforge-workbench-menu)))
+
+(defun tf-code-reformat-selection (command mouse)
+  "用 COMMAND 格式化 MOUSE 或鍵盤選區，確認一次復原時保留草稿。"
+  (tf-code-fix-select mouse)
+  (undo-boundary)
+  (let ((before (tf-code-fix-state)))
+    (funcall command)
+    (should (equal before (tf-code-fix-state)))
+    (should (equal (mapcar #'cadr tf-code-requests) '(:textDocument/rangeFormatting)))
+    (tf-code-reply tf-code-reformat-edit)
+    (redisplay t)
+    (should (use-region-p))
+    (should (equal (buffer-substring (region-beginning) (region-end)) "m a"))
+    (should (equal (buffer-string) (concat "m " (substring (car (last before)) 1))))
+    (execute-kbd-macro (kbd "C-z"))
+    (should (equal (buffer-string) (car (last before))))))
+
+(ert-deftest tf-code-reformat-action ()
+  "動作搜尋關閉後交付鍵盤選區。"
+  (tf-code-formatting (tf-code-reformat-selection #'tf-code-reformat-search nil)))
+
+(ert-deftest tf-code-reformat-menu ()
+  "主選單交付滑鼠選區。"
+  (tf-code-formatting (tf-code-reformat-selection #'tf-code-reformat-menu t)))
+
+(ert-deftest tf-code-reformat-shift ()
+  "快捷鍵交付鍵盤選區。"
+  (tf-code-formatting
+    (tf-code-reformat-selection (lambda () (execute-kbd-macro (kbd tf-code-reformat-key))) nil)))
+
+(ert-deftest tf-code-reformat-unsupported ()
+  "不支援選段時說明原因，不改查整份文件。"
+  (tf-code-formatting
+    (tf-code-fix-select nil)
+    (let ((before (tf-code-fix-state)) messages)
+      (cl-letf (((symbol-function 'eglot-server-capable)
+                 (lambda (cap) (eq cap :documentFormattingProvider)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (when fmt (push (apply #'format fmt args) messages)))))
+        (traceforge-code-reformat))
+      (should (member "語言服務不支援選取範圍格式化查詢" messages))
+      (should (equal before (tf-code-fix-state)))
+      (should-not tf-code-requests))))
+
+(ert-deftest tf-code-reformat-refused ()
+  "未就緒時不載入，唯讀時不查詢，兩者都保留選區與草稿。"
+  (tf-code-formatting
+    (tf-code-fix-select nil)
+    (let ((before (tf-code-fix-state)))
+      (cl-letf (((symbol-function 'traceforge-lsp-server) (lambda () tf-code-missing))
+                ((symbol-function 'traceforge-code--load) (lambda (_) (ert-fail "提前載入"))))
+        (should (equal (cadr (should-error (traceforge-code-reformat) :type 'user-error)) tf-code-missing)))
+      (let ((buffer-read-only t))
+        (should-error (traceforge-code-reformat) :type 'user-error))
+      (should-not tf-code-requests)
+      (should (equal before (tf-code-fix-state))))))
+
+(defun tf-code-reformat-busy (start waiting active)
+  "在 START 的 WAITING 階段嘗試格式化，既有操作仍須為 ACTIVE。"
+  (tf-code-fix-select nil)
+  (let ((before (tf-code-fix-state)))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function waiting) (lambda (_) (throw 'tf-code-waiting t))))
+            (should (catch 'tf-code-waiting (funcall start) nil)))
+          (let ((requests (copy-sequence tf-code-requests)))
+            (should (funcall active))
+            (should-error (traceforge-code-reformat) :type 'user-error)
+            (should (funcall active))
+            (should (equal before (tf-code-fix-state)))
+            (should (equal requests tf-code-requests))
+            (should-not tf-code-cancelled)))
+      (traceforge-code-mode -1))))
+
+(ert-deftest tf-code-reformat-rename ()
+  "格式化不可取消正在等待的改名。"
+  (tf-code-formatting
+    (traceforge-code--prepare-edit)
+    (traceforge-code--load 'traceforge-rename)
+    (tf-code-reformat-busy #'traceforge-code-rename 'traceforge-rename--wait #'traceforge-rename-active-p)))
+
+(ert-deftest tf-code-reformat-fix ()
+  "格式化不可取消正在收集的快速修正。"
+  (tf-code-formatting
+    (traceforge-code--prepare-edit)
+    (traceforge-code--load 'traceforge-fix-recheck)
+    (traceforge-code--load 'traceforge-quick-fix)
+    (tf-code-reformat-busy #'traceforge-code-quick-fix 'traceforge-quick-fix--collect
+                           #'traceforge-quick-fix-active-p)))
+
+(ert-deftest tf-code-reformat-escape ()
+  "Esc 優先取消格式化，再依序處理提示與原按鍵。"
+  (tf-code-formatting
+    (let ((old (key-binding [escape])) (traceforge-code--waiting-for-find t))
+      (execute-kbd-macro (kbd tf-code-reformat-key))
+      (should-not traceforge-code--waiting-for-find)
+      (let ((traceforge-code--tip-timer t))
+        (should (eq (key-binding [escape]) #'traceforge-reformat-cancel))
+        (execute-kbd-macro [escape])
+        (should (equal tf-code-cancelled '(1)))
+        (should (eq (key-binding [escape]) #'traceforge-code--dismiss)))
+      (should (eq (key-binding [escape]) old))
+      (tf-code-reply tf-code-reformat-edit)
+      (should (equal (buffer-string) tf-code-text)))))
+
+(ert-deftest tf-code-reformat-disable ()
+  "停用模式時立即取消格式化，遲到修改不生效。"
+  (tf-code-formatting
+    (traceforge-code-reformat)
+    (should (traceforge-reformat-active-p))
+    (traceforge-code-mode -1)
+    (should-not (traceforge-reformat-active-p))
+    (should (equal tf-code-cancelled '(1)))
+    (tf-code-reply tf-code-reformat-edit)
+    (should (equal (buffer-string) tf-code-text))))
+
 (ert-deftest tf-code-menu ()
   "由頂欄點擊選單而來時仍用文件游標。"
   (tf-code

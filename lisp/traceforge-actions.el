@@ -60,6 +60,7 @@
     ("RecentFiles" . "Recent Files") ("SearchEverywhere" . "Search Everywhere")
     ("GotoClass" . "Go to Class…") ("GotoFile" . "Go to File…")
     ("ShowIntentionActions" . "Show Context Actions")
+    ("ReformatCode" . "Reformat Code")
     ("RenameElement" . "Rename…")
     ("CodeCompletion" . "Basic")
     ("QuickJavaDoc" . "Quick Documentation")

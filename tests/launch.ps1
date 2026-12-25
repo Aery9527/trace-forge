@@ -404,6 +404,7 @@ Test-LaunchCase '程式導覽在停用外掛和自動連線時仍依窗格提供
     if ($editor.code.flymake -or $tree.code.flymake) { throw '啟動時不應載入 Flymake' }
     Assert-SamePath $editor.code.editScript (Join-Path $suite 'check-edit-paths.ps1')
     if ($editor.code.quickFixLoaded -or $tree.code.quickFixLoaded) { throw '啟動時不應載入快速修正模組' }
+    if ($editor.code.reformatLoaded -or $tree.code.reformatLoaded) { throw '啟動時不應載入格式化模組' }
     if (!$editor.code.quickFix -or $tree.code.quickFix) { throw 'Alt+Enter 應只在編輯區生效' }
     if ($editor.code.renameLoaded -or $tree.code.renameLoaded) { throw '啟動時不應載入改名模組' }
     if (!$editor.code.rename -or $tree.code.rename) { throw 'Shift+F6 應只在編輯區生效' }

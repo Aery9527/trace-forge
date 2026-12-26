@@ -637,7 +637,7 @@
 (ert-deftest tf-actions-run-labels ()
   "區分執行目前檔案與開啟工具窗，保留既有動作名稱。"
   (dolist (pair '(("RunClass" . "Run Current File") ("ActivateRunToolWindow" . "Run Tool Window")
-                  ("Run" . "Run") ("Rerun" . "Rerun") ("Stop" . "Stop")))
+                  ("Run" . "Run") ("Rerun" . "Rerun") ("RerunTests" . "Rerun Tests") ("Stop" . "Stop")))
     (should (equal (traceforge-actions-name (car pair)) (cdr pair)))))
 
 (ert-deftest tf-actions-label-names ()

@@ -96,7 +96,7 @@ if ($ToolWindow) {
     }
     $suite = 'run'
     $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-java','run-console',
-             'test-go','test-go-events','tests','test-tab'
+             'test-go','test-go-events','tests','test-tab','text-search','text-preview','find-window'
 } elseif ($Empty -or $View) {
     $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
     $units = 'actions','appearance','run-console'

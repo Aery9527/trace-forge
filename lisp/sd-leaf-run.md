@@ -71,10 +71,13 @@ flowchart TD
 | Run | Shift+F10 | `start` 使用上次成功啟動的檔案與測試選擇，沒有紀錄時取中央編輯區檔案及游標。 |
 | RunClass | Ctrl+Shift+F10 | `current` 只在編輯區使用，執行目前檔案或依游標選取 Go 測試。 |
 | Rerun | Ctrl+F5 | `rerun` 在 Find 內交由 Find 處理。其他位置只重跑現有執行分頁，無分頁時不可重跑。 |
+| RerunTests | Alt+Shift+R | `rerun-tests` 只重跑目前的測試分頁，沿用原本的單項或整檔選擇。 |
 | Stop | Ctrl+F2 | `stop` 優先取消 Maven 準備或 Gradle 執行確認，否則停止正在執行的程序，保留輸出。 |
 | ActivateRunToolWindow | Alt+4 | `toggle` 顯示並聚焦，已聚焦則收合。沒有結果時顯示操作提示。 |
 
 Rerun 依目前緩衝區分派，包含改鍵和動作搜尋。只在 *Find 工具窗* 已提供 `traceforge-find-window-rerun-here` 時呼叫，不主動載入。結果樹或預覽重查，空白頁或來源不支援重查時不動作。重查失敗直接回報，不改為執行程式。
+
+RerunTests 在 Find 內也只處理測試。測試分頁收合或執行結束後仍可重跑，執行中則直接停止舊測試並重跑。沿用執行前的信任、儲存及來源檢查，以及準備中、等待確認時的限制。沒有分頁、已關閉分頁或目前是一般程式時，提示沒有可重跑的測試分頁，不使用上次執行紀錄。這項動作重跑原本的選擇，不限於失敗項目。
 
 除 RunClass 外均為全域動作。沿用工作台的 Shift+Esc 收合工具窗，收合不停止程序。PyCharm 的 RunContentDescriptor 預設不要求自動聚焦，RunContentManagerImpl 仍會考慮當時是否有焦點。此處執行後保留原窗格的焦點，從 Run 分頁重跑時仍停留在 Run。若原窗格已被移除，改回編輯區。分頁的關閉、收合與回編輯區操作只影響自己的窗格。關閉分頁保留上次執行的檔案，檔案已刪除時提示錯誤，不退回目前檔案。離開信任期間或停用模式時清除紀錄。
 

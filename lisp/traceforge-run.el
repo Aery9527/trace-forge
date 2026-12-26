@@ -794,10 +794,19 @@
     (unless (or traceforge-run--file traceforge-run--preparing) (user-error "目前沒有可重跑的分頁"))
     (traceforge-run--request traceforge-run--file t traceforge-run--choice)))
 
+(defun traceforge-run-rerun-tests ()
+  "只重跑目前測試分頁的原始選擇。"
+  (interactive)
+  (unless (and (buffer-live-p traceforge-run--buffer)
+               (buffer-local-value 'traceforge-run--test-root traceforge-run--buffer))
+    (user-error "目前沒有可重跑的測試分頁"))
+  (traceforge-run--request traceforge-run--file t traceforge-run--choice))
+
 (defconst traceforge-run--actions
   `(("Run" traceforge-run-start "S-<f10>" global)
     ("RunClass" traceforge-run-current "C-S-<f10>" editor)
     ("Rerun" traceforge-run-rerun "C-<f5>" global)
+    ("RerunTests" traceforge-run-rerun-tests "M-R" global)
     (,traceforge-run--stop-id traceforge-run-stop "C-<f2>" global)
     (,traceforge-run--id traceforge-run-toggle "M-4" global))
   "執行動作、命令、預設鍵位及情境。")

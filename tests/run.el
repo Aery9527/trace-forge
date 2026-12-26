@@ -2356,6 +2356,21 @@
     (should (string-search "內層" (tf-rx-text (car pair))))
     pair))
 
+(ert-deftest tf-rx-tests-failed-source ()
+  (tf-rt-with 'trusted
+    (tf-rt-launch tf-rt-source)
+    (let ((pair (tf-rt-done)))
+      (tf-rt-point tf-rt-other)
+      (execute-kbd-macro tf-rx-toggle)
+      (should (eq (current-buffer) (car pair)))
+      (execute-kbd-macro [home])
+      (tf-rt-button "Next Failed Test")
+      (should (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should (eq (window-buffer (selected-window)) tf-rt-source-buffer))
+      (with-selected-window (traceforge-workbench-editor-window)
+        (should (looking-at (concat "func " tf-rt-source))))
+      (should (equal pair (tf-rt-panes))))))
+
 (ert-deftest tf-rx-tests-source ()
   (tf-rt-with 'trusted
     (let* ((pair (tf-rt-selected)) (pos (point)) moved

@@ -495,14 +495,15 @@
         (setq parent (traceforge-ts-row-parent parent))))
     (traceforge-tests--tree view)
     (traceforge-tests--choose view (cl-find (traceforge-ts-row-name target) (traceforge-ts-rows view)
-                                            :key #'traceforge-ts-row-name :test #'equal))))
+                                            :key #'traceforge-ts-row-name :test #'equal))
+    (traceforge-tests--send view (list 'source (traceforge-ts-row-name target)))))
 
 (defun traceforge-tests-previous-failure (left)
-  "在 LEFT 選取上一個失敗測試。"
+  "在 LEFT 選取上一個失敗測試並要求開啟來源。"
   (traceforge-tests--navigate left t))
 
 (defun traceforge-tests-next-failure (left)
-  "在 LEFT 選取下一個失敗測試。"
+  "在 LEFT 選取下一個失敗測試並要求開啟來源。"
   (traceforge-tests--navigate left nil))
 
 (provide 'traceforge-tests)

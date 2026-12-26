@@ -35,6 +35,7 @@ GoLand 的 `intellij.platform.execution.impl.actions.xml` 登記 RerunTests。�
 
 - `TestResultsPanel` 用分隔窗格排列結果和主控台。第一區的工具列在樹上方，第二區的狀態列在主控台上方。工具列可以合併動作。`ToolbarPanel` 提供顯示已通過、顯示已略過及透過 `FailedTestsNavigator` 巡覽失敗項目的控制。`GoTestConsoleProperties` 會取得 RerunFailedTests 動作。
 - `TestConsoleProperties` 的初始值為隱藏已通過、顯示已略過、追蹤執行中項目、不自動跳到原始碼、不自動選取首個失敗。`SMTestRunnerResultsForm` 在追蹤開啟時會考慮先前選取的項目及篩選狀態。結束時若沒有保留選取，可選回根節點。`SMTRunnerUIActionsHandler` 是否選取首個失敗受設定控制。
+- `ToolbarPanel` 將前後巡覽按鈕交給 `FailedTestsNavigator`。`FailedTestInfo` 使用 `Filter.DEFECTIVE_LEAF`。兩個巡覽方向都先呼叫 `selectAndNotify`，再以 `TestsUIUtil.getOpenFileDescriptor` 的結果建立 `OccurenceInfo`。`intellij.platform.ide.impl.jar` 的 `OccurenceNavigatorActionBase.actionPerformed` 在目標可導覽時呼叫 `navigate(true)`。這是主動巡覽，與一般追蹤時是否開啟原始碼分開。
 - `TestTreeView` 安裝 Enter 和雙擊開啟來源的處理器。`TestRunnerBundle.properties` 包含失敗、通過、略過及未開始的摘要文字。實際根節點標題、狀態圖示、焦點、失敗巡覽鍵是否被其他情境攔截，以及停止、重跑、只重跑失敗等按鈕位置仍須並排驗收。
 
 ## 試驗方式

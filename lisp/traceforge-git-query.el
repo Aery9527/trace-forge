@@ -432,12 +432,13 @@
                      (traceforge-git-query--done job code reason))))))))
 
 (defun traceforge-git-query--symbol (job code bytes)
-  "依 CODE 與 BYTES 確認 JOB 的分支真的叫做 (detached)，或 HEAD 已經分離。"
-  (let ((scan (traceforge-git-job-scan job)))
+  "依 CODE 與 BYTES 核對 JOB 的分支名，區分同名分支、分離 HEAD 與無效指向。"
+  (let* ((scan (traceforge-git-job-scan job))
+         (head (traceforge-git-scan-head scan)))
     (cond
-     ((and (eql code 1) (string-empty-p bytes))
-      (setcdr (traceforge-git-scan-head scan) nil))
-     ((not (and (eql code 0) (equal bytes "refs/heads/(detached)\n")))
+     ((and (car head) (equal (cdr head) "(detached)") (eql code 1) (string-empty-p bytes))
+      (setcdr head nil))
+     ((not (and (eql code 0) (equal bytes (concat "refs/heads/" (cdr head) "\n"))))
       (user-error "無法確認目前分支，請重新整理")))
     (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)))
 
@@ -450,7 +451,8 @@
           (let ((scan (traceforge-git-job-scan job)))
             (if (traceforge-git-query--batch scan)
                 (let ((head (traceforge-git-scan-head scan)))
-                  (if (and (car head) (equal (cdr head) "(detached)"))
+                  (if (or (member (cdr head) '("(NULL)" "(unknown)"))
+                          (and (car head) (equal (cdr head) "(detached)")))
                       (traceforge-git-query--launch job 'symbol)
                     (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)))
               (setf (traceforge-git-job-resume job)

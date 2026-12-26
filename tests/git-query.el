@@ -379,6 +379,7 @@
                  (list (list tf-gq-main "commit" "main" 2)
                        '("unborn" nil "main" 2) '("initial" nil "(detached)" 2)
                        '("linked" "linked" nil 3) '("named" "named" "(detached)" 3)
+                       '("null-name" nil "(NULL)" 3) '("unknown-name" "unknown" "(unknown)" 3)
                        '("topic" "topic" "功能/中文😀" 2)))
     (tf-gq-with folder
       (let ((expected (cons (and key (getenv (concat "TF_OID_" key))) branch))
@@ -396,6 +397,13 @@
           (should (= calls stages))
           (should (equal inside expected))
           (should (equal (traceforge-git-query-head job) expected)))))))
+
+(ert-deftest tf-gq-head-not-branch ()
+  (dolist (folder '("tag-head" "broken-head"))
+    (tf-gq-with folder
+      (let ((job (tf-gq-start)))
+        (tf-gq-result "重新整理")
+        (should-not (traceforge-git-query-head job))))))
 
 (ert-deftest tf-gq-head-blob ()
   (tf-gq-with tf-gq-main
@@ -448,6 +456,20 @@
         (let ((job (tf-gq-start)))
           (tf-gq-result "重新整理")
           (should-not (traceforge-git-query-head job)))))))
+
+(ert-deftest tf-gq-head-false-detached ()
+  (dolist (name '("(unknown)" "(NULL)"))
+    (tf-gq-with tf-gq-main
+      (let ((payload (concat "# branch.oid " tf-gq-empty "\0# branch.head " name "\0")))
+        (cl-letf (((symbol-function 'traceforge-run-console-start)
+                   (lambda (request callback)
+                     (funcall (if (string-search " symbolic-ref " (plist-get request :line))
+                                  (tf-gq-fake '("") 1)
+                                (tf-gq-fake (list payload) 0))
+                              request callback))))
+          (let ((job (tf-gq-start)))
+            (tf-gq-result "重新整理")
+            (should-not (traceforge-git-query-head job))))))))
 
 (ert-deftest tf-gq-head-interrupted ()
   (dolist (stop '(cancel revoke replace timeout))

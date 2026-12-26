@@ -100,10 +100,15 @@
   "依 CONFIG 和工作台 Lisp 目錄 SOURCE 準備一次執行，不改變目前程序。"
   (let* ((before (plist-get config :before))
          (consume (plist-get config :consume))
+         (binary (plist-get config :binary))
          (helper (traceforge-run-console--helper source))
          (main (traceforge-run-console--stage config helper before)))
+    (when (or (plist-get before :binary)
+              (and binary (not (and (eq binary t) consume (not before)))))
+      (user-error ":binary 只接受 nil 或搭配單一階段 :consume 的 t"))
     (when (or (plist-get before :consume) (and consume (or before (not (functionp consume)))))
       (user-error ":consume 只接受不含建置階段的主程式接收函式"))
+    (when binary (setq main (plist-put main :binary t)))
     (when consume (setq main (plist-put main :consume consume)))
     (when (plist-get before :before) (user-error "不支援巢狀建置"))
     (if before
@@ -330,17 +335,19 @@
   "只在 PIPE 保存回報的 TEXT，等候完整結果。"
   (process-put pipe 'report (concat (process-get pipe 'report) text)))
 
-(defun traceforge-run-console--runner (helper pipe)
-  "以 PIPE 接收 HELPER 的報告，為啟動封包與輸入預留空間。"
+(defun traceforge-run-console--runner (helper pipe binary)
+  "以 PIPE 接收 HELPER 的報告。BINARY 只控制程式輸出的解碼。"
   (let ((w32-pipe-buffer-size (+ 4 traceforge-run-console--packet-limit traceforge-run-console--input-limit)))
     (make-process :name "程式執行" :command (list helper) :buffer nil
-                  :connection-type 'pipe :coding '(utf-8-dos . binary) :noquery t
+                  :connection-type 'pipe :coding (if binary 'binary '(utf-8-dos . binary)) :noquery t
                   :filter #'traceforge-run-console--receive
                   :stderr pipe :sentinel #'traceforge-run-console--sentinel)))
 
-(defun traceforge-run-console--connect (helper excluded)
-  "為 HELPER 排除 EXCLUDED 變數並建立兩條新管線，成功後才取代舊管線。"
-  (let* ((default-directory (file-name-directory helper))
+(defun traceforge-run-console--connect (request)
+  "為 REQUEST 建立兩條新管線，成功後才取代舊管線。"
+  (let* ((helper (plist-get request :helper))
+         (excluded (plist-get request :unset-environment))
+         (default-directory (file-name-directory helper))
          (process-environment (traceforge-run-console--environment excluded))
          (start (or (traceforge-run-console-input-start) (point-min)))
          (previous (list traceforge-run-console--process traceforge-run-console--errors))
@@ -349,7 +356,7 @@
                                   :sentinel #'traceforge-run-console--sentinel))
          proc)
     (unwind-protect
-        (setq proc (traceforge-run-console--runner helper pipe))
+        (setq proc (traceforge-run-console--runner helper pipe (plist-get request :binary)))
       (unless proc (delete-process pipe)))
     (setq traceforge-run-console--errors pipe traceforge-run-console--process proc)
     (set-process-buffer proc (current-buffer))
@@ -360,7 +367,7 @@
 
 (defun traceforge-run-console--launch (request)
   "顯示本階段命令，送出 REQUEST。建置不接收使用者輸入。"
-  (traceforge-run-console--connect (plist-get request :helper) (plist-get request :unset-environment))
+  (traceforge-run-console--connect request)
   (let ((prefix (if traceforge-run-console--next "\n" "")))
     (setq traceforge-run-console--next (plist-get request :next))
     (unless traceforge-run-console--consume

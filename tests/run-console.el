@@ -1025,6 +1025,92 @@
       (tf-rc-finished 0)
       (should (equal (apply #'concat (reverse tf-rc-parts)) "結束輸入\n")))))
 
+(defconst tf-rc-binary-field ":binary")
+(defconst tf-rc-binary-tail (unibyte-string 13 10 13 255 0 192 128))
+
+(defun tf-rc-binary-config (fn)
+  "將所有位元組交給 FN，標準錯誤的末段含 CRLF、單獨 CR、NUL 和無效 UTF-8。"
+  (let ((cfg (tf-rc-consume-config tf-rc-idle fn)))
+    (plist-put cfg :arguments
+               '("-c" "import sys;sys.stdout.buffer.write(bytes(range(256))*4097);sys.stdout.flush();sys.stderr.buffer.write(bytes([13,10,13,255,0,192,128]))"))
+    (plist-put cfg :binary t)))
+
+(ert-deftest tf-rc-binary-interactive ()
+  (tf-rc-build-error (plist-put (tf-rc-config tf-rc-idle) :binary t) tf-rc-binary-field))
+
+(ert-deftest tf-rc-binary-invalid ()
+  (dolist (value '(1 "t" raw))
+    (tf-rc-build-error (plist-put (tf-rc-binary-config #'ignore) :binary value) tf-rc-binary-field)))
+
+(ert-deftest tf-rc-binary-main ()
+  (let ((cfg (plist-put (tf-rc-config tf-rc-success) :before (tf-rc-builder tf-rc-success))))
+    (tf-rc-build-error (plist-put cfg :binary t) tf-rc-binary-field)))
+
+(ert-deftest tf-rc-binary-build ()
+  (let ((step (plist-put (tf-rc-builder tf-rc-success) :binary t)))
+    (tf-rc-build-error (plist-put (tf-rc-config tf-rc-success) :before step) tf-rc-binary-field)))
+
+(ert-deftest tf-rc-binary-stream ()
+  (tf-rc-direct
+    (let* ((cfg (tf-rc-binary-config #'tf-rc-collect))
+           (request (traceforge-run-console-prepare cfg tf-rc-lib))
+           (block (apply #'unibyte-string (number-sequence 0 255)))
+           (expected (concat (apply #'concat (make-list 4097 block)) tf-rc-binary-tail))
+           at-end)
+      (plist-put cfg :binary nil)
+      (traceforge-run-console-start
+       request (lambda (code reason)
+                 (setq at-end (apply #'concat (reverse tf-rc-parts)))
+                 (push (list code reason (current-buffer)) tf-rc-results)))
+      (tf-rc-finished 0)
+      (should (length> tf-rc-parts 1))
+      (should-not (seq-some #'multibyte-string-p tf-rc-parts))
+      (should (= (length expected) (length at-end)))
+      (should (equal (secure-hash 'sha256 expected) (secure-hash 'sha256 at-end)))
+      (should (zerop (buffer-size))))))
+
+(ert-deftest tf-rc-binary-nil ()
+  (dolist (build '(nil t))
+    (tf-rc-direct
+      (let ((cfg (plist-put (tf-rc-config tf-rc-success) :binary nil)))
+        (when build
+          (setq cfg (plist-put cfg :before (plist-put (tf-rc-builder tf-rc-success) :binary nil))))
+        (tf-rc-check-start cfg)
+        (tf-rc-finished 0)
+        (should (derived-mode-p 'comint-mode))
+        (should (string-search "完成 0\n" (buffer-string)))
+        (when build (tf-rc-built-first)))))
+  (tf-rc-direct
+    (let ((cfg (tf-rc-consume-config tf-rc-consume-format #'tf-rc-collect)))
+      (tf-rc-check-start (plist-put cfg :binary nil))
+      (tf-rc-finished 0)
+      (should (equal (apply #'concat (reverse tf-rc-parts)) "10%\r20%\n\e[31m紅色😀\e[0m\n")))))
+
+(ert-deftest tf-rc-binary-diagnostic ()
+  (tf-rc-direct
+    (let ((target (expand-file-name "bad-binary.exe" tf-rc-root)))
+      (write-region "無法啟動" nil target nil 'silent)
+      (tf-rc-check-start (plist-put (tf-rc-binary-config #'tf-rc-collect) :program target))
+      (tf-rc-wait (lambda () tf-rc-results))
+      (should (equal tf-rc-results (list (list nil "無法啟動主程式" (current-buffer)))))
+      (should-not tf-rc-parts))))
+
+(defun tf-rc-binary-interrupt (stop)
+  "接收第一段時由 STOP 選擇停止或報錯，兩者均不得再交付資料。"
+  (tf-rc-direct
+    (let ((cfg (tf-rc-binary-config
+                (lambda (part)
+                  (push part tf-rc-parts)
+                  (if stop (traceforge-run-console-stop) (error "%s" tf-rc-consume-reason))))))
+      (tf-rc-check-start cfg)
+      (tf-rc-wait (lambda () (not (traceforge-run-console-live-p))))
+      (should (length= tf-rc-parts 1))
+      (should-not (multibyte-string-p (car tf-rc-parts)))
+      (should (equal tf-rc-results (unless stop (list (list nil tf-rc-consume-reason (current-buffer)))))))))
+
+(ert-deftest tf-rc-binary-stop () (tf-rc-binary-interrupt t))
+(ert-deftest tf-rc-binary-error () (tf-rc-binary-interrupt nil))
+
 (defun tf-rc-run ()
   "在原生視窗執行主控台測試。"
   (prefer-coding-system 'utf-8)

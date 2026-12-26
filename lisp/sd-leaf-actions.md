@@ -34,11 +34,13 @@ flowchart LR
 提供已註冊的動作清單與情境，讓設定視窗可列出與搜尋可用動作。允許重新命名、整份還原或刪除目前的個人方案，刪除後回到 IDEA 的內建方案。
 可匯出與原狀態分離的鍵位快照，包含選用的方案、每份複製品在建立時的覆寫及之後的修改。明確解除按鍵與沒有覆寫必須能區分。再次複製個人方案時，每個動作只保留當時實際生效的覆寫。
 匯入時不可覆寫內建方案、註冊命令或執行程式碼。檢查整份資料、重複的方案與動作、按鍵格式及所有已註冊動作的衝突。保留尚未註冊的動作設定，註冊時再檢查衝突。失敗時維持所有方案和目前按鍵不變。
-一般檔案編輯區的動作優先於全域動作。工具視窗仍能使用全域動作。小緩衝區保留原有輸入方式。對話框可在自己的緩衝區暫停全域與編輯快捷鍵。
+一般檔案編輯區和 Commit 工具視窗分別使用自己的動作與全域動作。同一完整按鍵優先執行該情境的動作。例如 Ctrl+F5 在 Commit 可重新整理清單，切回編輯區則執行全域的重跑。這兩個動作由各功能登記。小緩衝區保留原有輸入方式。
+
+工具視窗在設定主模式後呼叫 `traceforge-actions-set-tool`，傳入 `commit` 限定目前緩衝區的情境，傳入 nil 恢復依主模式與檔案自動判斷。其他值報錯且不改變情境。切換主模式會清除標記。依按鍵反查時，依序列出編輯區、Commit 及全域的動作，不限目前情境。
 
 `EditSource` 顯示為 `Jump to Source`。`traceforge-actions-edit-source-function` 是各緩衝區獨立的無參數函式，預設為 nil。提供者依該緩衝區的選取開啟來源，已處理時回傳非 nil，沒有目標時回傳 nil。定位錯誤直接傳出。
 
-`traceforge-actions-suspend` 只影響目前緩衝區。傳入 `t` 暫停兩種動作和鍵位，`nil` 恢復原情境。`keys` 讓出全域及編輯鍵位給緩衝區，選單與動作搜尋仍可按識別碼查詢與執行全域動作，編輯動作不可用。例如終端可自行處理 Ctrl+C，同時經由動作搜尋開啟其他工具窗。小緩衝區一律不開放動作。切換快捷鍵模式不改變上述狀態，仍保留啟用時的 Windows 關窗鍵。其他值報錯並保留原狀態。
+`traceforge-actions-suspend` 只影響目前緩衝區。傳入 `t` 暫停所有動作和鍵位，`nil` 恢復原情境。`keys` 讓出全部動作鍵位給緩衝區，選單與動作搜尋仍可按識別碼查詢與執行全域動作，編輯與 Commit 動作不可用。例如終端可自行處理 Ctrl+C，同時經由動作搜尋開啟其他工具窗。小緩衝區一律不開放動作。切換快捷鍵模式不改變上述狀態，仍保留啟用時的 Windows 關窗鍵。其他值報錯並保留原狀態。
 
 提供動作名稱與 Windows 快捷鍵標籤。以動作識別碼查詢顯示名稱，尚無對照時沿用識別碼。`ActivateProblemsViewToolWindow` 顯示為 `Problems`，`ActivateTerminalToolWindow` 顯示為 `Terminal`，`RunClass` 顯示為 `Run Current File`，`RerunTests` 顯示為 `Rerun Tests`。為區分執行與切換窗格，`ActivateRunToolWindow` 在搜尋及鍵位設定顯示為 `Run Tool Window`，與 IDE 的 `Run` 不同。`CodeCompletion` 顯示為 `Basic`，`RenameElement` 顯示為 `Rename…`，`ShowIntentionActions` 顯示為 `Show Context Actions`，`ReformatCode` 顯示為 `Reformat Code`，`OptimizeImports` 顯示為 `Optimize Imports`。`QuickJavaDoc` 與 `ParameterInfo` 分別顯示為 `Quick Documentation` 與 `Parameter Info`。`GotoDeclaration` 顯示為 `Go to Declaration or Usages`，`GotoImplementation` 顯示為 `Go to Implementation(s)`，`GotoTypeDeclaration` 顯示為 `Go to Type Declaration`，`ShowUsages` 顯示為 `Show Usages`，`FindUsages` 顯示為 `Find Usages`。`GotoNextError`、`GotoPreviousError` 和 `ShowErrorDescription` 分別顯示為 `Next Highlighted Error`、`Previous Highlighted Error` 和 `Error Description`。`Back` 和 `Forward` 沿用識別碼。`Maven.SyncIncrementally` 顯示為 `Sync All Maven Projects`，`Maven.Reimport` 顯示為 `Reload All Maven Projects`。可顯示組合鍵、連續鍵、滑鼠按鍵及單一標點。大寫英文字母依 Emacs 實際事件補上 Shift，已標示時不重複。標點不推測鍵盤位置。Insert、Delete、Backspace、Escape、方向鍵及數字鍵盤除號等常用鍵沿用 IDEA Windows 名稱。回傳文字可獨立修改。格式化不要求已註冊或已綁定，拒絕空白識別碼及不符合 Emacs 鍵位語法的輸入。
 `ExternalSystem.ProjectRefreshAction` 預設顯示 `Sync Changes`。建置模組可用 `traceforge-actions-build-system-function` 提供無參數函式，只讀取記憶體中的專案類型。僅查詢此動作名稱時呼叫已設定的函式，每次查詢一次。傳回 `maven` 或 `gradle` 時分別顯示 `Sync Maven Changes` 或 `Sync Gradle Changes`，其餘值沿用預設名稱。名稱變動不改變識別碼、鍵位與個人覆寫。
@@ -56,8 +58,8 @@ Windows 關窗鍵隨快捷鍵層啟停，不修改 Emacs 全域鍵位表，也�
 - 在 Emacs 主執行緒依序處理。啟停可重複，停用時完整卸下自己的鍵位層。
 - 內建方案唯讀，複製品繼承來源在複製時的覆寫。重設動作恢復至複製時的值。切換不會清除各方案的編輯。
 - 不接受重複識別碼、不可互動的命令、空白名稱、重複方案、未知情境或無效按鍵。未知動作與方案須提示原因。
-- 編輯區只攔截已註冊的動作。明確移除的原始鍵若無其他有效動作就不執行任何命令，有全域動作時交給全域動作。未註冊時沿用 Emacs 原行為。
+- 編輯區與 Commit 只攔截已註冊的動作。明確移除的原始鍵若無其他有效動作就不執行任何命令，有全域動作時交給全域動作。未註冊時沿用 Emacs 原行為。
 - GUI 需保留實體 Tab、Enter 及 Escape，避免 Ctrl+I、Ctrl+M、Ctrl+[ 的控制字元別名攔截。實體 Tab 與 Enter 優先沿用主模式的實體鍵命令，其次使用對應控制字元的原生命令。無法區分的輸入須拒絕綁定並保留原行為。
-- 目前只區分編輯區與全域。範本、補全及工具視窗等細部情境仍需擴充。註冊與重新註冊須檢查所有方案。同一情境的鍵位衝突或跨情境的前綴衝突須指出方案與衝突動作並維持原狀。不同情境的相同完整按鍵允許共存。
+- 目前區分編輯區、Commit 與全域。範本、補全及其他工具視窗等細部情境仍需擴充。註冊與重新註冊須檢查所有方案。同一情境的鍵位衝突或跨情境的前綴衝突須指出方案與衝突動作並維持原狀。不同情境的相同完整按鍵允許共存。
 - 解除註冊會移除命令與生效鍵位，保留方案覆寫供重新註冊。沒有命令的動作不可執行。
 - 此處處理 Emacs 收到的輸入事件。`<traceforge-double-shift>` 顯示為 `Double Shift`，僅接受獨立使用，禁止加修飾鍵或與其他按鍵串接。事件來源由工作台另行接入。不同鍵盤配置及輸入法須以 Windows 實機另行比對。

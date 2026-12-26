@@ -866,7 +866,7 @@
   (insert "\n")
   (traceforge-settings--action-search)
   (let ((items (traceforge-actions-catalog)))
-    (dolist (group '((editor . "Editor Actions") (global . "Main Menu")))
+    (dolist (group (traceforge-actions-groups))
       (let ((matching (cl-loop for (id . context) in items
                                when (and (eq context (car group))
                                          (traceforge-settings--matches-action id))

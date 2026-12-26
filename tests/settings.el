@@ -280,6 +280,37 @@
       (should (equal (traceforge-settings--capture nil) "C-<mouse-1>"))
       (should-not unread-command-events))))
 
+(ert-deftest tf-settings-commit-keymap ()
+  "同鍵跨情境可查、可改，隱藏無符合項目的群組。"
+  (tf-settings
+    (let ((id "Diff.ShowDiff"))
+      (traceforge-actions-register id #'ignore '(:context commit :keys ("C-d")))
+      (unwind-protect
+          (progn
+            (traceforge-settings-open)
+            (tf-settings-press traceforge-settings--nav "Keymap")
+            (traceforge-settings--filter 'shortcut "C-d")
+            (with-current-buffer (window-buffer traceforge-settings--pane)
+              (goto-char (point-min))
+              (should (search-forward "Editor Actions" nil t))
+              (should (search-forward (traceforge-actions-name tf-settings-action) nil t))
+              (should (search-forward "Commit" nil t))
+              (should (search-forward (traceforge-actions-name id) nil t))
+              (should (equal (get-text-property (1- (point)) 'traceforge-action) id)))
+            (traceforge-settings--filter 'actions id)
+            (with-current-buffer (window-buffer traceforge-settings--pane)
+              (goto-char (point-min))
+              (should-not (search-forward "Editor Actions" nil t))
+              (should (search-forward "Commit" nil t)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) tf-settings-profile)))
+              (traceforge-settings--edit id 'add "C-j"))
+            (traceforge-settings--edit id 'remove "C-d")
+            (should (equal (traceforge-actions-keys id) '("C-j")))
+            (should (equal (traceforge-actions-keys tf-settings-action) '("C-d")))
+            (traceforge-settings--edit id 'reset nil)
+            (should (equal (traceforge-actions-keys id) '("C-d"))))
+        (traceforge-actions-unregister id)))))
+
 (ert-deftest tf-settings-edit-shortcuts ()
   "編輯內建方案要先建立副本，增加、移除、重設與取消都能恢復。"
   (tf-settings

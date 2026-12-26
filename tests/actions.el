@@ -321,6 +321,99 @@
     (traceforge-actions-reset tf-action-complete)
     (should (equal (traceforge-actions-keys tf-action-complete) tf-action-alt))))
 
+(defconst tf-action-duplicate "EditorDuplicate")
+(defconst tf-action-refresh "Refresh")
+(defconst tf-action-diff "Diff.ShowDiff")
+(defconst tf-action-rerun "Rerun")
+(defconst tf-action-f5 "C-<f5>")
+
+(defun tf-register-commit ()
+  "讓工具窗、編輯區和全域共用完整鍵位。"
+  (traceforge-actions-register tf-action-refresh #'forward-char '(:context commit :keys ("C-<f5>")))
+  (traceforge-actions-register tf-action-rerun #'backward-char '(:keys ("C-<f5>")))
+  (traceforge-actions-register tf-action-duplicate #'beginning-of-buffer '(:context editor :keys ("C-d")))
+  (traceforge-actions-register tf-action-diff #'end-of-buffer '(:context commit :keys ("C-d"))))
+
+(ert-deftest tf-actions-commit-focus ()
+  "同一按鍵依所在緩衝區執行。查詢與直接執行都遵守情境限制。"
+  (tf-with-actions
+    (tf-register-commit)
+    (should (eq (key-binding (kbd tf-action-f5)) #'backward-char))
+    (should (eq (key-binding (kbd "C-d")) #'beginning-of-buffer))
+    (should-not (traceforge-actions-available-p tf-action-diff))
+    (should-error (traceforge-actions-execute tf-action-refresh) :type 'user-error)
+    (with-temp-buffer
+      (special-mode)
+      (should-not (traceforge-actions-available-p tf-action-refresh))
+      (traceforge-actions-set-tool 'commit)
+      (should (eq (key-binding (kbd tf-action-f5)) #'forward-char))
+      (should (eq (key-binding (kbd "C-d")) #'end-of-buffer))
+      (should (traceforge-actions-available-p tf-action-diff))
+      (should (traceforge-actions-available-p tf-action-rerun))
+      (should-not (traceforge-actions-available-p tf-action-duplicate))
+      (should-error (traceforge-actions-execute tf-action-duplicate) :type 'user-error)
+      (let ((inhibit-read-only t)) (insert "ab"))
+      (goto-char (point-min))
+      (traceforge-actions-execute tf-action-refresh)
+      (should (= (point) 2)))
+    (should (eq (key-binding (kbd tf-action-f5)) #'backward-char))))
+
+(ert-deftest tf-actions-commit-profile ()
+  "反查、改鍵、解除及還原不改寫全域動作。"
+  (tf-with-actions
+    (tf-register-commit)
+    (traceforge-actions-set-tool 'commit)
+    (should (equal (traceforge-actions-find tf-action-f5) (list tf-action-refresh tf-action-rerun)))
+    (should (equal (traceforge-actions-find "C-d") (list tf-action-duplicate tf-action-diff)))
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind tf-action-refresh '("C-j"))
+    (should (eq (key-binding (kbd "C-j")) #'forward-char))
+    (should (eq (key-binding (kbd tf-action-f5)) #'backward-char))
+    (traceforge-actions-bind tf-action-diff nil)
+    (should (eq (key-binding (kbd "C-d")) #'ignore))
+    (traceforge-actions-reset tf-action-refresh)
+    (should (eq (key-binding (kbd tf-action-f5)) #'forward-char))
+    (traceforge-actions-select tf-action-idea)
+    (should (eq (key-binding (kbd "C-d")) #'end-of-buffer))))
+
+(ert-deftest tf-actions-commit-conflict ()
+  "拒絕同情境的完整衝突和跨情境的前綴衝突。"
+  (tf-with-actions
+    (tf-register-commit)
+    (traceforge-actions-copy tf-action-copy)
+    (should-error (traceforge-actions-bind tf-action-refresh '("C-d")) :type 'user-error)
+    (should-error (traceforge-actions-register "Other" #'ignore '(:context editor :keys ("C-<f5> x")))
+                  :type 'user-error)
+    (should (equal (traceforge-actions-keys tf-action-refresh) (list tf-action-f5)))
+    (traceforge-actions-bind tf-action-refresh '("C-j"))
+    (traceforge-actions-select tf-action-base)
+    (should-error (traceforge-actions-register "Other" #'ignore '(:context commit :keys ("C-j")))
+                  :type 'user-error)
+    (should-not (assoc "Other" (traceforge-actions-catalog)))))
+
+(ert-deftest tf-actions-commit-suspend ()
+  "暫停與恢復保留標記，切換主模式則清除。"
+  (tf-with-actions
+    (tf-register-commit)
+    (traceforge-actions-set-tool 'commit)
+    (should-error (traceforge-actions-set-tool 'unknown) :type 'user-error)
+    (should (traceforge-actions-available-p tf-action-refresh))
+    (dolist (state '(t keys))
+      (traceforge-actions-suspend state)
+      (should-not (traceforge-actions-available-p tf-action-refresh))
+      (should (eq (traceforge-actions-available-p tf-action-rerun) (eq state 'keys)))
+      (should-not (eq (key-binding (kbd tf-action-f5)) #'forward-char))
+      (traceforge-actions-suspend nil)
+      (should (eq (key-binding (kbd tf-action-f5)) #'forward-char)))
+    (traceforge-actions-mode -1)
+    (traceforge-actions-mode 1)
+    (should (eq (key-binding (kbd "C-d")) #'end-of-buffer))
+    (traceforge-actions-set-tool nil)
+    (should (eq (key-binding (kbd "C-d")) #'beginning-of-buffer))
+    (traceforge-actions-set-tool 'commit)
+    (special-mode)
+    (should-not (traceforge-actions-available-p tf-action-refresh))))
+
 (ert-deftest tf-actions-context ()
   "編輯區優先，移除其綁定後可回到全域。"
   (tf-with-actions

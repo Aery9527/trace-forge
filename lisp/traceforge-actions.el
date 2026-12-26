@@ -25,10 +25,23 @@
 (defvar-local traceforge-actions-edit-source-function nil
   "開啟目前選取的來源。無參數，已處理時回傳非 nil，沒有來源時回傳 nil。")
 (defvar traceforge-actions-keymap-hook nil "動作鍵位表更新後執行的無參數函式。")
-(defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
+(defvar traceforge-actions--maps nil "目前方案的各情境鍵位表。")
 (defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
+(defvar-local traceforge-actions--tool nil "主模式啟用後指定的工具視窗。")
+(defvar-local traceforge-actions--commit nil "目前緩衝區是否套用 Commit 鍵位。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
 (defvar-local traceforge-actions--global nil "目前緩衝區是否套用全域動作鍵位。")
+
+(defconst traceforge-actions--contexts
+  '((editor "Editor Actions" traceforge-actions--editor)
+    (commit "Commit" traceforge-actions--commit)
+    (global "Main Menu" traceforge-actions--global))
+  "依反查優先順序列出情境、設定分類名稱與鍵位表的啟用變數。")
+
+(defun traceforge-actions-groups ()
+  "以反查順序提供情境和設定分類名稱。"
+  (mapcar (lambda (group) (cons (car group) (copy-sequence (cadr group))))
+          traceforge-actions--contexts))
 
 (defun traceforge-actions--name (name)
   "檢查識別碼或方案 NAME。"
@@ -198,9 +211,7 @@
   "依目前緩衝區的情境判斷已註冊的 ACTION 是否可用。"
   (if (eq traceforge-actions--paused 'keys)
       (and (not (minibufferp)) (eq (nth 2 action) 'global))
-    (and traceforge-actions--global
-         (or (eq (nth 2 action) 'global) traceforge-actions--editor)
-         t)))
+    (and (symbol-value (nth 2 (assq (nth 2 action) traceforge-actions--contexts))) t)))
 
 (defun traceforge-actions-available-p (id)
   "判斷目前緩衝區能否執行動作 ID，不呼叫命令。未註冊時提示錯誤。"
@@ -240,7 +251,7 @@
     (user-error "無效的動作屬性"))
   (let ((context (if (plist-member properties :context) (plist-get properties :context) 'global))
         (keys (traceforge-actions--validated (plist-get properties :keys))))
-    (unless (memq context '(global editor)) (user-error "未知的動作情境 %s" context))
+    (unless (assq context traceforge-actions--contexts) (user-error "未知的動作情境 %s" context))
     (traceforge-actions--install (cons (list id command context keys) traceforge-actions--registry)
                                  traceforge-actions--copies traceforge-actions--profile)))
 
@@ -288,16 +299,17 @@
   (traceforge-actions--edit id nil))
 
 (defun traceforge-actions--entries (scheme)
-  "產生 SCHEME 的事件與動作對照，編輯區優先。"
-  (let (editor global)
+  "產生 SCHEME 的事件與動作對照，全域動作排在最後。"
+  (let (groups)
     (dolist (action traceforge-actions--registry)
       (dolist (key (traceforge-actions--bindings action scheme))
-        (let ((entry (cons (traceforge-actions--events key) action)))
-          (if (eq 'editor (nth 2 action)) (push entry editor) (push entry global)))))
-    (append editor global)))
+        (push (cons (traceforge-actions--events key) action)
+              (alist-get (nth 2 action) groups))))
+    (cl-loop for (context) in traceforge-actions--contexts
+             append (alist-get context groups))))
 
 (defun traceforge-actions-find (key)
-  "依 KEY 反查目前方案的動作識別碼，編輯區優先。"
+  "依 KEY 反查目前方案的動作識別碼，順序與分類一致。"
   (let ((events (traceforge-actions--events key))
         (scheme (traceforge-actions--scheme traceforge-actions--profile)))
     (cl-loop for (input id) in (traceforge-actions--entries scheme)
@@ -355,15 +367,15 @@
   (let ((known (append (nth 3 action) (cdr (assoc (car action) (nth 1 scheme))))))
     (seq-difference known (traceforge-actions--bindings action scheme) #'equal)))
 
-(defun traceforge-actions--map (scheme entries editor)
-  "以 SCHEME 和 ENTRIES 建立鍵位表，EDITOR 指定是否包含編輯動作。"
+(defun traceforge-actions--map (scheme entries scope)
+  "以 SCHEME 和 ENTRIES 建立鍵位表，包含 SCOPE 與全域動作。"
   (let ((map (make-sparse-keymap)) inputs)
     (pcase-dolist (`(,input ,_ ,command ,context ,_) entries)
-      (when (or editor (eq context 'global))
+      (when (or (eq context scope) (eq context 'global))
         (traceforge-actions--bind-if-free map input command)
         (push input inputs)))
     (dolist (action traceforge-actions--registry)
-      (when (or editor (eq (nth 2 action) 'global))
+      (when (or (eq (nth 2 action) scope) (eq (nth 2 action) 'global))
         (dolist (key (traceforge-actions--removed action scheme))
           (let ((input (traceforge-actions--events key)))
             (traceforge-actions--bind-if-free map input #'ignore)
@@ -379,17 +391,25 @@
       (let ((entries (traceforge-actions--entries scheme)))
         (traceforge-actions--check (car scheme) entries)
         (when (equal profile (car scheme))
-          (setq maps `((traceforge-actions--editor . ,(traceforge-actions--map scheme entries t))
-                       (traceforge-actions--global . ,(traceforge-actions--map scheme entries nil)))))))
+          (setq maps
+                (cl-loop for (scope _ flag) in traceforge-actions--contexts
+                         collect (cons flag (traceforge-actions--map scheme entries scope)))))))
     maps))
 
 (defun traceforge-actions--context ()
   "根據緩衝區用途更新適用的動作情境。"
   (setq traceforge-actions--global (not (or traceforge-actions--paused (minibufferp)))
+        traceforge-actions--commit (and traceforge-actions--global (eq traceforge-actions--tool 'commit))
         traceforge-actions--editor
-        (and traceforge-actions--global
+        (and traceforge-actions--global (not traceforge-actions--tool)
              (not (derived-mode-p 'special-mode 'dired-mode))
              (or buffer-file-name (derived-mode-p 'text-mode 'prog-mode)))))
+
+(defun traceforge-actions-set-tool (tool)
+  "設定主模式後，以 TOOL 指定目前緩衝區的工具情境。nil 恢復自動判斷。"
+  (unless (memq tool '(nil commit)) (user-error "未知的工具視窗情境 %s" tool))
+  (setq traceforge-actions--tool tool)
+  (traceforge-actions--context))
 
 (defun traceforge-actions-close-window ()
   "向目前的 Windows 頂層視窗送出系統關閉要求，沿用原生的儲存與取消流程。"

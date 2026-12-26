@@ -10,7 +10,7 @@
 (defconst tf-br-quick (concat "Test" tf-br-last) "操作量測時選擇的測試。")
 (defconst tf-br-many "TestMany" "長輸出測試名稱。")
 (defconst tf-br-first "marker-0000 " "用來確認首項已輸出的標記。")
-(defvar tf-br-refreshes nil "本次執行各次結果更新含重畫的毫秒數。")
+(defvar tf-br-refreshes nil "各次更新含重畫的毫秒數、回收次數及回收毫秒數。")
 (defvar tf-br-events nil "本次結算的事件集合。")
 
 (defun tf-br-ms (start &optional end)
@@ -84,10 +84,11 @@
 
 (defun tf-br-refresh (refresh left)
   "記錄 REFRESH 更新 LEFT 並重畫的耗時，包含結算更新。"
-  (let ((start (current-time)))
+  (let ((start (current-time)) (before gcs-done) (elapsed gc-elapsed))
     (funcall refresh left)
     (redisplay t)
-    (push (tf-br-ms start) tf-br-refreshes)))
+    (push (vector (tf-br-ms start) (- gcs-done before) (* 1000 (- gc-elapsed elapsed)))
+          tf-br-refreshes)))
 
 (defun tf-br-finish (events _)
   "保留已結算的 EVENTS 供核對。"

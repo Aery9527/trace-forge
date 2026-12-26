@@ -406,6 +406,32 @@
     (execute-kbd-macro [return])
     (should (equal tf-ts-notes (list (list 'source tf-ts-raw))))))
 
+(ert-deftest tf-ts-properties ()
+  (tf-ts
+    (tf-ts-item tf-ts-run tf-ts-a)
+    (let ((children (symbol-function 'traceforge-test-go-events-children))
+          (label (propertize tf-ts-a 'display "hidden"))
+          (text (propertize tf-ts-message 'display "hidden" 'face 'error)))
+      (cl-letf (((symbol-function 'traceforge-test-go-events-children)
+                 (lambda (state &optional name)
+                   (let ((items (funcall children state name)))
+                     (when items (plist-put (car items) :label label))
+                     items)))
+                ((symbol-function 'traceforge-test-go-events-output)
+                 (lambda (_state &optional _name)
+                   (list (list :text text) (list :text "\r\r") (list :text "\n")))))
+        (tf-ts-attach)
+        (save-excursion
+          (goto-char (point-min))
+          (search-forward tf-ts-a)
+          (should-not (get-text-property (1- (point)) 'display)))
+        (with-current-buffer tf-ts-right
+          (should (equal (buffer-string) (concat tf-ts-message "\\x0D\n")))
+          (should-not (text-property-not-all (point-min) (point-max) 'display nil))
+          (should-not (text-property-not-all (point-min) (point-max) 'face nil)))
+        (should (get-text-property 0 'display text))
+        (should (get-text-property 0 'display label))))))
+
 (ert-deftest tf-ts-copy ()
   (tf-ts
     (tf-ts-item tf-ts-run tf-ts-a)

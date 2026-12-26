@@ -74,12 +74,27 @@
   (let ((code (aref char 0)))
     (format (if (< code 256) "\\x%02X" "\\u%04X") code)))
 
-(defun traceforge-tests--plain (text label)
-  "清除 TEXT 的屬性與控制字元，LABEL 另要求單行顯示。"
-  (let* ((plain (substring-no-properties text))
-         (lines (if label (replace-regexp-in-string "[\n\t]" #'traceforge-tests--escape plain t t)
-                  (string-replace "\r\n" "\n" plain))))
-    (replace-regexp-in-string traceforge-tests--unsafe #'traceforge-tests--escape lines t t)))
+(defconst traceforge-tests--unsafe-label
+  (concat "[\n\t]\\|" traceforge-tests--unsafe)
+  "測試名稱和套件標籤須轉義的字元。")
+
+(defun traceforge-tests--plain (text)
+  "移除 TEXT 的屬性，將名稱中的控制字元顯示為單行文字。"
+  (let ((plain (substring-no-properties text)))
+    (if (string-match-p traceforge-tests--unsafe-label plain)
+        (replace-regexp-in-string traceforge-tests--unsafe-label #'traceforge-tests--escape plain t t)
+      plain)))
+
+(defun traceforge-tests--insert-output (parts)
+  "依序插入 PARTS，先合併跨片段的 CRLF，再轉義其餘控制字元。"
+  (dolist (part parts) (insert (plist-get part :text)))
+  (set-text-properties (point-min) (point-max) nil)
+  (save-match-data
+    (goto-char (point-min))
+    (while (search-forward "\r\n" nil t) (replace-match "\n" t t))
+    (goto-char (point-min))
+    (while (re-search-forward traceforge-tests--unsafe nil t)
+      (replace-match (traceforge-tests--escape (match-string 0)) t t))))
 
 (defun traceforge-tests--output (view changed)
   "顯示 VIEW 的純文字輸出。CHANGED 表示剛切換選取，從起點閱讀。"
@@ -88,10 +103,9 @@
            (start (and window (window-start window)))
            (pos (if window (window-point window) (point))) (follow (= pos (point-max)))
            (parts (traceforge-test-go-events-output (traceforge-ts-events view) (traceforge-ts-selected view)))
-           (text (mapconcat (lambda (part) (plist-get part :text)) parts ""))
            (inhibit-read-only t))
       (erase-buffer)
-      (insert (traceforge-tests--plain text nil))
+      (traceforge-tests--insert-output parts)
       (goto-char (cond (changed (point-min)) (follow (point-max)) (t (min pos (point-max)))))
       (when window
         (set-window-point window (point))
@@ -159,7 +173,7 @@
   "在 VIEW 的左側插入有狀態與耗時的 ROW。"
   (let* ((style (assq (traceforge-ts-row-status row) traceforge-tests--states))
          (seconds (traceforge-ts-row-elapsed row))
-         (label (traceforge-tests--plain (traceforge-ts-row-label row) t))
+         (label (traceforge-tests--plain (traceforge-ts-row-label row)))
          (arrow (cond ((not (traceforge-ts-row-branch row)) "  ")
                       ((traceforge-tests--folded view row) "▸ ") (t "▾ "))))
     (setf (traceforge-ts-row-pos row) (point))
@@ -321,7 +335,7 @@
     (cond
      ((eq (current-buffer) (traceforge-ts-left view))
       (kill-new (traceforge-tests--plain (or (traceforge-ts-selected view)
-                                            (traceforge-tests--root (traceforge-ts-summary view))) t)))
+                                            (traceforge-tests--root (traceforge-ts-summary view))))))
      ((use-region-p) (kill-new (buffer-substring-no-properties (region-beginning) (region-end)))))))
 
 (defun traceforge-tests--bind (map id command)

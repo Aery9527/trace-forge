@@ -7,9 +7,12 @@ param(
     [string]$Git = (Join-Path $env:ProgramFiles 'Git/cmd/git.exe'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
     [switch]$Benchmark,
+    [switch]$PanelBenchmark,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
+if ($PanelBenchmark -and $Benchmark) { throw '請只指定 -PanelBenchmark 或 -Benchmark 其中之一' }
+if ($PanelBenchmark) { $Benchmark = $true }
 if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
@@ -33,6 +36,8 @@ if ((Get-FileHash -LiteralPath "$Runtime/$runner").Hash -cne $digest) { throw '�
 foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','trust-ui','run-console','git-query') {
     [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
 }
+
+if ($PanelBenchmark) { [IO.File]::Copy("$root/lisp/traceforge-git.el", "$lib/traceforge-git.el") }
 
 function New-QueryProcess([string]$Tool, [string]$Folder) {
     $info = [Diagnostics.ProcessStartInfo]::new($Tool)
@@ -171,4 +176,5 @@ if ($Compile) {
 }
 $options = @('-l',"$PSScriptRoot/git-query.el")
 if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
+if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 Invoke-QueryEmacs $options

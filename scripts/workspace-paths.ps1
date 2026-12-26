@@ -12,6 +12,17 @@ function Test-LocalName([string]$Name) {
         $Name.Substring(3) -notmatch '[\\:*?"<>|\x00-\x1f\x7f]|[. ](/|$)'
 }
 
+# 檢查本機路徑格式，另拒絕各區段的 Windows 裝置名稱。
+function Test-LocalFileName([string]$Name) {
+    return (Test-LocalName $Name) -and
+        $Name -notmatch '/(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]) *(?:\.|/|$)'
+}
+
+# 離線、開啟或讀取時須取回內容的任一標記。
+function Test-EntryOffline([uint32]$Flags) {
+    return [bool]($Flags -band (0x1000 -bor 0x40000 -bor 0x400000))
+}
+
 # 磁碟代號須直接對應本機固定磁碟，排除替代磁碟機與網路映射。
 function Test-LocalVolume([string]$Drive) {
     $device = [Text.StringBuilder]::new(32768)

@@ -9,9 +9,7 @@ function Get-EditEntryStatus($Entry, [string]$Name, [bool]$Directory) {
     $problem = Get-EntryProblem $Entry $Name
     if ($problem) { return $problem }
     if ([bool]($Entry.flags -band [IO.FileAttributes]::Directory) -ne $Directory) { return 'type' }
-    # 離線、開啟或讀取時須取回內容的項目不適合在編輯器內同步開啟。
-    $remote = 0x1000 -bor 0x40000 -bor 0x400000
-    if ($Entry.flags -band $remote) { return 'offline' }
+    if (Test-EntryOffline $Entry.flags) { return 'offline' }
     return 'ok'
 }
 
@@ -56,9 +54,7 @@ public static class EditFile {
 
 # 核對磁碟絕對路徑與裝置名稱，不解析或展開外部輸入。
 function Test-EditName([string]$Name) {
-    return (Test-LocalName $Name) -and
-        $Name.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and
-        $Name -notmatch '/(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]) *(?:\.|/|$)'
+    return (Test-LocalFileName $Name) -and $Name.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
 }
 
 # 檢查一個編輯目標。只在父目錄已通過檢查時查詢下一段。

@@ -32,6 +32,17 @@ Test-PathProblem "$file/child" file type
 Test-PathProblem $tools directory $null
 Test-PathProblem $file file $null
 
+# 核對共用的裝置名稱及離線規則。
+foreach ($name in '中文 [1] 😀.py', 'sub/console.txt', 'a/com12', 'a/com1b') {
+    if (!(Test-LocalFileName "C:/repo/$name")) { throw "誤拒檔名 $name" }
+}
+foreach ($name in 'NUL', 'con.py', '子目錄/Lpt².txt', 'CONOUT$.log', 'a/aux /b', 'a/aux .txt', 'a/b:stream', 'a./b') {
+    if (Test-LocalFileName "C:/repo/$name") { throw "未拒絕檔名 $name" }
+}
+foreach ($flags in 0, 0x400, 0x1000, 0x40000, 0x400000, 0x401400) {
+    if ((Test-EntryOffline $flags) -ne ($flags -ge 0x1000)) { throw "離線檢查錯誤 $flags" }
+}
+
 # 模擬磁碟代號對應到非本機磁碟，不改動磁碟機對應。
 function Test-LocalVolume([string]$Drive) { return $false }
 Test-PathProblem $file file drive

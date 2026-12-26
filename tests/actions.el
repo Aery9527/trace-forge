@@ -136,6 +136,10 @@
       (traceforge-actions-suspend t))
     (should (eq (key-binding (kbd "M-,")) #'completion-at-point))))
 
+(ert-deftest tf-actions-commit-label ()
+  "切換變更清單的動作顯示為 Commit。"
+  (should (equal (traceforge-actions-name "ActivateCommitToolWindow") "Commit")))
+
 (ert-deftest tf-actions-completion-label ()
   "搜尋與設定在註冊前也能顯示基本補全名稱。"
   (should (equal (traceforge-actions-name tf-action-complete) "Basic")))

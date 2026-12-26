@@ -65,6 +65,7 @@
     ("FindInPath" . "Find in Files…")
     ("ReplaceInPath" . "Replace in Files…")
     ("ActivateFindToolWindow" . "Find")
+    ("ActivateCommitToolWindow" . "Commit")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")

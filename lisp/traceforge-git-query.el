@@ -224,9 +224,13 @@
         (traceforge-run-console-stop)
         (kill-buffer owner)))))
 
+(defun traceforge-git-query-active-p (job)
+  "JOB 是否仍是尚未交付的查詢，只核對身分。"
+  (and job (eq job traceforge-git-query--current)))
+
 (defun traceforge-git-query-cancel (job)
   "只終止仍在執行的 JOB，成功回傳 t，不通知完成函式。"
-  (when (and job (eq job traceforge-git-query--current))
+  (when (traceforge-git-query-active-p job)
     (setq traceforge-git-query--current nil)
     (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-query--recheck)
     (when-let* ((timer (traceforge-git-job-timer job))) (cancel-timer timer))

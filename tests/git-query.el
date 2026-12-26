@@ -242,6 +242,17 @@
     (should (length= (tf-gq-parse rows) 10000))
     (should-error (tf-gq-parse (concat rows "? extra\0")) :type 'user-error)))
 
+(ert-deftest tf-gq-active ()
+  (tf-gq-with tf-gq-main
+    (should-not (traceforge-git-query-active-p nil))
+    (let ((old (tf-gq-start)))
+      (should (eq t (traceforge-git-query-active-p old)))
+      (let ((new (tf-gq-start tf-gq-empty)))
+        (should-not (traceforge-git-query-active-p old))
+        (should (traceforge-git-query-active-p new))
+        (should (equal "" (tf-gq-result)))
+        (should-not (traceforge-git-query-active-p new))))))
+
 (ert-deftest tf-gq-cancel ()
   (tf-gq-with tf-gq-main
     (let ((job (tf-gq-start)))

@@ -292,14 +292,14 @@
 (defun traceforge-git-query-cancel (job)
   "只終止仍在執行的 JOB，成功回傳 t，不通知完成函式。"
   (when (traceforge-git-query-active-p job)
-    (setq traceforge-git-query--current nil)
-    (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-query--recheck)
-    (when-let* ((timer (traceforge-git-job-timer job))) (cancel-timer timer))
-    (when-let* ((resume (traceforge-git-job-resume job))) (cancel-timer resume))
-    (setf (traceforge-git-job-timer job) nil (traceforge-git-job-callback job) nil
-          (traceforge-git-job-scan job) nil (traceforge-git-job-resume job) nil)
     (let ((inhibit-quit t)
           (files (traceforge-git-job-files job)))
+      (setq traceforge-git-query--current nil)
+      (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-query--recheck)
+      (when-let* ((timer (traceforge-git-job-timer job))) (cancel-timer timer))
+      (when-let* ((resume (traceforge-git-job-resume job))) (cancel-timer resume))
+      (setf (traceforge-git-job-timer job) nil (traceforge-git-job-callback job) nil
+            (traceforge-git-job-scan job) nil (traceforge-git-job-resume job) nil)
       (setf (traceforge-git-job-files job) nil (traceforge-git-job-base job) nil
             (traceforge-git-job-disk job) nil (traceforge-git-job-pair job) nil)
       (unwind-protect (traceforge-git-query--release job)

@@ -247,6 +247,27 @@
           (should (traceforge-git-query-active-p new))
           (should (= attempts 2)))))))
 
+(ert-deftest tf-gq-compare-cancel-guard ()
+  "解除查詢身分後，直到釋放暫存檔為止，不可讓 C-g 中斷。"
+  (tf-gc-while 'diff
+    (let ((remove (symbol-function 'remove-hook))
+          (clean (symbol-function 'traceforge-git-files-remove))
+          (inhibit-quit nil) guarded released)
+      (cl-letf (((symbol-function 'remove-hook)
+                 (lambda (hook function &optional local)
+                   (when (eq function #'traceforge-git-query--recheck)
+                     (setq guarded (and (not traceforge-git-query--current) inhibit-quit)))
+                   (funcall remove hook function local)))
+                ((symbol-function 'traceforge-git-files-remove)
+                 (lambda (files)
+                   (setq released inhibit-quit)
+                   (funcall clean files))))
+        (should (traceforge-git-query-cancel job)))
+      (should guarded)
+      (should released)
+      (should-not inhibit-quit)
+      (should-not tf-gq-replies))))
+
 (ert-deftest tf-gq-compare-cancel-process ()
   "實際啟動差異的執行器後立即取消，等候工作目錄釋放。"
   (tf-gq-with tf-gq-main

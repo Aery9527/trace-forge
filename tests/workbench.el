@@ -1865,6 +1865,201 @@
   "提供下方測試工具的入口。"
   (traceforge-workbench-register-bottom tf-wb-bottom-id tf-wb-bottom-name tf-wb-bottom-icon))
 
+(defconst tf-wb-left-id "ActivateCommitToolWindow")
+(defconst tf-wb-left-name "Commit")
+(defconst tf-wb-left-icon "\ue8fb")
+(defconst tf-wb-left-key "M-0")
+
+(defmacro tf-wb-left (&rest body)
+  "建立獨立的內建左側工具與擴充工具，執行 BODY。"
+  (declare (indent 0))
+  `(tf-wb-bottom
+     (let ((pane (generate-new-buffer " *Commit*")))
+       (unwind-protect
+           (progn
+             (with-current-buffer pane (special-mode))
+             (traceforge-actions-register
+              tf-wb-left-id (lambda () (interactive) (traceforge-workbench-toggle-left tf-wb-left-id pane))
+              (list :keys (list tf-wb-left-key)))
+             ,@body)
+         (when (assoc tf-wb-left-id (traceforge-actions-catalog))
+           (traceforge-actions-unregister tf-wb-left-id))
+         (when (buffer-live-p pane) (kill-buffer pane))))))
+
+(defun tf-wb-register-left ()
+  "登記測試入口。"
+  (traceforge-workbench-register-left tf-wb-left-id tf-wb-left-name tf-wb-left-icon))
+
+(defun tf-wb-left-face (rail)
+  "重畫後核對 RAIL 的圖示位於 Project 與擴充之間，回傳樣式。"
+  (redisplay t)
+  (with-current-buffer (window-buffer rail)
+    (save-excursion
+      (goto-char (point-min))
+      (should (text-property-search-forward 'help-echo "Project" t))
+      (let ((pos (1- (search-forward tf-wb-left-icon))))
+        (should (text-property-search-forward 'help-echo "Inspect" t))
+        (get-text-property pos 'face)))))
+
+(ert-deftest tf-workbench-left-order ()
+  (tf-wb-left
+    (tf-wb-register-bottom)
+    (dotimes (_ 2) (tf-wb-register-left))
+    (let ((tools (traceforge-workbench-tools)))
+      (should (equal (mapcar #'car tools) '("Project" "Commit" "Find" "Inspect" "Output")))
+      (should (equal tf-wb-left-id (cdadr tools)))
+      (aset (caadr tools) 0 ?x)
+      (should (assoc tf-wb-left-name (traceforge-workbench-tools))))
+    (should-not (tf-wb-rail-command traceforge-workbench--right tf-wb-left-name))
+    (should (eq center (selected-window)))))
+
+(ert-deftest tf-workbench-left-invalid ()
+  (tf-wb-left
+    (dolist (id '("ActivateProjectToolWindow" "Missing"))
+      (should-error (traceforge-workbench-register-left id tf-wb-left-name tf-wb-left-icon) :type 'user-error))
+    (dolist (name '("" " " "換\n行"))
+      (should-error (traceforge-workbench-register-left tf-wb-left-id name tf-wb-left-icon) :type 'user-error))
+    (dolist (icon '("" " " "abc"))
+      (should-error (traceforge-workbench-register-left tf-wb-left-id tf-wb-left-name icon) :type 'user-error))
+    (should-error (traceforge-workbench-show-left tf-wb-left-id pane) :type 'user-error)
+    (tf-wb-register-left)
+    (should-error (traceforge-workbench-register-left tf-wb-left-id "Changed" tf-wb-left-icon) :type 'user-error)
+    (should-error (traceforge-workbench-show-left tf-wb-left-id (current-buffer)) :type 'user-error)
+    (kill-buffer pane)
+    (should-error (traceforge-workbench-toggle-left tf-wb-left-id pane) :type 'user-error)
+    (should (eq center (selected-window)))))
+
+(ert-deftest tf-workbench-left-bottom-id ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (tf-wb-register-bottom)
+    (should-error (traceforge-workbench-register-left tf-wb-bottom-id tf-wb-left-name tf-wb-left-icon)
+                  :type 'user-error)
+    (should-error (traceforge-workbench-register-bottom tf-wb-left-id tf-wb-bottom-name tf-wb-bottom-icon)
+                  :type 'user-error)))
+
+(ert-deftest tf-workbench-left-keys ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (tf-wb-key tf-wb-left-key)
+    (should (eq pane (current-buffer)))
+    (should-not (get-buffer-window traceforge-workbench--tree))
+    (should (< (window-pixel-left) (window-pixel-left center)))
+    (traceforge-workbench-focus)
+    (tf-wb-key tf-wb-left-key)
+    (should (eq pane (current-buffer)))
+    (tf-wb-key tf-wb-left-key)
+    (should-not (get-buffer-window pane))
+    (should (eq center (selected-window)))
+    (tf-wb-key tf-wb-left-key)
+    (tf-wb-key "M-1")
+    (should (eq (current-buffer) traceforge-workbench--tree))
+    (tf-wb-key tf-wb-left-key)
+    (tf-wb-key "S-<escape>")
+    (should-not (get-buffer-window pane))
+    (should (eq center (selected-window)))))
+
+(ert-deftest tf-workbench-left-click ()
+  "只登記左側工具，焦點變更時仍須重畫。"
+  (tf-wb-left
+    (tf-wb-register-left)
+    (let ((hidden (tf-wb-left-face rail)))
+      (call-interactively (tf-wb-rail-command rail tf-wb-left-name))
+      (should (eq pane (current-buffer)))
+      (let ((active (tf-wb-left-face rail)))
+        (traceforge-workbench-focus)
+        (should (= 3 (length (delete-dups (list hidden active (tf-wb-left-face rail)))))))
+      (call-interactively (tf-wb-rail-command rail tf-wb-left-name))
+      (should-not (get-buffer-window pane))
+      (should (equal hidden (tf-wb-left-face rail))))))
+
+(ert-deftest tf-workbench-left-same-name ()
+  (tf-wb-left
+    (traceforge-workbench-register-left tf-wb-left-id "Inspect" tf-wb-left-icon)
+    (should (= 2 (seq-count (lambda (entry) (equal "Inspect" (car entry))) (traceforge-workbench-tools))))
+    (tf-wb-key tf-wb-left-key)
+    (should (eq pane (current-buffer)))
+    (tf-wb-key "C-k C-j")
+    (should (eq inspect (current-buffer)))
+    (traceforge-workbench-hide-left tf-wb-left-id)
+    (should (eq inspect (current-buffer)))
+    (call-interactively (tf-wb-rail-command rail "Inspect"))
+    (should (eq pane (current-buffer)))
+    (traceforge-workbench-show-tool "Output" output)
+    (should (eq output (current-buffer)))
+    (should-not (get-buffer-window pane))))
+
+(ert-deftest tf-workbench-left-bottom-buffer ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (tf-wb-register-bottom)
+    (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+    (should-error (traceforge-workbench-show-left tf-wb-left-id preview) :type 'user-error)
+    (should (eq (current-buffer) main))
+    (traceforge-workbench-show-left tf-wb-left-id pane)
+    (should (get-buffer-window main))
+    (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id pane nil) :type 'user-error)
+    (should (eq (current-buffer) pane))
+    (traceforge-workbench-hide-left tf-wb-left-id)
+    (should-not (get-buffer-window pane))
+    (should (get-buffer-window main))))
+
+(ert-deftest tf-workbench-left-unregister ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (traceforge-workbench-show-left tf-wb-left-id pane)
+    (traceforge-workbench-hide-left tf-wb-bottom-id)
+    (should (eq (current-buffer) pane))
+    (dotimes (_ 2) (traceforge-workbench-unregister-left tf-wb-left-id))
+    (should (buffer-live-p pane))
+    (should-not (get-buffer-window pane))
+    (should (eq center (selected-window)))
+    (should-not (tf-wb-rail-command rail tf-wb-left-name))
+    (should-not (assoc tf-wb-left-name (traceforge-workbench-tools)))))
+
+(ert-deftest tf-workbench-left-preserve-focus ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (tf-wb-register-bottom)
+    (dolist (close '(traceforge-workbench-hide-left traceforge-workbench-unregister-left))
+      (traceforge-workbench-show-left tf-wb-left-id pane)
+      (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+      (funcall close tf-wb-left-id)
+      (should-not (get-buffer-window pane))
+      (should (eq (current-buffer) main)))))
+
+(ert-deftest tf-workbench-left-reserved ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (let ((bar (traceforge-workbench-show-bar main))
+          (tree (get-buffer-window traceforge-workbench--tree)))
+      (dolist (buffer (list main traceforge-workbench--tree))
+        (should-error (traceforge-workbench-show-left tf-wb-left-id buffer) :type 'user-error)
+        (should (eq (get-buffer-window traceforge-workbench--tree) tree))
+        (should (eq (selected-window) bar))
+        (should (eq (current-buffer) main)))
+      (traceforge-workbench-hide-bar))))
+
+(ert-deftest tf-workbench-left-change ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (traceforge-workbench-show-left tf-wb-left-id pane)
+    (let ((window (selected-window)))
+      (traceforge-workbench-toggle-left tf-wb-left-id main)
+      (should (eq window (selected-window)))
+      (should (eq main (current-buffer)))
+      (should (buffer-live-p pane)))))
+
+(ert-deftest tf-workbench-left-stop ()
+  (tf-wb-left
+    (tf-wb-register-left)
+    (traceforge-workbench-show-left tf-wb-left-id pane)
+    (traceforge-workbench-stop)
+    (should (buffer-live-p pane))
+    (should-not (get-buffer-window pane))
+    (should-not traceforge-workbench--left-entries)
+    (should-error (tf-wb-register-left) :type 'user-error)))
+
 (defmacro tf-wb-on-stop (handlers &rest body)
   "依 HANDLERS 順序登記停用通知，執行 BODY 後移除。"
   (declare (indent 1))

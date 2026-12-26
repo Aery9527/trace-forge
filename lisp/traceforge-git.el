@@ -6,10 +6,34 @@
 (require 'traceforge-trust-ui)
 (require 'traceforge-git-query)
 
+(declare-function traceforge-git-diff-show "traceforge-git-diff" (entry pair release))
+(declare-function traceforge-git-diff-close "traceforge-git-diff" (view))
+(declare-function traceforge-git-diff-current-p "traceforge-git-diff" (view))
+(declare-function traceforge-git-diff-focus "traceforge-git-diff" ())
+(declare-function traceforge-git-diff-move "traceforge-git-diff" (step))
+(declare-function traceforge-git-diff-right-line "traceforge-git-diff" ())
+
+(defconst traceforge-git--show "Diff.ShowDiff")
+(defconst traceforge-git--commands
+  '(("NextDiff" traceforge-git--next-hunk "<f7>")
+    ("PreviousDiff" traceforge-git--previous-hunk "S-<f7>")
+    ("Diff.NextChange" traceforge-git--next-file "M-S-<right>")
+    ("Diff.PrevChange" traceforge-git--previous-file "M-S-<left>")
+    ("Diff.FocusOppositePane" traceforge-git--other-side "C-S-<tab>"))
+  "差異檢視情境的動作、入口及 Windows 預設鍵。")
+
+(cl-defstruct traceforge-git-comparison
+  "單次比較的目標、起點與查詢識別。成功後只保留目標與預覽識別。"
+  entry position origin query view)
+
+(defvar traceforge-git--reading nil "尚未交付的檔案比較。")
+(defvar traceforge-git--preview nil "目前顯示或暫時隱藏的檔案比較。")
+(defvar traceforge-git--hint nil "比較進度或失敗說明。")
+
 (defvar traceforge-git-directory nil "工作台的 Lisp 來源目錄。")
 (defvar traceforge-git--buffer nil "本次工作台的變更清單。")
 (defvar traceforge-git--watch nil "等待查詢交付時核對是否已中止的計時器。")
-(defvar traceforge-git--timer nil "下一批待繪製的變更。")
+(defvar traceforge-git--timer nil "下一批待繪製的變更或已交付的檔案比較。")
 (defvar traceforge-git--budget 0.012 "每批清單的目標處理秒數。")
 
 (defconst traceforge-git--id "ActivateCommitToolWindow")
@@ -49,12 +73,15 @@
 
 (defun traceforge-git--cancel ()
   "先撤回交付資格，再取消查詢及繪製。"
-  (let ((update traceforge-git--pending))
-    (setq traceforge-git--pending nil)
+  (let ((update traceforge-git--pending) (reading traceforge-git--reading))
+    (setq traceforge-git--pending nil traceforge-git--reading nil)
+    (traceforge-git--hint nil)
     (traceforge-git--unwatch)
     (when traceforge-git--timer
       (cancel-timer traceforge-git--timer)
       (setq traceforge-git--timer nil))
+    (when-let* ((reading) (job (traceforge-git-comparison-query reading)))
+      (traceforge-git-query-cancel job))
     (when-let* ((update) (query (traceforge-git-update-query update)))
       (traceforge-git-query-cancel query))))
 
@@ -142,24 +169,214 @@
     (when (integerp pos)
       (select-window (posn-window start))
       (traceforge-git--select pos)
-      (when (or (= pos (point)) (memq 'double (event-modifiers (car event))))
-        (traceforge-git--toggle-group)))))
+      (cond
+       ((memq 'double (event-modifiers (car event))) (traceforge-git--activate))
+       ((= pos (point)) (traceforge-git--toggle-group))))))
+
+(defun traceforge-git--source (row)
+  "依 ROW 開啟已核對的來源，不寫入磁碟。"
+  (when-let* ((reason (traceforge-git-entry-limited row))) (user-error "%s" reason))
+  (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
+  (let ((file (concat traceforge-git--root (traceforge-git-entry-path row))))
+    (when (file-symlink-p file) (user-error "不能開啟符號連結"))
+    (unless (file-regular-p file) (user-error "檔案已刪除或移動"))
+    (unless (file-in-directory-p file traceforge-git--root)
+      (user-error "檔案不在專案內"))
+    (traceforge-workbench-open file)
+    t))
 
 (defun traceforge-git--open ()
-  "開啟目前清單選取的來源，不寫入磁碟。"
+  "開啟目前清單選取的來源。"
   (when traceforge-git--pending (user-error "變更清單更新中"))
   (when-let* (((eq (current-buffer) traceforge-git--buffer))
               (row (traceforge-git--item))
               ((traceforge-git-entry-p row)))
-    (when-let* ((reason (traceforge-git-entry-limited row))) (user-error "%s" reason))
-    (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
-    (let ((file (concat traceforge-git--root (traceforge-git-entry-path row))))
-      (when (file-symlink-p file) (user-error "不能開啟符號連結"))
-      (unless (file-regular-p file) (user-error "檔案已刪除或移動"))
-      (unless (file-in-directory-p file traceforge-git--root)
-        (user-error "檔案不在專案內"))
-      (traceforge-workbench-open file)
-      t)))
+    (traceforge-git--source row)))
+
+(defun traceforge-git--open-preview ()
+  "依已顯示的預覽開啟來源，不使用尚未交付的比較目標。"
+  (when-let* ((page traceforge-git--preview)
+              (line (traceforge-git-diff-right-line)))
+    (traceforge-git--source (traceforge-git-comparison-entry page))
+    (goto-char (point-min))
+    (forward-line (1- (min line (max 1 (count-lines (point-min) (point-max))))))
+    t))
+
+(defun traceforge-git--bind-source ()
+  "設定唯讀比較的開啟來源動作。"
+  (setq-local traceforge-actions-edit-source-function #'traceforge-git--open-preview))
+
+(defun traceforge-git--next-hunk ()
+  "移到下一處差異。"
+  (interactive)
+  (traceforge-git-diff-move 1))
+
+(defun traceforge-git--previous-hunk ()
+  "移到上一處差異。"
+  (interactive)
+  (traceforge-git-diff-move -1))
+
+(defun traceforge-git--other-side ()
+  "切換比較側。"
+  (interactive)
+  (traceforge-git-diff-focus))
+
+(defun traceforge-git--close ()
+  "只關閉本工具擁有的比較。"
+  (when-let* ((old traceforge-git--preview))
+    (setq traceforge-git--preview nil)
+    ;; 工作台撤下預覽時會顯示檔案或歡迎頁，原工具窗還在就保留它的焦點。
+    (save-selected-window
+      (traceforge-git-diff-close (traceforge-git-comparison-view old)))))
+
+(defun traceforge-git--hint (text)
+  "以單行純文字 TEXT 更新比較提示，nil 清除提示。"
+  (setq traceforge-git--hint
+        (when text
+          (let ((plain (replace-regexp-in-string "[[:cntrl:]]" " " (substring-no-properties text))))
+            (propertize (string-replace "%" "%%" (concat "    " plain)) 'help-echo plain))))
+  (force-mode-line-update t))
+
+(defun traceforge-git--failure (reason)
+  "清除舊預覽並向清單回報 REASON，保留選取。"
+  (traceforge-git--close)
+  (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer)
+  (traceforge-git--hint reason)
+  (message "%s" reason))
+
+(defun traceforge-git--display (request pair)
+  "從安裝位置載入比較檢視，以 REQUEST 取代原預覽並顯示 PAIR。"
+  (let ((file (expand-file-name "traceforge-git-diff.el" traceforge-git-directory))
+        (native-comp-jit-compilation nil))
+    (unless (file-regular-p file) (user-error "找不到差異模組 %s" file))
+    (require 'traceforge-git-diff file)
+    (unless (file-equal-p file (symbol-file 'traceforge-git-diff-show 'defun))
+      (user-error "差異模組來源不符 %s" file)))
+  (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
+  (let ((view (traceforge-git-diff-show
+               (traceforge-git-comparison-entry request) pair
+               (lambda ()
+                 (when (eq request traceforge-git--preview)
+                   (setq traceforge-git--preview nil))))))
+    (setf (traceforge-git-comparison-view request) view
+          (traceforge-git-comparison-origin request) nil)
+    (setq traceforge-git--preview request)
+    (unless (traceforge-git--trusted-p) (traceforge-git--notice traceforge-git--trust))))
+
+(defun traceforge-git--wanted-p (request)
+  "確認 REQUEST 發起時的工具或預覽仍有焦點，且仍選取當初的項目。"
+  (let ((origin (traceforge-git-comparison-origin request))
+        (buffer (window-buffer (selected-window))))
+    (and (buffer-live-p traceforge-git--buffer)
+         (with-current-buffer traceforge-git--buffer
+           (eq (traceforge-git--item) (traceforge-git-comparison-entry request)))
+         (if (eq origin 'commit) (eq buffer traceforge-git--buffer)
+           (and origin (eq origin traceforge-git--preview)
+                (traceforge-git-diff-current-p (traceforge-git-comparison-view origin))
+                (eq (buffer-local-value 'major-mode buffer) 'traceforge-git-diff-mode))))))
+
+(defun traceforge-git--deliver (request pair reason)
+  "在下一次事件中為仍有效的 REQUEST 顯示 PAIR 或 REASON。"
+  (when (eq request traceforge-git--reading)
+    (setq traceforge-git--reading nil traceforge-git--timer nil)
+    (traceforge-git--hint nil)
+    (cond
+     ((not (traceforge-git--trusted-p)) (traceforge-git--notice traceforge-git--trust))
+     ((not (traceforge-git--wanted-p request)) nil)
+     (reason (traceforge-git--failure reason))
+     (t (condition-case err (traceforge-git--display request pair)
+          ((error quit) (traceforge-git--failure (error-message-string err))))))))
+
+(defun traceforge-git--received (request pair reason)
+  "停止監看 REQUEST，延後處理 PAIR 和 REASON，避免核對與顯示連續阻塞。"
+  (when (eq request traceforge-git--reading)
+    (traceforge-git--unwatch)
+    (setf (traceforge-git-comparison-query request) nil)
+    (setq traceforge-git--timer (run-at-time 0 nil #'traceforge-git--deliver request pair reason))))
+
+(defun traceforge-git--watch-reading (request)
+  "偵測 REQUEST 已被取代或授權失效，結束載入狀態。"
+  (when (and (eq request traceforge-git--reading)
+             (not (traceforge-git-query-active-p (traceforge-git-comparison-query request))))
+    (traceforge-git--received request nil "比較已中止，請重試。")))
+
+(defun traceforge-git--compare (position origin)
+  "從 ORIGIN 開啟清單 POSITION 的比較。清單與預覽共用一個查詢位置。"
+  (when traceforge-git--pending (user-error "變更清單更新中"))
+  (when-let* ((row (get-text-property position 'traceforge-git-item traceforge-git--buffer))
+              ((traceforge-git-entry-p row)))
+    (traceforge-git--cancel)
+    (unless (traceforge-git--trusted-p)
+      (traceforge-git--notice traceforge-git--trust)
+      (user-error "%s" traceforge-git--trust))
+    (let ((request (make-traceforge-git-comparison :entry row :origin origin :position position)))
+      (setq traceforge-git--reading request)
+      (traceforge-git--hint (concat "Comparing… " (traceforge-git-entry-path row)))
+      (condition-case err
+          (traceforge-git--start-comparison request row)
+        ((error quit) (traceforge-git--deliver request nil (error-message-string err)))))))
+
+(defun traceforge-git--start-comparison (request row)
+  "為仍在讀取的 REQUEST 啟動 ROW 的查詢及監看。"
+  (when-let* ((reason (traceforge-git-entry-limited row))) (user-error "%s" reason))
+  (let ((job (traceforge-git-query-compare
+              traceforge-git-directory row
+              (lambda (pair reason) (traceforge-git--received request pair reason)))))
+    (when (and (eq request traceforge-git--reading) (not traceforge-git--timer))
+      (setf (traceforge-git-comparison-query request) job)
+      (setq traceforge-git--watch (run-at-time 0.25 0.25 #'traceforge-git--watch-reading request)))))
+
+(defun traceforge-git-show-diff ()
+  "顯示 Commit 目前檔案的差異。"
+  (interactive)
+  (when (eq (current-buffer) traceforge-git--buffer)
+    (traceforge-git--compare (line-beginning-position) 'commit)))
+
+(defun traceforge-git--activate ()
+  "開啟檔案差異，或切換分組。"
+  (interactive)
+  (if (traceforge-git-entry-p (traceforge-git--item))
+      (traceforge-git-show-diff)
+    (traceforge-git--toggle-group)))
+
+(defun traceforge-git--neighbor (from step)
+  "從清單 FROM 依 STEP 找相鄰可比較項目，不繞回。"
+  (save-excursion
+    (goto-char from)
+    (let (row)
+      (while (and (not row) (zerop (forward-line step)) (not (eobp)))
+        (let ((item (traceforge-git--item)))
+          (when (and (traceforge-git-entry-p item) (not (traceforge-git-entry-limited item)))
+            (setq row (point)))))
+      row)))
+
+(defun traceforge-git--change (step)
+  "從讀取目標或現有預覽出發，依 STEP 方向選取並比較檔案。"
+  (let* ((from (or traceforge-git--reading traceforge-git--preview))
+         (pos (and from (with-current-buffer traceforge-git--buffer
+                          (traceforge-git--neighbor (traceforge-git-comparison-position from) step)))))
+    (if (not pos)
+        (message "沒有更多可比較的檔案")
+      (with-current-buffer traceforge-git--buffer
+        (let* ((item (get-text-property pos 'traceforge-git-item))
+               (group (traceforge-git--group item)))
+          (when (memq group traceforge-git--folded)
+            (setq traceforge-git--folded (delq group traceforge-git--folded))
+            (traceforge-git--fold group)))
+        (traceforge-git--select pos)
+        (dolist (window (get-buffer-window-list traceforge-git--buffer nil t))
+          (set-window-point window pos)))
+      (traceforge-git--compare pos traceforge-git--preview))))
+
+(defun traceforge-git--next-file ()
+  "比較下一個可用檔案。"
+  (interactive)
+  (traceforge-git--change 1))
+
+(defun traceforge-git--previous-file ()
+  "比較上一個可用檔案。"
+  (interactive)
+  (traceforge-git--change -1))
 
 (defconst traceforge-git--states
   '((?. . "無變更") (?A . "新增") (?D . "刪除") (?M . "修改") (?T . "類型變更")
@@ -246,6 +463,7 @@
 (defun traceforge-git--notice (text)
   "清空過期資料並顯示 TEXT。"
   (traceforge-git--cancel)
+  (traceforge-git--close)
   (when (buffer-live-p traceforge-git--buffer)
     (with-current-buffer traceforge-git--buffer
       (let ((inhibit-read-only t))
@@ -300,6 +518,7 @@
   "重新查詢目前專案，保留畫面直到結果備妥。"
   (interactive)
   (traceforge-git--cancel)
+  (traceforge-git--close)
   (setq traceforge-git--token (traceforge-trust-ui-session))
   (if (not (traceforge-git--trusted-p))
       (traceforge-git--notice traceforge-git--trust)
@@ -332,7 +551,7 @@
     "<end>" #'traceforge-git--end
     "<left>" (lambda () (interactive) (traceforge-git--horizontal nil))
     "<right>" (lambda () (interactive) (traceforge-git--horizontal t))
-    "<return>" #'traceforge-git--toggle-group "RET" #'traceforge-git--toggle-group))
+    "<return>" #'traceforge-git--activate "RET" #'traceforge-git--activate))
 
 (define-derived-mode traceforge-git-list-mode special-mode "Commit"
   "顯示本機 Git 變更。"
@@ -341,7 +560,8 @@
               bidi-paragraph-direction 'left-to-right
               default-directory traceforge-git--root
               header-line-format (list traceforge-git--button "Local Changes"
-                                       '(:eval (when traceforge-git--pending "    Updating…")))
+                                       '(:eval (when traceforge-git--pending "    Updating…"))
+                                       '(:eval (and traceforge-git--hint (list traceforge-git--hint))))
               traceforge-git--selection (make-overlay (point-min) (point-min))
               traceforge-actions-edit-source-function #'traceforge-git--open)
   (overlay-put traceforge-git--selection 'face 'highlight)
@@ -381,7 +601,9 @@
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (remove-hook 'traceforge-trust-changed-hook #'traceforge-git--trust-changed)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git--session)
+  (remove-hook 'traceforge-git-diff-mode-hook #'traceforge-git--bind-source)
   (traceforge-git--cancel)
+  (traceforge-git--close)
   (when (member traceforge-git--id traceforge-git--installed)
     (traceforge-workbench-unregister-left traceforge-git--id))
   (when (buffer-live-p traceforge-git--buffer)
@@ -403,6 +625,13 @@
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh
                                '(:context commit :keys ("C-<f5>")))
   (push traceforge-git--refresh traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--show #'traceforge-git-show-diff
+                               '(:context commit :keys ("C-d")))
+  (push traceforge-git--show traceforge-git--installed)
+  (pcase-dolist (`(,id ,command ,key) traceforge-git--commands)
+    (traceforge-actions-register id command (list :context 'diff :keys (list key)))
+    (push id traceforge-git--installed))
+  (add-hook 'traceforge-git-diff-mode-hook #'traceforge-git--bind-source)
   (traceforge-workbench-register-left traceforge-git--id "Commit" "\ue73e")
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (add-hook 'traceforge-trust-changed-hook #'traceforge-git--trust-changed)

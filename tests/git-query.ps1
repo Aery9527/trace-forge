@@ -120,10 +120,20 @@ if ($DiffBenchmark) {
 }
 $null = Invoke-QueryGit @('init','-q','nested')
 $null = [IO.Directory]::CreateDirectory("$repo/sub")
-$oids = @{}
+$oids = @{ linked = Invoke-QueryGit @('rev-parse','HEAD~1') }
 foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGit @('rev-parse',"HEAD:$name") }
 $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
 
+$repo = New-QueryRepo 'named'
+$null = Invoke-QueryGit @('branch','-m','(detached)')
+$null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
+$oids['named'] = Invoke-QueryGit @('rev-parse','HEAD')
+$repo = New-QueryRepo 'initial'
+$null = Invoke-QueryGit @('branch','-m','(detached)')
+$repo = New-QueryRepo 'topic' 'sha256'
+$null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
+$null = Invoke-QueryGit @('switch','-qc','功能/中文😀','--track','main')
+$oids['topic'] = Invoke-QueryGit @('rev-parse','HEAD')
 $repo = New-QueryRepo 'unborn' 'sha256'
 [IO.File]::WriteAllBytes("$repo/bytes",[byte[]](13,10,0,255))
 $null = Invoke-QueryGit @('add','bytes')

@@ -43,6 +43,7 @@
                            (and (traceforge-git-side-exists right) (traceforge-git-side-text right)))
                      expectation))
       (should-not (traceforge-git-query-active-p job))
+      (should-not (traceforge-git-query-head job))
       (should-not pending)
       (should-not (tf-gc-dirs)))))
 

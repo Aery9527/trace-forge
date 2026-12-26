@@ -10,6 +10,7 @@
 (defconst tf-gq-slow "slow")
 (defconst tf-gq-empty (getenv "TF_OID_empty"))
 (defconst tf-gq-limit 1048576)
+(defconst tf-gq-header (concat "# branch.oid " tf-gq-empty "\0# branch.head main\0"))
 (defconst tf-gq-record "1 .M N... 100644 100644 100644 ")
 (defconst tf-gq-invalid "格式")
 (defconst tf-gq-marker (expand-file-name "marker" tf-gq-lab))
@@ -197,7 +198,7 @@
 
 (defun tf-gq-parse (text)
   "將 TEXT 轉為 Git 的 UTF-8 位元組後解析。"
-  (tf-gq-parse-bytes (encode-coding-string text 'utf-8-unix)))
+  (tf-gq-parse-bytes (encode-coding-string (concat tf-gq-header text) 'utf-8-unix)))
 
 ;; 與 tests/git-disk.ps1 使用相同的相對路徑，避免可比較的檔名在下一步被誤拒。
 (ert-deftest tf-gq-disk-paths ()
@@ -212,7 +213,7 @@
                   "x." "a /b" "a?" "a\nb" "bad|" "nested/"))
     (let ((row (car (tf-gq-parse (concat "? " path "\0")))))
       (should (traceforge-git-entry-limited row))))
-  (let ((row (car (tf-gq-parse-bytes (concat "? " (unibyte-string 255 0))))))
+  (let ((row (car (tf-gq-parse-bytes (concat tf-gq-header "? " (unibyte-string 255 0))))))
     (should (equal (traceforge-git-entry-path row) "�"))
     (should (traceforge-git-entry-limited row))))
 
@@ -371,6 +372,106 @@
              (dolist (part parts) (funcall consume part))
              (when (buffer-live-p buffer) (funcall callback code nil)))))))))
 
+(ert-deftest tf-gq-head-real ()
+  "實際讀取兩種 Git 版本長度、空清單、上游、同名分支與分離 HEAD。"
+  (should (fboundp 'traceforge-git-query-head))
+  (pcase-dolist (`(,folder ,key ,branch ,stages)
+                 (list (list tf-gq-main "commit" "main" 2)
+                       '("unborn" nil "main" 2) '("initial" nil "(detached)" 2)
+                       '("linked" "linked" nil 3) '("named" "named" "(detached)" 3)
+                       '("topic" "topic" "功能/中文😀" 2)))
+    (tf-gq-with folder
+      (let ((expected (cons (and key (getenv (concat "TF_OID_" key))) branch))
+            (start (symbol-function 'traceforge-run-console-start))
+            (calls 0) job inside)
+        (cl-letf (((symbol-function 'traceforge-run-console-start)
+                   (lambda (&rest args) (cl-incf calls) (apply start args))))
+          (setq job (traceforge-git-query-status
+                     tf-gq-source (lambda (rows reason)
+                                    (setq inside (traceforge-git-query-head job))
+                                    (tf-gq-reply rows reason))))
+          (should-not (traceforge-git-query-head job))
+          (let ((rows (tf-gq-result)))
+            (when (member folder '("linked" "named" "topic" "initial")) (should-not rows)))
+          (should (= calls stages))
+          (should (equal inside expected))
+          (should (equal (traceforge-git-query-head job) expected)))))))
+
+(ert-deftest tf-gq-head-blob ()
+  (tf-gq-with tf-gq-main
+    (let ((job (tf-gq-start tf-gq-empty)))
+      (should (equal (tf-gq-result) ""))
+      (should-not (traceforge-git-query-head job)))))
+
+(ert-deftest tf-gq-head-format ()
+  (let ((oid "# branch.oid (initial)\0") (name "# branch.head main\0"))
+    (dolist (bad (list "" oid name (concat name oid) (concat oid name name)
+                       (concat oid oid name) (concat oid name oid)
+                       (concat oid "# branch.head \0")
+                       (concat "# branch.oid " (make-string 40 ?0) "\0" name)
+                       (concat "# branch.oid " (make-string 64 ?A) "\0" name)
+                       (concat "# branch.oid abc\0" name)
+                       (concat tf-gq-header "? ok\0# extra 1\0")))
+      (should-error (tf-gq-parse-bytes bad) :type 'user-error))
+    (should (length= (tf-gq-parse-bytes (concat oid name "# extra 1\0# future 2\0? ok\0")) 1))))
+
+(ert-deftest tf-gq-head-rejected ()
+  (tf-gq-with tf-gq-main
+    (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list (concat tf-gq-header "? bad")) 0)))
+      (let ((job (tf-gq-start)))
+        (tf-gq-result tf-gq-invalid)
+        (should-not (traceforge-git-query-head job))))))
+
+(ert-deftest tf-gq-head-bytes ()
+  (tf-gq-with tf-gq-main
+    (let* ((name (unibyte-string 255))
+           (payload (concat "# branch.oid (initial)\0# branch.head " name "\0? ok\0")))
+      (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list payload) 0)))
+        (let ((job (traceforge-git-query-status
+                    tf-gq-source (lambda (rows reason) (tf-gq-reply rows reason) (error "回呼報錯")))))
+          (should (length= (tf-gq-result) 1))
+          (should (equal (traceforge-git-query-head job) (cons nil (decode-coding-string name 'utf-8-unix)))))))))
+
+(defconst tf-gq-ambiguous (concat "# branch.oid " tf-gq-empty "\0# branch.head (detached)\0? ok\0"))
+
+(ert-deftest tf-gq-head-changed ()
+  (pcase-dolist (`(,code ,output)
+                 '((1 "unexpected") (0 "refs/heads/other\n") (0 "refs/heads/(detached)")
+                   (0 "") (128 "")))
+    (tf-gq-with tf-gq-main
+      (cl-letf (((symbol-function 'traceforge-run-console-start)
+                 (lambda (request callback)
+                   (funcall (if (string-search " symbolic-ref " (plist-get request :line))
+                                (tf-gq-fake (list output) code)
+                              (tf-gq-fake (list tf-gq-ambiguous) 0))
+                            request callback))))
+        (let ((job (tf-gq-start)))
+          (tf-gq-result "重新整理")
+          (should-not (traceforge-git-query-head job)))))))
+
+(ert-deftest tf-gq-head-interrupted ()
+  (dolist (stop '(cancel revoke replace timeout))
+    (tf-gq-with tf-gq-main
+      (let (held)
+        (cl-letf (((symbol-function 'traceforge-run-console-start)
+                   (lambda (request callback)
+                     (let ((line (plist-get request :line)))
+                       (cond ((string-search " symbolic-ref " line) (setq held callback))
+                             ((string-search " cat-file " line) (funcall (tf-gq-fake '("") 0) request callback))
+                             (t (funcall (tf-gq-fake (list tf-gq-ambiguous) 0) request callback)))))))
+          (let ((job (tf-gq-start)))
+            (tf-gq-wait (lambda () (or held tf-gq-replies)))
+            (should held)
+            (should-not (traceforge-git-query-head job))
+            (pcase stop
+              ('cancel (should (traceforge-git-query-cancel job)))
+              ('revoke (setq tf-gq-token nil) (run-hooks 'traceforge-trust-ui-session-hook))
+              ('replace (tf-gq-start tf-gq-empty) (should (equal (tf-gq-result) "")))
+              ('timeout (traceforge-git-query--timeout job) (tf-gq-result "逾時")))
+            (funcall held 1 nil)
+            (should (length= tf-gq-replies (if (memq stop '(timeout replace)) 1 0)))
+            (should-not (traceforge-git-query-head job))))))))
+
 (defconst tf-gq-three "? a\0? b\0? c\0")
 (defmacro tf-gq-batches (payload hold &rest body)
   "以 PAYLOAD 逐筆處理。HOLD 非空時延後執行續跑計時器，讓測試控制中止時機。"
@@ -378,7 +479,7 @@
   `(tf-gq-with tf-gq-main
      (let ((traceforge-git-query--budget 0)
            (schedule (symbol-function 'run-at-time)) pending)
-       (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list ,payload) 0))
+       (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list tf-gq-header ,payload) 0))
                  ((symbol-function 'run-at-time)
                   (lambda (delay repeat fn &rest args)
                     (if (eq fn #'traceforge-git-query--resume)
@@ -390,6 +491,11 @@
            ,@body
            (should-not (traceforge-git-query-cancel job))
            (dolist (timer pending) (should-not (memq timer timer-list))))))))
+
+(ert-deftest tf-gq-batch-headers ()
+  (tf-gq-batches "# unknown 1\0# future 2\0? a\0" nil
+    (should (equal (mapcar #'traceforge-git-entry-path (tf-gq-result)) '("a")))
+    (should (length= pending 2))))
 
 (ert-deftest tf-gq-batch-order ()
   (tf-gq-batches tf-gq-three nil
@@ -448,7 +554,7 @@
 
 (ert-deftest tf-gq-fragments ()
   (tf-gq-with tf-gq-main
-    (let* ((line (encode-coding-string "? 甲😀\0?  leading space\0" 'utf-8-unix))
+    (let* ((line (encode-coding-string (concat tf-gq-header "? 甲😀\0?  leading space\0") 'utf-8-unix))
            (pieces (mapcar #'unibyte-string (string-to-list line))))
       (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake pieces 0)))
         (should (equal (mapcar #'traceforge-git-entry-path (tf-gq-get)) '("甲😀" " leading space")))))))

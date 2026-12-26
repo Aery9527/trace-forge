@@ -110,26 +110,48 @@
 
 (cl-defstruct traceforge-git-scan
   "尚未交付的變更清單。"
-  bytes                                 ; 完整的原始輸出。
+  bytes head                            ; 完整的原始輸出及待核對的版本與分支。
   (at 0) (count 0) rows)                ; 下一筆位置、已解析筆數與反向排列的紀錄。
+
+(defun traceforge-git-query--headers (scan)
+  "核對 SCAN 的兩個必要標頭，先保留可能有歧義的分支名。"
+  (let* ((bytes (traceforge-git-scan-bytes scan))
+         (first (traceforge-git-query--field bytes 0))
+         (next (1+ (length first)))
+         (second (traceforge-git-query--field bytes next))
+         (oid-key "# branch.oid ") (head-key "# branch.head "))
+    (unless (and (string-prefix-p oid-key first) (string-prefix-p head-key second)
+                 (> (length second) (length head-key)))
+      (user-error "%s" traceforge-git-query--invalid))
+    (let* ((raw (substring first (length oid-key)))
+           (oid (unless (equal raw "(initial)") (traceforge-git-query--oid raw)))
+           (branch (decode-coding-string (substring second (length head-key)) 'utf-8-unix)))
+      (setf (traceforge-git-scan-head scan) (cons oid branch)
+            (traceforge-git-scan-at scan) (+ next 1 (length second))))))
 
 (defun traceforge-git-query--batch (scan)
   "從 SCAN 的下一筆開始解析，完成時回傳 t。最後一批才還原 Git 的順序。"
   (let ((case-fold-search nil)
         (deadline (+ (float-time) traceforge-git-query--budget))
         (bytes (traceforge-git-scan-bytes scan))
-        (at (traceforge-git-scan-at scan))
+        (at nil)
         (count (traceforge-git-scan-count scan))
         (rows (traceforge-git-scan-rows scan))
         (more t))
+    (unless (traceforge-git-scan-head scan) (traceforge-git-query--headers scan))
+    (setq at (traceforge-git-scan-at scan))
     (while (and more (< at (length bytes)))
-      (when (> (cl-incf count) traceforge-git-query--max-rows)
-        (user-error "Git 變更超過 %d 筆" traceforge-git-query--max-rows))
       (let* ((line (traceforge-git-query--field bytes at))
-             (next (+ at 1 (length line)))
-             (old (and (= (aref line 0) ?2) (traceforge-git-query--field bytes next))))
-        (push (traceforge-git-query--line line old) rows)
-        (setq at (if old (+ next 1 (length old)) next)))
+             (next (+ at 1 (length line))))
+        (setq at next)
+        (if (and (zerop count) (string-prefix-p "# " line))
+            (when (string-match-p (rx bos "# branch." (or "oid" "head") (or " " eos)) line)
+              (user-error "%s" traceforge-git-query--invalid))
+          (when (> (cl-incf count) traceforge-git-query--max-rows)
+            (user-error "Git 變更超過 %d 筆" traceforge-git-query--max-rows))
+          (let ((old (and (= (aref line 0) ?2) (traceforge-git-query--field bytes next))))
+            (push (traceforge-git-query--line line old) rows)
+            (when old (setq at (+ next 1 (length old)))))))
       (setq more (< (float-time) deadline)))
     (let ((done (= at (length bytes))))
       (setf (traceforge-git-scan-at scan) at
@@ -150,7 +172,7 @@
   disk base pair files                  ; 比較時的磁碟請求、原始版本、兩側內容及暫存位置。
   callback timer                        ; 交付前先解除回呼及期限。
   owner phase                           ; 目前階段的專用緩衝區與命令種類。
-  scan resume                           ; 分批解析進度與下一批的計時器。
+  scan resume head                      ; 分批解析進度、續跑計時器、成功交付的版本與分支。
   (size 0) parts)                       ; 此階段已收到的位元組總數及片段，最新在前。
 
 (defvar traceforge-git-query--current nil "唯一仍可交付的查詢。")
@@ -219,8 +241,9 @@
             "-c" "core.fsmonitor=false")
           (pcase phase
             ('root '("rev-parse" "--show-prefix" "--show-toplevel"))
-            ('status '("status" "--no-show-stash" "--porcelain=v2" "-z" "--untracked-files=all"
-                       "--renames" "--ignore-submodules=dirty"))
+            ('status '("status" "--branch" "--no-ahead-behind" "--no-show-stash" "--porcelain=v2" "-z"
+                       "--untracked-files=all" "--renames" "--ignore-submodules=dirty"))
+            ('symbol '("symbolic-ref" "--quiet" "HEAD"))
             ('blob (list "cat-file" "blob" (traceforge-git-job-oid job))))))
 
 (defun traceforge-git-query--root (job bytes)
@@ -315,9 +338,12 @@
 
 (defun traceforge-git-query--finish (job result reason)
   "有權交付才通知 JOB 的 RESULT 或 REASON。先釋放資源以允許回呼重入。"
-  (let ((callback (traceforge-git-job-callback job)))
+  (let ((callback (traceforge-git-job-callback job))
+        (scan (traceforge-git-job-scan job)))
     (when (and (traceforge-git-query-cancel job) callback
                (not traceforge-git-query--current) (traceforge-git-query--trusted-p job))
+      (when (and scan (not reason))
+        (setf (traceforge-git-job-head job) (traceforge-git-scan-head scan)))
       (condition-case err (funcall callback result reason)
         ((error quit) (message "Git 查詢回呼失敗。%s" (error-message-string err)))))))
 
@@ -326,7 +352,7 @@
   (traceforge-git-query--finish job nil "Git 查詢逾時"))
 
 (defconst traceforge-git-query--limits
-  '((root 65536 "64 KiB") (status 4194304 "4 MiB") (blob 1048576 "1 MiB")
+  '((root 65536 "64 KiB") (symbol 65536 "64 KiB") (status 4194304 "4 MiB") (blob 1048576 "1 MiB")
     (disk 1400000 "1,400,000 位元組") (diff 4194304 "4 MiB"))
   "各階段的位元組上限與顯示單位。")
 
@@ -405,6 +431,16 @@
                    (when (eq phase (traceforge-git-job-phase job))
                      (traceforge-git-query--done job code reason))))))))
 
+(defun traceforge-git-query--symbol (job code bytes)
+  "依 CODE 與 BYTES 確認 JOB 的分支真的叫做 (detached)，或 HEAD 已經分離。"
+  (let ((scan (traceforge-git-job-scan job)))
+    (cond
+     ((and (eql code 1) (string-empty-p bytes))
+      (setcdr (traceforge-git-scan-head scan) nil))
+     ((not (and (eql code 0) (equal bytes "refs/heads/(detached)\n")))
+      (user-error "無法確認目前分支，請重新整理")))
+    (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)))
+
 (defun traceforge-git-query--resume (job)
   "處理 JOB 的一批變更，若未完成則交回事件迴圈。"
   (when (eq job traceforge-git-query--current)
@@ -413,7 +449,10 @@
       (condition-case err
           (let ((scan (traceforge-git-job-scan job)))
             (if (traceforge-git-query--batch scan)
-                (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)
+                (let ((head (traceforge-git-scan-head scan)))
+                  (if (and (car head) (equal (cdr head) "(detached)"))
+                      (traceforge-git-query--launch job 'symbol)
+                    (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)))
               (setf (traceforge-git-job-resume job)
                     (run-at-time 0.001 nil #'traceforge-git-query--resume job))))
         ((error quit) (traceforge-git-query--finish job nil (error-message-string err)))))))
@@ -472,6 +511,7 @@
   (let ((bytes (apply #'concat (nreverse (traceforge-git-job-parts job)))))
     (cond
      (reason (traceforge-git-query--finish job nil reason))
+     ((eq (traceforge-git-job-phase job) 'symbol) (traceforge-git-query--symbol job code bytes))
      ((not (eql code (if (eq (traceforge-git-job-phase job) 'diff) 1 0)))
       (traceforge-git-query--finish
        job nil (traceforge-git-query--failure (traceforge-git-job-phase job) bytes code)))
@@ -536,6 +576,10 @@
       ((error quit)
        (traceforge-git-query-cancel job)
        (signal (car err) (cdr err))))))
+
+(defun traceforge-git-query-head (job)
+  "取得 JOB 成功交付清單時的版本與分支配對。首次提交前版本為 nil，分離時分支為 nil。"
+  (traceforge-git-job-head job))
 
 (defun traceforge-git-query-status (source callback)
   "用工作台 Lisp 目錄 SOURCE 查詢變更，將清單和失敗原因交給 CALLBACK。

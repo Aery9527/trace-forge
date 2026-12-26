@@ -47,13 +47,14 @@
          (pair (concat " N... 100644 100644 100644 " oid " " oid " "))
          (dir "backend/modules/專案 資料/src/main/java/com/example/feature/"))
     (encode-coding-string
-     (mapconcat (lambda (n)
-                  (let ((name (format "%sItem %05d.java\0" dir n)))
-                    (pcase (mod n 5)
-                      (0 (concat "? " name))
-                      (1 (concat "2 R." pair "R100 " name "old/" name))
-                      (_ (concat "1 .M" pair name)))))
-                (number-sequence 1 count) "")
+     (concat tf-gq-header
+             (mapconcat (lambda (n)
+                          (let ((name (format "%sItem %05d.java\0" dir n)))
+                            (pcase (mod n 5)
+                              (0 (concat "? " name))
+                              (1 (concat "2 R." pair "R100 " name "old/" name))
+                              (_ (concat "1 .M" pair name)))))
+                        (number-sequence 1 count) ""))
      'utf-8-unix)))
 
 (defun tf-git-bench--parse (data count)

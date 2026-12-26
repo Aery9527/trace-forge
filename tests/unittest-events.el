@@ -1,0 +1,20 @@
+;;; code-mereology-leaf: scripts/sd-leaf-unittest.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-test-go-events)
+
+(let ((state (traceforge-test-go-events-create)))
+  (with-temp-buffer
+    (insert-file-contents "events")
+    (traceforge-test-go-events-feed state (buffer-string)))
+  (should (eq (traceforge-test-go-events-finish state 1) 'failed))
+  (let* ((summary (traceforge-test-go-events-summary state))
+         (counts (plist-get summary :counts))
+         (groups (traceforge-test-go-events-children state)))
+    (should-not (plist-get summary :lost))
+    (should (equal (plist-get summary :package) "checks"))
+    (should (= 1 (length groups)))
+    (should (equal (plist-get (car groups) :name) "Ledger"))
+    (should (equal '("test_balance" "test_error" "test_skip")
+                   (mapcar (lambda (row) (plist-get row :label))
+                           (traceforge-test-go-events-children state "Ledger"))))
+    (dolist (key '(:pass :fail :skip)) (should (= 1 (plist-get counts key))))))

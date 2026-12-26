@@ -26,25 +26,37 @@
       (user-error "%s不是有效的 UTF-8" label))
     text))
 
-(defun traceforge-git-patch--eol (text)
-  "辨認 TEXT 的原始換行格式。"
-  (cond
-   ((not (string-search "\r" text)) (if (string-search "\n" text) 'lf 'none))
-   ((not (string-search "\n" text)) 'cr)
-   ((or (string-match-p (rx (or string-start (not "\r")) "\n") text)
-        (string-match-p (rx "\r" (or string-end (not "\n"))) text))
-    'mixed)
-   (t 'crlf)))
+(defconst traceforge-git-patch--width 32768)
 
 (defun traceforge-git-patch--count (text label)
   "核對 LABEL 的 TEXT 各行長度並回傳行數。"
-  (let ((start 0) (count 0) (len (length text)))
-    (while (< start len)
-      (let ((end (or (string-search "\n" text start) len)))
-        (when (> (- end start) 32768) (user-error "%s單行超過 32,768 字元" label))
-        (setq start (1+ end) count (1+ count))))
-    (when (> count 50000) (user-error "%s超過 50,000 行" label))
-    count))
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    ;; 每次跨過一個上限加一，再退回行首。未能前進就表示這一行過長。
+    (while (> (- (point-max) (point)) traceforge-git-patch--width)
+      (let ((start (point)))
+        (goto-char (+ start traceforge-git-patch--width 1))
+        (beginning-of-line)
+        (when (= start (point)) (user-error "%s單行超過 32,768 字元" label))))
+    (let ((count (count-lines (point-min) (point-max))))
+      (when (> count 50000) (user-error "%s超過 50,000 行" label))
+      count)))
+
+(defun traceforge-git-patch--normalize (text label)
+  "統一 TEXT 的換行，核對 LABEL 的文字大小並判別原始換行類型。"
+  (let* ((lf (string-search "\n" text))
+         (cr (string-search "\r" text))
+         (clean (if (and lf cr) (string-replace "\r\n" "\n" text) text))
+         (single (and cr (string-search "\r" clean)))
+         (value (if single (subst-char-in-string ?\r ?\n clean) clean))
+         (count (traceforge-git-patch--count value label))
+         (breaks (if (or (zerop count) (string-suffix-p "\n" value)) count (1- count)))
+         ;; 每個 CRLF 恰好縮短一個字元。若縮短的數量少於換行數，就含有單獨的換行。
+         (eol (cond ((not cr) (if lf 'lf 'none)) ((not lf) 'cr)
+                    ((= (- (length text) (length value)) breaks) 'crlf)
+                    (t 'mixed))))
+    (make-traceforge-git-side :text value :lines count :eol eol)))
 
 (defconst traceforge-git-patch--lfs
   (rx string-start "version https://" (or "git-lfs" "hawser") ".github.com/spec/v1"
@@ -54,17 +66,13 @@
   "為 LABEL 建立保留原始格式的內容，BYTES 為 nil 時表示沒有檔案。"
   (let* ((raw (if bytes (traceforge-git-patch--decode bytes label) ""))
          (bom (string-prefix-p "\ufeff" raw))
-         (text (if bom (substring raw 1) raw))
-         (eol (traceforge-git-patch--eol text)))
+         (text (if bom (substring raw 1) raw)))
     (when (string-match-p traceforge-git-patch--lfs text)
       (user-error "%s為 Git LFS 指標檔" label))
-    (when (memq eol '(crlf mixed))
-      (setq text (string-replace "\r\n" "\n" text)))
-    (when (memq eol '(cr mixed))
-      (setq text (subst-char-in-string ?\r ?\n text)))
-    (make-traceforge-git-side
-     :exists (and bytes t) :bom bom :eol eol :text text
-     :lines (traceforge-git-patch--count text label))))
+    (let ((side (traceforge-git-patch--normalize text label)))
+      (setf (traceforge-git-side-exists side) (and bytes t)
+            (traceforge-git-side-bom side) bom)
+      side)))
 
 (defun traceforge-git-patch--state (left right)
   "依 LEFT、RIGHT 決定是否需要 Git 比較。"
@@ -120,16 +128,8 @@
   (user-error "%s" traceforge-git-patch--invalid))
 
 (defun traceforge-git-patch--index (side)
-  "為 SIDE 的 UTF-8 位元組建立行首索引，最後一格是內容結尾。"
-  (let* ((text (encode-coding-string (traceforge-git-side-text side) 'utf-8-unix))
-         (count (traceforge-git-side-lines side))
-         (starts (make-vector (1+ count) 0))
-         (offset 0))
-    (dotimes (i (1- count))
-      (setq offset (1+ (string-search "\n" text offset)))
-      (aset starts (1+ i) offset))
-    (aset starts count (length text))
-    (cons text starts)))
+  "將 SIDE 按行分成 UTF-8 位元組向量，保留末行是否有換行。"
+  (vconcat (string-lines (encode-coding-string (traceforge-git-side-text side) 'utf-8-unix) nil t)))
 
 (defun traceforge-git-patch--span (index group minimum)
   "從 GROUP 讀取 INDEX 一側的起訖行，起點不得小於 MINIMUM。"
@@ -137,13 +137,9 @@
          (count (string-to-number (or (match-string (+ group 2)) "1")))
          (start (if (zerop count) number (1- number)))
          (end (+ start count)))
-    (unless (and (<= minimum start) (< end (length (cdr index))))
+    (unless (and (<= minimum start) (<= end (length index)))
       (traceforge-git-patch--reject))
     (cons start end)))
-
-(defun traceforge-git-patch--gap (index first end)
-  "取出 INDEX 從 FIRST 到 END 之前未改動的位元組。"
-  (substring (car index) (aref (cdr index) first) (aref (cdr index) end)))
 
 (defun traceforge-git-patch--consume (pattern)
   "確認目前位置符合 PATTERN 並跳過，留下比對欄位。"
@@ -151,20 +147,19 @@
   (goto-char (match-end 0)))
 
 (defun traceforge-git-patch--body (index span sign)
-  "核對 SIGN 開頭的增刪行與 INDEX 的 SPAN 範圍完全相同。"
-  (let ((text (car index)) (starts (cdr index)))
-    (cl-loop for i from (car span) below (cdr span) do
-             (let* ((end (aref starts (1+ i)))
-                    (lf (= (aref text (1- end)) ?\n))
-                    (limit (if lf (1- end) end))
-                    (next (+ (point) 1 (- limit (aref starts i)))))
-               (unless (and (eq (char-after) sign) (< next (point-max))
-                            (eq (char-after next) ?\n)
-                            (eq t (compare-strings text (aref starts i) limit
-                                                   (buffer-substring-no-properties (1+ (point)) next) 0 nil)))
-                 (traceforge-git-patch--reject))
-               (goto-char (1+ next))
-               (unless lf (traceforge-git-patch--consume traceforge-git-patch--no-lf))))))
+  "按 SPAN 範圍以 SIGN 組合預期的增刪行，整段核對 INDEX 的內容。"
+  (unless (= (car span) (cdr span))
+    (let* ((start (car span)) (end (cdr span))
+           (data (if (= (1+ start) end) (aref index start)
+                   (mapconcat #'identity (substring index start end) (char-to-string sign))))
+           (next (+ (point) 1 (length data))))
+      (unless (and (eq (char-after) sign) (<= next (point-max))
+                   (equal data (buffer-substring-no-properties (1+ (point)) next)))
+        (traceforge-git-patch--reject))
+      (goto-char next)
+      (unless (string-suffix-p "\n" data)
+        (traceforge-git-patch--consume "\n")
+        (traceforge-git-patch--consume traceforge-git-patch--no-lf)))))
 
 (defun traceforge-git-patch--blocks (left right)
   "依序核對 LEFT、RIGHT 與目前緩衝區中的所有區塊。"
@@ -178,16 +173,16 @@
              (minus (- (cdr x) (car x))) (plus (- (cdr y) (car y))))
         (unless (and (> (+ minus plus) 0)
                      (= (- (car x) a) (- (car y) b))
-                     (equal (traceforge-git-patch--gap left a (car x))
-                            (traceforge-git-patch--gap right b (car y))))
+                     (equal (substring left a (car x))
+                            (substring right b (car y))))
           (traceforge-git-patch--reject))
         (traceforge-git-patch--body left x ?-)
         (traceforge-git-patch--body right y ?+)
         (push (list (car x) minus (car y) plus) hunks)
         (setq a (cdr x) b (cdr y))))
     (unless (and hunks
-                 (equal (traceforge-git-patch--gap left a (1- (length (cdr left))))
-                        (traceforge-git-patch--gap right b (1- (length (cdr right))))))
+                 (equal (substring left a)
+                        (substring right b)))
       (traceforge-git-patch--reject))
     (nreverse hunks)))
 

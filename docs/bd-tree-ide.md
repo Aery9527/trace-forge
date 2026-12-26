@@ -80,7 +80,8 @@
     - [終端操作介面](../lisp/sd-leaf-terminal-view.md): 管理單一終端的按鍵、標題、顯示尺寸與關閉確認。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md): 在受信任專案手動開啟互動式終端，切換工具窗並管理工作階段的存續。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
-    - [版本控制](../lisp/sd-leaf-git.md) (planned): 整合 Git 變更、提交、分支與歷史。
+    - [Git 查詢](../lisp/sd-leaf-git-query.md) (planned): 非同步取得目前工作樹的變更及差異所需的原始版本。
+    - [版本控制](../lisp/sd-leaf-git.md) (planned): 在 Commit 工具窗列出變更、開啟差異及來源。後續整合提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
 - `depends`:
@@ -252,6 +253,26 @@ flowchart TB
     Tests -->|指定腳本與引數| Bridge["unittest 腳本"]
     Bridge -->|經本機執行器傳遞事件| Console["執行主控台"]
 ```
+
+## Git 變更檢視目標
+
+在受信任的本機專案手動開啟 Commit 工具窗。第一階段只讀取狀態及比較內容，不儲存編輯、不加入暫存區、不提交。為配合 IDE 的清單與差異操作，工具窗直接查詢 Windows 原生 Git。Log、Diff、Blame 仍保留 [README](../README.md) 規劃的 Magit 入口。只有工作台根目錄本身是工作樹根時才列出變更，避免列出專案外的變更。
+
+- **變更清單**　列出新增、修改、刪除、更名、未追蹤及衝突。區分暫存區與磁碟的狀態。重新整理盡量保留所選檔案，撤銷信任時取消查詢並清除結果。
+- **檢視差異**　以所選檔案的 HEAD 版本及磁碟內容左右對照。更名時使用原名稱的版本。衝突時左側改用索引第 2 階段的版本，標為 ours，缺少時留白。缺少 HEAD 版本或磁碟檔案時，對應側留白。須明示比較不含未儲存的編輯及一般暫存區內容。兩側相同但仍有暫存變更時須提示。二進位檔、過大檔案、子模組、Git LFS 指標檔、符號連結及其他重新分析點只顯示狀態。
+- **動作**　開啟來源時切回編輯區。區分找不到 Git、沒有儲存庫、工作台根與工作樹根不同、無變更及查詢失敗。根目錄不同時提示改開工作樹根。查詢停用選用的索引更新、延後抓取和檔案系統監看。儲存庫的內容過濾器仍可能執行程式，需有專案信任。
+
+本機四款產品的 Windows 預設鍵位表 `keymaps/$default.xml` 包含下列綁定。IDEA 和 GoLand 的 Windows copy 沒有覆寫表中這些動作。此處只記錄靜態鍵位，工具窗位置、焦點和情境優先順序尚未並排驗收。
+
+| 動作 | Windows 預設鍵 |
+| --- | --- |
+| ActivateCommitToolWindow | Alt+0 |
+| ActivateVersionControlToolWindow | Alt+9 |
+| Diff.ShowDiff | Ctrl+D |
+| EditSource | F4 |
+| Refresh | Ctrl+F5 |
+| NextDiff、PreviousDiff | F7、Shift+F7 |
+| Diff.NextChange、Diff.PrevChange | Alt+Shift+→、Alt+Shift+← |
 
 ## Java 測試執行目標
 

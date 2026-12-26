@@ -525,6 +525,19 @@
     (tf-git-deliver (tf-git-list))
     (should truncate-lines)))
 
+(ert-deftest tf-git-no-undo ()
+  "唯讀清單不得把過期檔名保留在復原歷史中。"
+  (tf-git
+    (tf-git-start)
+    (should (eq buffer-undo-list t))
+    (tf-git-key tf-git-refresh)
+    (tf-git-deliver (list (tf-git-row "another")))
+    (should (eq buffer-undo-list t))
+    (setq tf-git-token nil)
+    (run-hooks 'traceforge-trust-ui-session-hook)
+    (should-not (string-search "another" (buffer-string)))
+    (should (eq buffer-undo-list t))))
+
 (defun tf-git-run ()
   "在隔離的原生工作台驗證 Commit。"
   (setq vc-handled-backends nil message-log-max t)

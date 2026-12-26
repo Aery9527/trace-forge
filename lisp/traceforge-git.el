@@ -336,6 +336,7 @@
 
 (define-derived-mode traceforge-git-list-mode special-mode "Commit"
   "顯示本機 Git 變更。"
+  (buffer-disable-undo)
   (setq-local truncate-lines t cursor-type nil mode-line-format nil
               bidi-paragraph-direction 'left-to-right
               default-directory traceforge-git--root

@@ -38,10 +38,27 @@ function Test-GitResult([string]$Actual, [string]$Expected, [string]$Case) {
 }
 
 # 使用實際檔案核對完整讀取與缺檔判斷。
-function Test-GitDisk([string]$Name, [string]$Reason, [byte[]]$Bytes, [string]$Base = $project) {
+function Test-GitDisk([string]$Name, [string]$Reason, [byte[]]$Bytes) {
     $expected = if ($Reason -eq 'ok') { @('ok', [Convert]::ToBase64String($Bytes)) } else { ,@($Reason) }
-    $result = Invoke-GitReader (ConvertTo-GitInput @($Base, $Name))
+    $result = Invoke-GitReader (ConvertTo-GitInput @($project, $Name))
     Test-GitResult $result (ConvertTo-Json -InputObject $expected -Compress) "$Name $Reason"
+}
+
+# 無法建立符號連結時只略過實體驗證，仍核對合成屬性。
+function Test-GitSymbolicLink {
+    $sym = $project + 'sym'
+    try {
+        [void][IO.File]::CreateSymbolicLink($sym, "$lab/other/sibling")
+    } catch {
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 1314) { throw }
+        [Console]::WriteLine('無建立符號連結權限，只驗證合成標記。')
+    }
+    if ([IO.File]::Exists($sym)) {
+        try {
+            Test-GitDisk sym link
+            Test-GitResult (Read-GitFile $sym.Replace('/', '\')) '["changed"]' '初檢後改為符號連結'
+        } finally { [IO.File]::Delete($sym) }
+    }
 }
 
 # 與 tests/git-query.el 的 tf-gq-disk-paths 使用相同的名稱。
@@ -66,10 +83,10 @@ foreach ($sample in @(
     @(0x400, 0xA000000Cu, 'x', 'link'), @(0x400, 0x9000001Au, 'x', 'link'), @(0, 0, 'long.txt', 'short')
 )) {
     $entry = [pscustomobject]@{ flags = $sample[0]; tag = $sample[1]; name = $sample[2] }
-    Test-GitResult (Get-GitEntryProblem $entry 'x' $true $false) $sample[3] "屬性 $($sample[0])"
+    Test-GitResult (Get-GitEntryProblem $entry 'x' file) $sample[3] "屬性 $($sample[0])"
 }
 $entry = [pscustomobject]@{ flags = 0x410; tag = 0x9000001Au; name = 'x' }
-Test-GitResult (Get-GitEntryProblem $entry 'x' $false $false) '' '非改指目錄'
+Test-GitResult (Get-GitEntryProblem $entry 'x' directory) '' '非改指目錄'
 
 # 建立唯一測試目錄，檔案和連結目標都放在這個目錄內。
 $lab = [IO.Directory]::CreateTempSubdirectory('TF-Disk-').FullName
@@ -97,8 +114,8 @@ try {
     Test-GitDisk absent/child missing
     Test-GitDisk empty/child missing
     Test-GitDisk 長路徑 missing
-    Test-GitDisk x root -Base ($project + 'absent/')
-    Test-GitDisk x type -Base ($project + 'empty/')
+    Test-GitResult (Invoke-GitReader (ConvertTo-GitInput @(($project + 'absent/'), 'x'))) '["root"]' 'x root'
+    Test-GitResult (Invoke-GitReader (ConvertTo-GitInput @(($project + 'empty/'), 'x'))) '["type"]' 'x type'
 
     [void][IO.Directory]::CreateDirectory("$lab/other")
     [IO.File]::WriteAllBytes("$lab/other/sibling", $bytes)
@@ -114,19 +131,7 @@ try {
         Test-GitDisk junction link
         Test-GitResult (Read-GitFile "$link/sibling".Replace('/', '\')) '["changed"]' '初檢後改為接合點'
     } finally { [IO.Directory]::Delete($link) }
-    $sym = $project + 'sym'
-    try {
-        [void][IO.File]::CreateSymbolicLink($sym, "$lab/other/sibling")
-    } catch {
-        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 1314) { throw }
-        [Console]::WriteLine('無建立符號連結權限，只驗證合成標記。')
-    }
-    if ([IO.File]::Exists($sym)) {
-        try {
-            Test-GitDisk sym link
-            Test-GitResult (Read-GitFile $sym.Replace('/', '\')) '["changed"]' '初檢後改為符號連結'
-        } finally { [IO.File]::Delete($sym) }
-    }
+    Test-GitSymbolicLink
 
     $alias = [WorkspacePath]::Read($file).alt
     if ($alias) { Test-GitDisk $alias short }

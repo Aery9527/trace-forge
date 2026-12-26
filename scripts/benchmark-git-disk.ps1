@@ -71,10 +71,10 @@ function Invoke-DiskSample($Case, [bool]$Detail, [string]$Script = $reader) {
         if ($Detail) {
             $header, $reply = $reply -split '\r?\n', 2
             $ticks = [long[]]$header.Split(',')
-            if ($ticks.Length -ne 7) { throw '拆測欄位錯誤' }
         }
         if (!$Case.expected.Equals($reply, [StringComparison]::Ordinal)) { throw "輸出不符 $($Case.label)" }
         if (!$Detail) { return [pscustomobject]@{ total = $total } }
+        if ($ticks.Length -ne 7) { throw '拆測欄位錯誤' }
         $ms = 1000.0 / [Diagnostics.Stopwatch]::Frequency
         return [pscustomobject]@{
             startup = ($ticks[0] - $start) * $ms
@@ -86,36 +86,37 @@ function Invoke-DiskSample($Case, [bool]$Detail, [string]$Script = $reader) {
     } finally { $process.Dispose() }
 }
 
-# 每組前兩次皆為暖機，正式二十次的第十九筆為 P95。
+# 同一案例交錯執行兩個版本，單獨量測時只收本版資料。
+function Add-DiskPair($Group, [bool]$Detail, [bool]$OldFirst) {
+    $case = $Group.case
+    if ($Group.compare -and $OldFirst) { $Group.old += Invoke-DiskSample $case $false $BaselineReader }
+    $Group.current += Invoke-DiskSample $case $Detail
+    if ($Group.compare -and !$OldFirst) { $Group.old += Invoke-DiskSample $case $false $BaselineReader }
+}
+
+# 前兩次皆為暖機，正式二十次的第十九筆為 P95。
+function Write-DiskRow([string]$Label, $Rows, [string]$Key) {
+    $field = if ($Key -eq 'baseline') { 'total' } else { $Key }
+    $sorted = $Rows[2..21].$field | Sort-Object
+    '{0} {1} {2:F3} {3:F3} {4:F3} {5:F3}' -f $Label, $Key, $Rows[0].$field, $Rows[1].$field,
+        $sorted[18], $sorted[19]
+}
+
+# 每輪交換案例與版本順序。
 function Measure-DiskGroup($Cases, [bool]$Detail) {
-    $samples = @{}
-    $compare = !$Detail -and $BaselineReader
-    $old = @{}
-    foreach ($case in $Cases) {
-        $samples[$case.label] = @()
-        $old[$case.label] = @()
+    $groups = foreach ($case in $Cases) {
+        [pscustomobject]@{ case = $case; compare = !$Detail -and $BaselineReader; old = @(); current = @() }
     }
     for ($round = 1; $round -le 22; ++$round) {
-        $order = if ($round % 2) { 0..3 } else { 3..0 }
-        foreach ($i in $order) {
-            $case = $Cases[$i]
-            if ($compare -and $round % 2) { $old[$case.label] += Invoke-DiskSample $case $false $BaselineReader }
-            $samples[$case.label] += Invoke-DiskSample $case $Detail
-            if ($compare -and !($round % 2)) { $old[$case.label] += Invoke-DiskSample $case $false $BaselineReader }
-        }
+        $forward = [bool]($round % 2)
+        $order = if ($forward) { 0..3 } else { 3..0 }
+        foreach ($i in $order) { Add-DiskPair $groups[$i] $Detail $forward }
     }
-    foreach ($case in $Cases) {
-        if ($compare) {
-            $rows = $old[$case.label]
-            $sorted = $rows[2..21].total | Sort-Object
-            '{0} baseline {1:F3} {2:F3} {3:F3} {4:F3}' -f $case.label, $rows[0].total, $rows[1].total,
-                $sorted[18], $sorted[19]
-        }
-        $rows = $samples[$case.label]
-        foreach ($key in $rows[0].PSObject.Properties.Name) {
-            $sorted = $rows[2..21].$key | Sort-Object
-            '{0} {1} {2:F3} {3:F3} {4:F3} {5:F3}' -f $case.label, $key, $rows[0].$key, $rows[1].$key,
-                $sorted[18], $sorted[19]
+    foreach ($group in $groups) {
+        $label = $group.case.label
+        if ($group.compare) { Write-DiskRow $label $group.old baseline }
+        foreach ($key in $group.current[0].PSObject.Properties.Name) {
+            Write-DiskRow $label $group.current $key
         }
     }
 }

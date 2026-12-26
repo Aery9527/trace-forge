@@ -13,31 +13,26 @@ function Test-GitFileName([string]$Base, [string]$Name) {
 }
 
 # 專案內的一般檔案與目錄互換時，原檔案已不存在。根目錄本身須另行報錯。
-function Get-GitEntryProblem($Entry, [string]$Name, [bool]$Last, [bool]$InRoot) {
+function Get-GitEntryProblem($Entry, [string]$Name, [ValidateSet('root', 'directory', 'file')][string]$Kind) {
     $problem = Get-EntryProblem $Entry $Name
-    if ($problem -eq 'missing' -and $InRoot) { return 'root' }
+    if ($problem -eq 'missing' -and $Kind -eq 'root') { return 'root' }
     if ($problem) { return $problem }
-    if ($Last -and ($Entry.flags -band [IO.FileAttributes]::ReparsePoint)) { return 'link' }
+    if ($Kind -eq 'file' -and ($Entry.flags -band [IO.FileAttributes]::ReparsePoint)) { return 'link' }
     if (Test-EntryOffline $Entry.flags) { return 'offline' }
-    if ([bool]($Entry.flags -band [IO.FileAttributes]::Directory) -eq $Last) {
-        if ($InRoot) { return 'type' }
+    if ([bool]($Entry.flags -band [IO.FileAttributes]::Directory) -eq ($Kind -eq 'file')) {
+        if ($Kind -eq 'root') { return 'type' }
         return 'missing'
     }
     return $null
 }
 
-# 以同一個控制代碼辨認最終位置並讀取內容。
-function Initialize-GitDisk {
-    # 指定模組以縮短命令查找時間，兩組介面只編譯一次。
-    $source = Get-WorkspacePathSource
-    Microsoft.PowerShell.Utility\Add-Type -TypeDefinition ($source + @'
+# 回傳讀取介面的原始碼，與路徑查詢一併編譯。
+function Get-GitDiskSource {
+@'
 
 namespace TraceForge {
-using System;
 using System.IO;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
-using System.Runtime.InteropServices;
 
 public static class GitDisk {
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
@@ -81,7 +76,12 @@ public static class GitDisk {
 }
 }
 '@
-    )
+}
+
+# 指定模組以縮短命令查找時間。
+function Initialize-GitDisk {
+    $source = (Get-WorkspacePathSource) + (Get-GitDiskSource)
+    Microsoft.PowerShell.Utility\Add-Type -TypeDefinition $source
 }
 
 # 初檢與開啟之間可能發生替換，必須核對實際開啟的檔案。
@@ -125,7 +125,8 @@ function Get-GitDiskResult([string]$Base, [string]$Name) {
     for ($i = 1; $i -lt $parts.Length; $i++) {
         $path += '\' + $parts[$i]
         $entry = [WorkspacePath]::Read($path)
-        $issue = Get-GitEntryProblem $entry $parts[$i] ($i -eq $parts.Length - 1) ($i -lt $rootLength)
+        $kind = if ($i -lt $rootLength) { 'root' } elseif ($i -eq $parts.Length - 1) { 'file' } else { 'directory' }
+        $issue = Get-GitEntryProblem $entry $parts[$i] $kind
         if ($issue) { return '["' + $issue + '"]' }
     }
     return Read-GitFile $path

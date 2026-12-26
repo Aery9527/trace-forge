@@ -146,6 +146,33 @@
       (should (= (point) 5))
       (should (= (point-min) 5)))))
 
+(ert-deftest tf-pr-edit-source ()
+  "清單使用改綁後的來源動作，空白頁不移交焦點。"
+  (tf-pr
+    (let ((id "EditSource") (key "<f8>"))
+      (tf-pr-report nil)
+      (tf-pr-open)
+      (should (functionp traceforge-actions-edit-source-function))
+      (traceforge-actions-execute id)
+      (should (equal "目前沒有可開啟的來源" (current-message)))
+      (should-not (eq editor (selected-window)))
+      (traceforge-workbench-focus)
+      (tf-pr-report tf-pr-rows)
+      (tf-pr-open)
+      (traceforge-actions-copy "問題來源")
+      (traceforge-actions-bind id (list key))
+      (should-not (local-key-binding [f4]))
+      (should (eq (key-binding [f4]) #'ignore))
+      (execute-kbd-macro (kbd key))
+      (should (eq editor (selected-window)))
+      (should (= (point) 4))
+      (tf-pr-open)
+      (traceforge-actions-bind id nil)
+      (should-not (traceforge-actions-find key))
+      (should-not (local-key-binding [f4]))
+      (execute-kbd-macro [return])
+      (should (eq editor (selected-window))))))
+
 (ert-deftest tf-pr-navigation ()
   "診斷前插入一行後，Enter 和 F4 前往最新位置，返回一次即回原位。"
   (tf-pr

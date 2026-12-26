@@ -326,7 +326,8 @@
   "要求呼叫端開啟已選取的測試。"
   (interactive)
   (when-let* ((view traceforge-tests--view) (name (traceforge-ts-selected view)))
-    (traceforge-tests--send view (list 'source name))))
+    (traceforge-tests--send view (list 'source name))
+    t))
 
 (defun traceforge-tests--copy ()
   "複製選取的測試全名或輸出反白中的純文字。"
@@ -423,18 +424,24 @@
                     (lambda () (interactive) (traceforge-tests--send view 'close)))
         (use-local-map map)))))
 
+(defun traceforge-tests--release-pane (buffer)
+  "解除 BUFFER 的本機操作和通知。"
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (remove-hook 'kill-buffer-hook #'traceforge-tests--detach t)
+      (remove-hook 'change-major-mode-hook #'traceforge-tests--detach t)
+      (when (eq traceforge-actions-edit-source-function #'traceforge-tests--source)
+        (kill-local-variable 'traceforge-actions-edit-source-function))
+      (setq-local traceforge-tests--view nil header-line-format nil tab-line-format nil)
+      (use-local-map nil))))
+
 (defun traceforge-tests--detach ()
   "一次解除兩個窗格的操作和監聽。"
   (when-let* ((view traceforge-tests--view))
     (setf (traceforge-ts-notify view) nil)
     (remove-hook 'traceforge-actions-keymap-hook (traceforge-ts-listener view))
-    (dolist (b (list (traceforge-ts-left view) (traceforge-ts-right view)))
-      (when (buffer-live-p b)
-        (with-current-buffer b
-          (remove-hook 'kill-buffer-hook #'traceforge-tests--detach t)
-          (remove-hook 'change-major-mode-hook #'traceforge-tests--detach t)
-          (setq-local traceforge-tests--view nil header-line-format nil tab-line-format nil)
-          (use-local-map nil))))))
+    (traceforge-tests--release-pane (traceforge-ts-left view))
+    (traceforge-tests--release-pane (traceforge-ts-right view))))
 
 (defun traceforge-tests--init (buffer view)
   "將 BUFFER 設為 VIEW 專用的唯讀窗格。"
@@ -443,7 +450,8 @@
     (buffer-disable-undo)
     (face-remap-add-relative 'tab-line '(:family "Segoe UI" :height 102))
     (when (eq buffer (traceforge-ts-left view))
-      (setq-local cursor-type nil line-spacing 5)
+      (setq-local cursor-type nil line-spacing 5
+                  traceforge-actions-edit-source-function #'traceforge-tests--source)
       (face-remap-add-relative 'default '(:family "Segoe UI" :height 105)))
     (add-hook 'kill-buffer-hook #'traceforge-tests--detach nil t)
     (add-hook 'change-major-mode-hook #'traceforge-tests--detach nil t)

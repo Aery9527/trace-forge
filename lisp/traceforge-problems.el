@@ -228,6 +228,12 @@
       (deactivate-mark)
       (run-hooks 'traceforge-workbench-move-hook))))
 
+(defun traceforge-problems--edit-source ()
+  "只在選取診斷列時定位，過期診斷仍由跳轉命令提示。"
+  (when (get-text-property (line-beginning-position) 'tf-problem)
+    (traceforge-problems--jump)
+    t))
+
 (defun traceforge-problems--click (event)
   "只接受清單內的 EVENT，空白處不定位。"
   (interactive "e")
@@ -257,7 +263,7 @@
   "依複製按鍵 KEYS 建立本地清單操作。"
   (let ((map (define-keymap
                "<escape>" #'traceforge-workbench-focus
-               "<return>" #'traceforge-problems--jump "<f4>" #'traceforge-problems--jump
+               "<return>" #'traceforge-problems--jump
                "<down>" (lambda () (interactive) (traceforge-problems--move 1))
                "<up>" (lambda () (interactive) (traceforge-problems--move -1))
                "<next>" (lambda () (interactive) (traceforge-problems--move (traceforge-problems--page)))
@@ -294,6 +300,7 @@
   (with-current-buffer traceforge-problems--panel
     (flymake-diagnostics-buffer-mode)
     (setq-local revert-buffer-function #'traceforge-problems--schedule
+                traceforge-actions-edit-source-function #'traceforge-problems--edit-source
                 traceforge-problems--keys 'initial
                 hl-line-sticky-flag t truncate-lines t cursor-type nil
                 header-line-format nil mode-line-format nil)

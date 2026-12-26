@@ -533,6 +533,19 @@
           (with-current-buffer origin (traceforge-actions-suspend nil)))
         (traceforge-actions-unregister tf-search-plugin)))))
 
+(ert-deftest tf-search-edit-source ()
+  "從 Project 搜尋開啟來源時，以原窗格的選取為準。"
+  (tf-search
+    (tf-search-key "M-1")
+    (goto-char (point-min))
+    (search-forward tf-search-main)
+    (tf-search-key tf-search-actions)
+    (tf-search-write "Jump to Source")
+    (should (string-search "F4" (tf-search-screen)))
+    (tf-search-key tf-search-enter)
+    (should (eq (selected-window) (traceforge-workbench-editor-window)))
+    (should (eq file (current-buffer)))))
+
 (ert-deftest tf-search-action-plugin ()
   "動作搜尋可經外掛識別碼找出命令並在來源執行。"
   (tf-search

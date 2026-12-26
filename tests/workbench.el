@@ -624,6 +624,35 @@
     (should (equal buffer-file-name other))
     (should (equal (buffer-string) "乙"))))
 
+(ert-deftest tf-workbench-edit-source ()
+  "F4 只開啟檔案。其他位置提示無來源，停用後恢復原鍵位。"
+  (let ((id "EditSource") (key "<f4>") (hint "目前沒有可開啟的來源"))
+    (tf-workspace nil
+      (should (eq 'global (cdr (assoc id (traceforge-actions-catalog)))))
+      (should (equal (list key) (traceforge-actions-keys id)))
+      (tf-wb-key "<down>")
+      (let ((tree (buffer-string)) (pos (point)) (origin (selected-window)))
+        (tf-wb-key key)
+        (should (equal hint (current-message)))
+        (should (eq origin (selected-window)))
+        (should (equal tree (buffer-string)))
+        (should (= pos (point))))
+      (tf-wb-key "<right>")
+      (tf-wb-key "<down>")
+      (message nil)
+      (tf-wb-key key)
+      (should (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should (equal buffer-file-name other))
+      (should-not (equal hint (current-message)))
+      (let ((pos (point)) (origin (selected-window)))
+        (traceforge-actions-execute id)
+        (should (equal hint (current-message)))
+        (should (eq origin (selected-window)))
+        (should (= pos (point))))
+      (traceforge-workbench-stop)
+      (should-not (assoc id (traceforge-actions-catalog)))
+      (should-not (traceforge-actions-find key)))))
+
 (ert-deftest tf-workbench-selected-directory ()
   "根、子目錄與兩個同名檔案依自己的節點決定目錄，查詢不開檔或展開。"
   (tf-workspace nil

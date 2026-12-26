@@ -600,6 +600,15 @@
   (dolist (id '("Back" "Forward"))
     (should (equal (traceforge-actions-name id) id))))
 
+(ert-deftest tf-actions-edit-source ()
+  "來源函式隨緩衝區切換，未提供時為 nil。"
+  (should (equal "Jump to Source" (traceforge-actions-name "EditSource")))
+  (with-temp-buffer
+    (should-not traceforge-actions-edit-source-function)
+    (setq traceforge-actions-edit-source-function #'ignore)
+    (with-temp-buffer (should-not traceforge-actions-edit-source-function))
+    (should (eq traceforge-actions-edit-source-function #'ignore))))
+
 (ert-deftest tf-actions-label-find-in-path ()
   "跨檔尋找動作沿用 Windows 版名稱和快捷鍵標籤。"
   (should (equal (traceforge-actions-name "FindInPath") "Find in Files…"))

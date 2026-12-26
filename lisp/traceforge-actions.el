@@ -22,6 +22,8 @@
   "目前鍵位方案名稱。")
 (defvar traceforge-actions--copies nil "本工作階段內建立的方案。")
 (defvar traceforge-actions--registry nil "已註冊動作的識別碼、命令、情境及預設鍵。")
+(defvar-local traceforge-actions-edit-source-function nil
+  "開啟目前選取的來源。無參數，已處理時回傳非 nil，沒有來源時回傳 nil。")
 (defvar traceforge-actions-keymap-hook nil "動作鍵位表更新後執行的無參數函式。")
 (defvar traceforge-actions--maps nil "目前方案的編輯區與全域鍵位表。")
 (defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
@@ -55,6 +57,7 @@
     ("ActivateRunToolWindow" . "Run Tool Window")
     ("RunClass" . "Run Current File")
     ("RerunTests" . "Rerun Tests")
+    ("EditSource" . "Jump to Source")
     ;; IDEA 的動作識別碼使用單一 r 的 Occurence，顯示文字則使用 Occurrence。
     ("PreviousOccurence" . "Previous Occurrence")
     ("NextOccurence" . "Next Occurrence")

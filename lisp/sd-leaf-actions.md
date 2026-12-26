@@ -36,6 +36,8 @@ flowchart LR
 匯入時不可覆寫內建方案、註冊命令或執行程式碼。檢查整份資料、重複的方案與動作、按鍵格式及所有已註冊動作的衝突。保留尚未註冊的動作設定，註冊時再檢查衝突。失敗時維持所有方案和目前按鍵不變。
 一般檔案編輯區的動作優先於全域動作。工具視窗仍能使用全域動作。小緩衝區保留原有輸入方式。對話框可在自己的緩衝區暫停全域與編輯快捷鍵。
 
+`EditSource` 顯示為 `Jump to Source`。`traceforge-actions-edit-source-function` 是各緩衝區獨立的無參數函式，預設為 nil。提供者依該緩衝區的選取開啟來源，已處理時回傳非 nil，沒有目標時回傳 nil。定位錯誤直接傳出。
+
 `traceforge-actions-suspend` 只影響目前緩衝區。傳入 `t` 暫停兩種動作和鍵位，`nil` 恢復原情境。`keys` 讓出全域及編輯鍵位給緩衝區，選單與動作搜尋仍可按識別碼查詢與執行全域動作，編輯動作不可用。例如終端可自行處理 Ctrl+C，同時經由動作搜尋開啟其他工具窗。小緩衝區一律不開放動作。切換快捷鍵模式不改變上述狀態，仍保留啟用時的 Windows 關窗鍵。其他值報錯並保留原狀態。
 
 提供動作名稱與 Windows 快捷鍵標籤。以動作識別碼查詢顯示名稱，尚無對照時沿用識別碼。`ActivateProblemsViewToolWindow` 顯示為 `Problems`，`ActivateTerminalToolWindow` 顯示為 `Terminal`，`RunClass` 顯示為 `Run Current File`，`RerunTests` 顯示為 `Rerun Tests`。為區分執行與切換窗格，`ActivateRunToolWindow` 在搜尋及鍵位設定顯示為 `Run Tool Window`，與 IDE 的 `Run` 不同。`CodeCompletion` 顯示為 `Basic`，`RenameElement` 顯示為 `Rename…`，`ShowIntentionActions` 顯示為 `Show Context Actions`，`ReformatCode` 顯示為 `Reformat Code`，`OptimizeImports` 顯示為 `Optimize Imports`。`QuickJavaDoc` 與 `ParameterInfo` 分別顯示為 `Quick Documentation` 與 `Parameter Info`。`GotoDeclaration` 顯示為 `Go to Declaration or Usages`，`GotoImplementation` 顯示為 `Go to Implementation(s)`，`GotoTypeDeclaration` 顯示為 `Go to Type Declaration`，`ShowUsages` 顯示為 `Show Usages`，`FindUsages` 顯示為 `Find Usages`。`GotoNextError`、`GotoPreviousError` 和 `ShowErrorDescription` 分別顯示為 `Next Highlighted Error`、`Previous Highlighted Error` 和 `Error Description`。`Back` 和 `Forward` 沿用識別碼。`Maven.SyncIncrementally` 顯示為 `Sync All Maven Projects`，`Maven.Reimport` 顯示為 `Reload All Maven Projects`。可顯示組合鍵、連續鍵、滑鼠按鍵及單一標點。大寫英文字母依 Emacs 實際事件補上 Shift，已標示時不重複。標點不推測鍵盤位置。Insert、Delete、Backspace、Escape、方向鍵及數字鍵盤除號等常用鍵沿用 IDEA Windows 名稱。回傳文字可獨立修改。格式化不要求已註冊或已綁定，拒絕空白識別碼及不符合 Emacs 鍵位語法的輸入。

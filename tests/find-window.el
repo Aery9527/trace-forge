@@ -895,6 +895,38 @@
       (should (eq editor (current-buffer)))
       (should (= 3 (point))))))
 
+(ert-deftest tf-find-window-edit-source ()
+  "來源動作遵循改鍵和解除，沒有來源的節點不摺疊。"
+  (tf-fw-search
+    (let ((id "EditSource") (key "<f8>"))
+      (tf-fw-show)
+      (should (functionp traceforge-actions-edit-source-function))
+      (traceforge-actions-copy tf-fw-profile)
+      (traceforge-actions-bind id (list key))
+      (should-not (local-key-binding [f4]))
+      (should (eq (key-binding [f4]) #'ignore))
+      (tf-fw-key tf-fw-down)
+      (tf-fw-key key)
+      (should (eq editor (current-buffer)))
+      (should (= 4 (line-number-at-pos)))
+      (tf-fw-key)
+      (tf-fw-key tf-fw-left)
+      (should (string-search tf-fw-main (tf-fw-line)))
+      (traceforge-actions-bind id nil)
+      (should-not (local-key-binding [f4]))
+      (should-not (traceforge-actions-find key))
+      (traceforge-actions-execute id)
+      (should (eq editor (current-buffer)))
+      (tf-fw-key)
+      (tf-fw-key tf-fw-home)
+      (let ((pos (point)) (next (save-excursion (forward-line) (point))))
+        (should-not (invisible-p next))
+        (traceforge-actions-execute id)
+        (should (equal "目前沒有可開啟的來源" (current-message)))
+        (should (eq (current-buffer) traceforge-find-window--tree))
+        (should (= pos (point)))
+        (should-not (invisible-p next))))))
+
 (ert-deftest tf-find-window-result-stale ()
   "未儲存內容與來源不符時拒絕舊位置，不離開樹。"
   (tf-fw-search

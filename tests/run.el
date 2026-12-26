@@ -2371,6 +2371,20 @@
         (should (looking-at (concat "func " tf-rt-source))))
       (should (equal pair (tf-rt-panes))))))
 
+(ert-deftest tf-rx-tests-edit-source ()
+  "測試樹的根沒有來源，跳轉成功時不提示來源缺失。"
+  (tf-rt-with 'trusted
+    (let ((pair (tf-rt-selected)) (hint "目前沒有可開啟的來源") (id "EditSource"))
+      (execute-kbd-macro [home])
+      (traceforge-actions-execute id)
+      (should (equal hint (current-message)))
+      (should (eq (current-buffer) (car pair)))
+      (execute-kbd-macro [end])
+      (message nil)
+      (traceforge-actions-execute id)
+      (should (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should-not (equal hint (current-message))))))
+
 (ert-deftest tf-rx-tests-source ()
   (tf-rt-with 'trusted
     (let* ((pair (tf-rt-selected)) (pos (point)) moved

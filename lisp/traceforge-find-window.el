@@ -776,17 +776,21 @@
     (if (traceforge-find-window--collapsed (point)) (traceforge-find-window--fold) (forward-line 1))
     (traceforge-find-window--select)))
 
+(defun traceforge-find-window--edit-source ()
+  "跳到選取的命中列或聚焦檔案，其他節點沒有來源。"
+  (let ((data (get-text-property traceforge-find-window--choice 'traceforge-find-window-data)))
+    (cond
+     ((traceforge-text-row-p data) (traceforge-find-window--visit data) t)
+     ((stringp data) (traceforge-workbench-open data) t))))
+
 (defun traceforge-find-window--open ()
   "跳到命中列、聚焦檔案或切換節點。"
   (interactive)
-  (let ((data (get-text-property traceforge-find-window--choice 'traceforge-find-window-data)))
-    (cond
-     ((traceforge-text-row-p data) (traceforge-find-window--visit data))
-     ((stringp data) (traceforge-workbench-open data))
-     ((get-text-property traceforge-find-window--choice 'traceforge-find-window-branch)
-      (goto-char traceforge-find-window--choice)
-      (traceforge-find-window--fold)
-      (traceforge-find-window--select)))))
+  (when (and (not (traceforge-find-window--edit-source))
+             (get-text-property traceforge-find-window--choice 'traceforge-find-window-branch))
+    (goto-char traceforge-find-window--choice)
+    (traceforge-find-window--fold)
+    (traceforge-find-window--select)))
 
 (defvar-local traceforge-find-window--clicked nil "同一棵樹內可構成雙擊的第一擊列首。")
 
@@ -826,6 +830,7 @@
 
 (defun traceforge-find-window--bind-tree ()
   "為結果樹設定巡覽、開檔與滑鼠操作。"
+  (setq-local traceforge-actions-edit-source-function #'traceforge-find-window--edit-source)
   (local-set-key [header-line down-mouse-1] #'ignore)
   (local-set-key [header-line mouse-1] #'ignore)
   (local-set-key [up] (lambda () (interactive) (traceforge-find-window--step -1)))
@@ -838,7 +843,6 @@
   (local-set-key [right] #'traceforge-find-window--right)
   (local-set-key [return] #'traceforge-find-window--open)
   (local-set-key (kbd "RET") #'traceforge-find-window--open)
-  (local-set-key [f4] #'traceforge-find-window--open)
   (local-set-key [down-mouse-1] #'ignore)
   (local-set-key [mouse-1] #'traceforge-find-window--click)
   (local-set-key [drag-mouse-1] #'traceforge-find-window--click)

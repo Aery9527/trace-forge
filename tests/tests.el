@@ -332,6 +332,22 @@
     (traceforge-tests-next-failure tf-ts-left)
     (should (equal tf-ts-notes (list (list 'source tf-ts-b))))))
 
+(ert-deftest tf-ts-edit-source ()
+  "只有左側選到測試時提供來源，右側釋放後也不再提供。"
+  (tf-ts
+    (tf-ts-failures)
+    (tf-ts-attach)
+    (should (functionp traceforge-actions-edit-source-function))
+    (with-current-buffer tf-ts-right (should-not traceforge-actions-edit-source-function))
+    (execute-kbd-macro [home])
+    (should-not (funcall traceforge-actions-edit-source-function))
+    (should-not tf-ts-notes)
+    (execute-kbd-macro [end])
+    (should (eq t (funcall traceforge-actions-edit-source-function)))
+    (should (equal tf-ts-notes (list (list 'source tf-ts-b))))
+    (kill-buffer tf-ts-right)
+    (with-current-buffer tf-ts-left (should-not traceforge-actions-edit-source-function))))
+
 (ert-deftest tf-ts-keys ()
   (tf-ts
     (tf-ts-item tf-ts-run tf-ts-a)

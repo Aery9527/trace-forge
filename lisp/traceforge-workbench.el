@@ -184,6 +184,13 @@
   (goto-char (widget-get icon :from))
   (traceforge-workbench--toggle (widget-get icon :node)))
 
+(defun traceforge-workbench--project-source ()
+  "開啟 Project 選取的檔案，目錄沒有來源。"
+  (when-let* ((node (traceforge-workbench--node))
+              ((not (widget-get node :folder))))
+    (traceforge-workbench-open (widget-get node :path))
+    t))
+
 (defun traceforge-workbench-visit ()
   "切換選取目錄的展開狀態或開啟選取的檔案。"
   (interactive)
@@ -339,6 +346,7 @@
   "用方向鍵瀏覽專案，以 Enter 或雙擊開啟項目。"
   (traceforge-workbench--protect-tool)
   (setq-local default-directory traceforge-workbench--root
+              traceforge-actions-edit-source-function #'traceforge-workbench--project-source
               cursor-type nil mode-line-format nil truncate-lines t
               tree-widget-image-enable nil line-spacing (traceforge-workbench--px 5)
               header-line-format (list (traceforge-workbench--space 12 42) "Project  ▾"))
@@ -1318,10 +1326,18 @@
       (local-set-key [down-mouse-1] #'ignore))
     window))
 
+(defun traceforge-workbench-edit-source ()
+  "在目前窗格開啟選取項目的來源。"
+  (interactive)
+  (unless (and traceforge-actions-edit-source-function
+               (funcall traceforge-actions-edit-source-function))
+    (message "目前沒有可開啟的來源")))
+
 (defconst traceforge-workbench--commands
   '(("ActivateProjectToolWindow" traceforge-workbench-project "M-1")
     ("HideActiveWindow" traceforge-workbench-hide "S-<escape>")
     ("CloseContent" traceforge-workbench-close "C-<f4>")
+    ("EditSource" traceforge-workbench-edit-source "<f4>")
     ("NextTab" traceforge-workbench-next "M-<right>")
     ("PreviousTab" traceforge-workbench-previous "M-<left>")
     ("MainMenuButton.ShowMenu" traceforge-workbench-menu "M-\\"))

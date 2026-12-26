@@ -183,6 +183,16 @@
       (execute-kbd-macro [S-f10 C-S-f10 C-f2 C-f5])
       (should (equal (tf-ts-input) "\e4\e[21;2~\e[21;6~\e[1;5Q\e[15;5~")))))
 
+(ert-deftest tf-tv-edit-source ()
+  "終端接收 F4，不呼叫全域開啟來源動作。"
+  (tf-tv-with 'wire
+    (traceforge-actions-register "EditSource" (lambda () (interactive) (ert-fail "誤開來源"))
+                                 '(:keys ("<f4>")))
+    (tf-tv-open)
+    (setq tf-ts-sends nil)
+    (execute-kbd-macro [f4])
+    (should (equal (tf-ts-input) "\eOS"))))
+
 (ert-deftest tf-tv-keys ()
   (tf-tv-with 'wire
     (tf-tv-check-kept)

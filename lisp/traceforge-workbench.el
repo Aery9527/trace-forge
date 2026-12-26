@@ -1194,7 +1194,8 @@
 
 (defun traceforge-workbench--left-killed ()
   "主內容消失時收合整組，附加內容消失時只移除下窗格。"
-  (when-let* ((stack traceforge-workbench--stack))
+  (when-let* ((stack traceforge-workbench--stack)
+              ((memq (current-buffer) (list (traceforge-wb-stack-main stack) (traceforge-wb-stack-lower stack)))))
     (save-current-buffer
       (if (or (eq (current-buffer) (traceforge-wb-stack-main stack))
               (not (window-live-p traceforge-workbench--extension)))

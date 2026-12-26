@@ -4742,6 +4742,30 @@
       (should (eq preview (current-buffer)))
       (should-not (window-live-p lower)))))
 
+(ert-deftest tf-workbench-left-stack-clone ()
+  "刪除內容的間接複本不應移除任何工具窗格。"
+  (tf-wb-left
+    (tf-wb-register-left)
+    (let* ((lower (tf-wb-stacked pane main))
+           (top (selected-window)))
+      (dolist (buffer (list main pane))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t)) (insert "內容"))))
+      (select-window lower)
+      (dolist (buffer (list main pane))
+        (with-current-buffer buffer
+          (should (kill-buffer (clone-indirect-buffer nil nil))))
+        (should (eq lower (selected-window)))
+        (should (eq lower (get-buffer-window main)))
+        (should (eq top (get-buffer-window pane)))
+        (dolist (original (list pane main))
+          (should (equal "內容" (with-current-buffer original (buffer-string))))))
+      (kill-buffer main)
+      (should (eq top (selected-window)))
+      (should-not (window-live-p lower))
+      (kill-buffer pane)
+      (should-not (window-live-p top)))))
+
 (ert-deftest tf-workbench-left-stack-kill ()
   (tf-wb-left
     (tf-wb-register-left)

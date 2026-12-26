@@ -330,6 +330,11 @@
   "結束 Emacs 前停止查詢，所有仍被占用的目錄共享三次等待。"
   (let ((inhibit-quit t))
     (traceforge-git-query-cancel traceforge-git-query--current)
+    (traceforge-git-query-flush)))
+
+(defun traceforge-git-query-flush ()
+  "僅供退出 Emacs 時同步清理所有仍在等待重試的暫存目錄。"
+  (let ((inhibit-quit t))
     (let ((files (mapcar #'car traceforge-git-query--pending)))
       (mapc #'cancel-timer (mapcar #'cdr traceforge-git-query--pending))
       (setq traceforge-git-query--pending nil)

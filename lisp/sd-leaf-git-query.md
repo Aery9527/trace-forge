@@ -54,7 +54,7 @@ flowchart TB
 - 預約期間只接受以該物件為第三個參數的 `traceforge-git-query-status`。一次只能查詢一份清單。不接受無識別物件、已失效或其他預約的查詢，亦不接受比較與版本查詢。拒絕新要求時不打斷原查詢。
 - 預約查詢啟動後若信任失效，立即停止或在交付前攔下，僅通知一次失去信任，不交付清單或 HEAD。呼叫端主動取消時仍不通知。
 - 清單完成、失敗與取消都保留預約，讓持有者能進行下一步。`traceforge-git-query-release` 只在識別物件相同且沒有查詢進行時釋放預約並回傳 t。其他情況回傳 nil。持有者負責在收尾時釋放，可在完成函式內釋放。
-- 提交流程可共用 `traceforge-git-query-authorize` 核對根目錄與信任識別子、`traceforge-git-query-program` 取得 Git 位置、`traceforge-git-query-load` 載入並核對模組來源，以及 `traceforge-git-query-cleanup` 清理自有暫存檔。清理失敗沿用比較的重試與提示規則。
+- 提交流程可共用 `traceforge-git-query-authorize` 核對根目錄與信任識別子、`traceforge-git-query-program` 取得 Git 位置、`traceforge-git-query-load` 載入並核對模組來源，以及 `traceforge-git-query-cleanup` 清理自有暫存檔。清理失敗沿用比較的重試與提示規則。只在結束 Emacs 時呼叫 `traceforge-git-query-flush`，停止背景重試並同步清理所有等待中的目錄。所有目錄共享三次等待，排定的等待時間合計最多 300 毫秒。仍失敗才提示完整路徑。可重複呼叫，沒有待清理項目時不等待。
 
 ## 檔案比較
 

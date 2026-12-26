@@ -9,11 +9,13 @@ param(
     [switch]$Benchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
+    [switch]$Submit,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
 if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
 if ($PanelBenchmark -or $DiffBenchmark) { $Benchmark = $true }
+if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
 if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
@@ -214,13 +216,27 @@ function Write-QueryPeak([Diagnostics.Process]$Process) {
     'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
 }
 
+if ($Submit) {
+    . "$PSScriptRoot/git-submit.ps1"
+    New-SubmitFixtures
+    foreach ($unit in 'git-marks','git-content','git-command','git-submit') {
+        $file = "traceforge-$unit.el"
+        [IO.File]::Copy("$root/lisp/$file", "$lib/$file")
+    }
+}
 if ($Compile) {
     Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
+    if ($Submit) {
+        Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-submit.el")
+        if (![IO.File]::Exists("$lib/traceforge-git-submit.elc")) { throw '未編譯提交流程' }
+    }
 }
 $options = @('-l',"$PSScriptRoot/git-query.el")
-if (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
+if ($Submit) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
+elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
 if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 if ($DiffBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-diff.el") }
 Invoke-QueryEmacs $options
+if ($Submit) { Test-SubmitFixtures }

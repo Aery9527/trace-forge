@@ -722,11 +722,13 @@
       (tf-gq-start)
       (tf-gq-result "4 MiB"))))
 
+(defvar tf-gq-selector "^tf-gq-" "本次查詢環境要執行的測試。")
+
 (defun tf-gq-run ()
   "在隔離的原生圖形環境執行測試。"
   (prefer-coding-system 'utf-8)
   (setq message-log-max t create-lockfiles nil vc-handled-backends nil)
-  (let ((stats (ert-run-tests-batch "^tf-gq-"))
+  (let ((stats (ert-run-tests-batch tf-gq-selector))
         (coding-system-for-write 'utf-8-unix))
     (with-current-buffer "*Messages*"
       (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))

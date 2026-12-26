@@ -140,6 +140,22 @@
     (funcall authorize)
     (cons paths (traceforge-git-files--write temp "message" (cdr content)))))
 
+(defun traceforge-git-files-verify (temp)
+  "確認 TEMP 仍是本次的提交目錄，且只有原來的兩個檔案。"
+  (let ((dir (traceforge-git-files-directory temp))
+        (owned (traceforge-git-files-owned temp))
+        (names '("message" "paths")))
+    (unless (and (eq (traceforge-git-files-purpose temp) 'commit)
+                 (traceforge-git-files--live-p temp)
+                 (equal names (directory-files dir nil directory-files-no-dot-files-regexp))
+                 (seq-every-p (lambda (name)
+                                (let* ((path (expand-file-name name dir))
+                                       (item (assoc path owned)))
+                                  (and item (equal (cdr item) (traceforge-git-files--id path nil)))))
+                              names))
+      (user-error "Git 提交暫存目錄或檔案已變更"))
+    t))
+
 (defun traceforge-git-files--discard (item)
   "只刪除識別碼仍符合 ITEM 的檔案。無法刪除時保留供重試。"
   (condition-case nil

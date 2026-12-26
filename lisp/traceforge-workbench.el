@@ -26,6 +26,10 @@
 (defvar traceforge-workbench--bottom-entries nil "依登記順序列出下方工具的動作、名稱與圖示。")
 (defvar traceforge-workbench--bottom-id nil "目前顯示的下方工具動作。")
 (defvar traceforge-workbench--bottom-panes nil "下方工具的窗格與專用緩衝區對應表，主欄在前。")
+(cl-defstruct traceforge-wb-stack
+  "內建左側工具的識別碼、主內容、要求的下方內容與實際下窗格。"
+  id main lower window)
+(defvar traceforge-workbench--stack nil "上次要求顯示的內建左側工具。")
 (defvar traceforge-workbench--extension nil "目前顯示內建左側或擴充工具的視窗。")
 (defvar traceforge-workbench--project nil "Project 的視窗，收合時為 nil。")
 (defvar traceforge-workbench--tree nil "專案樹緩衝區，收合時保留展開狀態。")
@@ -1056,7 +1060,7 @@
           (plist-get (traceforge-appearance-current) :theme)
           (and (traceforge-workbench--bottom-valid-p)
                (cons traceforge-workbench--bottom-id (and (assq selected traceforge-workbench--bottom-panes) t)))
-          (and (consp tool) (cons (cdr tool) (eq selected traceforge-workbench--extension))))))
+          (and (consp tool) (cons (cdr tool) (traceforge-workbench--side-focus-p selected))))))
 
 (defun traceforge-workbench--update-rail (window)
   "只在左側 WINDOW 的入口位置、焦點或主題變更時重畫。"
@@ -1156,13 +1160,51 @@
   "判斷 KEY 是否仍顯示原工具。"
   (equal key (traceforge-workbench--visible-tool)))
 
+(defun traceforge-workbench--side-focus-p (window)
+  "WINDOW 是否位於目前的側欄工具。"
+  (or (eq window traceforge-workbench--extension)
+      (and traceforge-workbench--stack (eq window (traceforge-wb-stack-window traceforge-workbench--stack)))))
+
+(defun traceforge-workbench--side-uses-p (buffer)
+  "側欄工具是否正在顯示 BUFFER。"
+  (let ((main traceforge-workbench--extension)
+        (lower (and traceforge-workbench--stack (traceforge-wb-stack-window traceforge-workbench--stack))))
+    (or (and (window-live-p main) (eq buffer (window-buffer main)))
+        (and (window-live-p lower) (eq buffer (window-buffer lower))))))
+
+(defun traceforge-workbench--unstack (&optional keep)
+  "解除左側兩份內容的監聽，KEEP 非空時保留下窗格供重用。"
+  (when-let* ((stack traceforge-workbench--stack))
+    (setq traceforge-workbench--stack nil)
+    (dolist (buffer (list (traceforge-wb-stack-main stack) (traceforge-wb-stack-lower stack)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (remove-hook 'kill-buffer-hook #'traceforge-workbench--left-killed t))))
+    (let ((window (traceforge-wb-stack-window stack)))
+      (when (and (not keep) (window-live-p window)) (delete-window window)))))
+
 (defun traceforge-workbench--hide-extension (&optional preserve)
   "隱藏工具但保留內容，PRESERVE 表示不移動其他區域的焦點。"
-  (when (or (not preserve) (eq (selected-window) traceforge-workbench--extension))
+  (when (or (not preserve) (traceforge-workbench--side-focus-p (selected-window)))
     (traceforge-workbench-focus))
+  (traceforge-workbench--unstack)
   (when (window-live-p traceforge-workbench--extension)
     (delete-window traceforge-workbench--extension))
   (setq traceforge-workbench--extension nil))
+
+(defun traceforge-workbench--left-killed ()
+  "主內容消失時收合整組，附加內容消失時只移除下窗格。"
+  (when-let* ((stack traceforge-workbench--stack))
+    (save-current-buffer
+      (if (or (eq (current-buffer) (traceforge-wb-stack-main stack))
+              (not (window-live-p traceforge-workbench--extension)))
+          (traceforge-workbench--hide-extension t)
+        (when (eq (selected-window) (traceforge-wb-stack-window stack))
+          (select-window traceforge-workbench--extension))
+        (setf (traceforge-wb-stack-lower stack) nil)
+        (when-let* ((window (traceforge-wb-stack-window stack)))
+          (setf (traceforge-wb-stack-window stack) nil)
+          (when (window-live-p window) (delete-window window)))))))
 
 (defun traceforge-workbench--column ()
   "取得包含編輯器與輸入列的整欄，讓左右工具窗占滿高度。"
@@ -1240,8 +1282,9 @@
 
 (defun traceforge-workbench--show-project ()
   "在主區左側顯示 Project，狹窄視窗仍留出編輯空間。"
-  (when (and (window-live-p traceforge-workbench--extension)
-             (eq 'left (window-parameter traceforge-workbench--extension 'traceforge-side)))
+  (when (or traceforge-workbench--stack
+            (and (window-live-p traceforge-workbench--extension)
+                 (eq 'left (window-parameter traceforge-workbench--extension 'traceforge-side))))
     (traceforge-workbench--hide-extension))
   (unless (window-live-p traceforge-workbench--project)
     (let* ((width (min (traceforge-workbench--px 315)
@@ -1266,7 +1309,7 @@
   (interactive)
   (cond ((assq (selected-window) traceforge-workbench--bottom-panes)
          (traceforge-workbench-hide-bottom traceforge-workbench--bottom-id))
-        ((eq (selected-window) traceforge-workbench--extension)
+        ((traceforge-workbench--side-focus-p (selected-window))
          (traceforge-workbench--hide-extension))
         ((eq (selected-window) traceforge-workbench--project)
          (traceforge-workbench--hide-project))))
@@ -1663,6 +1706,7 @@
     (remove-hook 'window-state-change-functions #'traceforge-workbench--sync-preview)
     (remove-hook 'post-command-hook #'traceforge-workbench--focus-peer)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
+    (traceforge-workbench--unstack t)
     (setq traceforge-workbench--width nil traceforge-workbench--extension nil
           traceforge-workbench--left-entries nil traceforge-workbench--bottom-entries nil
           traceforge-workbench--rail-snapshot nil)
@@ -1702,6 +1746,7 @@
     (unless (and (buffer-live-p field) (not (buffer-file-name field))
                  (not (memq field traceforge-workbench--buffers))
                  (not (traceforge-workbench--preview-uses-p field))
+                 (not (and traceforge-workbench--stack (traceforge-workbench--side-uses-p field)))
                  (not (traceforge-workbench--bottom-uses-p field)))
       (user-error "無效的輸入欄"))))
 
@@ -1895,27 +1940,59 @@
     (traceforge-workbench-refresh-tools))
   nil)
 
-(defun traceforge-workbench-show-left (id buffer)
-  "在左側顯示內建工具 ID 的專用 BUFFER。"
+(defun traceforge-workbench--split-left (main)
+  "在 MAIN 下方分出附加窗格。高度不足或分割失敗仍保留主窗格。"
+  (let* ((height (window-pixel-height main))
+         (line (frame-char-height (window-frame main)))
+         (size (min (* 8 line) (max (* 4 line) (floor (* 0.4 height)))))
+         (window-combination-limit t)
+         (window-resize-pixelwise t))
+    (cond
+     ((< height (* 9 line)) (message "左側工具高度不足，請放大視窗後再開啟") nil)
+     (t (condition-case err (split-window main (- size) 'below t)
+          (error (message "左側工具分割失敗。%s" (error-message-string err)) nil))))))
+
+(defun traceforge-workbench--stack-left (id window main lower)
+  "在 ID 的 WINDOW 下方顯示 LOWER，記住 MAIN 和 LOWER 以供切換。"
+  (let* ((previous (and traceforge-workbench--stack (traceforge-wb-stack-window traceforge-workbench--stack)))
+         (second (and lower (if (window-live-p previous) previous (traceforge-workbench--split-left window)))))
+    (traceforge-workbench--unstack second)
+    (setq traceforge-workbench--stack
+          (make-traceforge-wb-stack :id id :main main :lower lower :window second))
+    (when second
+      (set-window-dedicated-p second nil)
+      (set-window-buffer second lower)
+      (set-window-dedicated-p second t))
+    (dolist (buffer (if lower (list main lower) (list main)))
+      (with-current-buffer buffer
+        (add-hook 'kill-buffer-hook #'traceforge-workbench--left-killed nil t)))
+    (select-window window)))
+
+(defun traceforge-workbench-show-left (id buffer &optional lower)
+  "顯示左側工具 ID 的 BUFFER 與選用的 LOWER，聚焦並回傳主窗格。"
   (let ((entry (assoc id traceforge-workbench--left-entries)))
     (unless (and entry (traceforge-workbench-editor-window)
                  (eq 'global (cdr (assoc id (traceforge-actions-catalog))))
-                 (traceforge-workbench--panel-p buffer)
-                 (not (traceforge-workbench--bottom-uses-p buffer)))
+                 (not (eq buffer lower))
+                 (cl-every (lambda (buf) (and (traceforge-workbench--panel-p buf)
+                                              (not (traceforge-workbench--bottom-uses-p buf))))
+                           (if lower (list buffer lower) (list buffer))))
       (user-error "找不到左側工具或專用緩衝區 %s" id))
-    (traceforge-workbench--show-side (cons 'left (car entry)) (list (cadr entry) 'left) buffer)))
+    (let ((window (traceforge-workbench--show-side (cons 'left (car entry)) (list (cadr entry) 'left) buffer)))
+      (traceforge-workbench--stack-left (car entry) window buffer lower))))
 
-(defun traceforge-workbench-toggle-left (id buffer)
-  "切換內建工具 ID。只有已聚焦同一 BUFFER 時才收合。"
+(defun traceforge-workbench-toggle-left (id buffer &optional lower)
+  "切換左側工具 ID，已聚焦相同 BUFFER 和所要求的 LOWER 時收合整組。"
   (if (and (traceforge-workbench--displayed-p (cons 'left id))
-           (eq (selected-window) traceforge-workbench--extension)
-           (eq (current-buffer) buffer))
+           (traceforge-workbench--side-focus-p (selected-window))
+           (eq (window-buffer traceforge-workbench--extension) buffer)
+           (eq (traceforge-wb-stack-lower traceforge-workbench--stack) lower))
       (traceforge-workbench-hide-left id)
-    (traceforge-workbench-show-left id buffer)))
+    (traceforge-workbench-show-left id buffer lower)))
 
 (defun traceforge-workbench-hide-left (id)
   "只收合內建工具 ID，不改變其他區域的焦點。"
-  (when (traceforge-workbench--displayed-p (cons 'left id))
+  (when (and traceforge-workbench--stack (equal id (traceforge-wb-stack-id traceforge-workbench--stack)))
     (traceforge-workbench--hide-extension t)))
 
 (defun traceforge-workbench--panel-p (buffer)
@@ -1962,8 +2039,7 @@
   (when (eq main right) (user-error "下方窗格需要不同的緩衝區"))
   (dolist (buffer (if right (list main right) (list main)))
     (unless (and (traceforge-workbench--panel-p buffer)
-                 (not (and (window-live-p traceforge-workbench--extension)
-                           (eq buffer (window-buffer traceforge-workbench--extension)))))
+                 (not (traceforge-workbench--side-uses-p buffer)))
       (user-error "下方工具需要專用的非檔案緩衝區"))))
 
 (defun traceforge-workbench--new-bottom ()

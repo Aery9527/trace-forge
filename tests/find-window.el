@@ -1992,6 +1992,40 @@
     (should (= pos (point)))
     (should (equal choice (and traceforge-find-window--tree (buffer-local-value 'traceforge-find-window--choice traceforge-find-window--tree))))))
 
+(ert-deftest tf-find-window-occ-delegate ()
+  "全域動作先詢問回呼。按鈕只操作 Find，回呼拒絕時仍可跳轉。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let* (directions
+           (traceforge-find-window-occurrence-function
+            (lambda (direction) (push direction directions) 'handled)))
+      (tf-fw-stay tf-fw-next-key)
+      (tf-fw-press tf-fw-next-label)
+      (tf-fw-selected 4)
+      (traceforge-actions-copy tf-fw-profile)
+      (traceforge-actions-bind tf-fw-prev-id (list tf-fw-jump-chord))
+      (tf-fw-stay tf-fw-jump-chord)
+      (tf-fw-press tf-fw-prev-label)
+      (tf-fw-selected 2)
+      (should (equal directions '(-1 1)))
+      (setq traceforge-find-window-occurrence-function
+            (lambda (direction) (push direction directions) nil))
+      (tf-fw-check-jump tf-fw-next-key 4)
+      (should (equal directions '(1 -1 1))))))
+
+(ert-deftest tf-find-window-occ-delegate-error ()
+  "其他窗格回報邊界時不能改跳 Find，停用後舊命令也不可再詢問。"
+  (tf-fw-search
+    (tf-fw-show)
+    (let ((traceforge-find-window-occurrence-function (lambda (_) (user-error "已是最後一筆")))
+          (cmd (key-binding (kbd tf-fw-next-key))))
+      (should (equal "已是最後一筆"
+                     (error-message-string (should-error (traceforge-actions-execute tf-fw-next-id)
+                                                         :type 'user-error))))
+      (tf-fw-selected 2)
+      (traceforge-find-window-mode -1)
+      (call-interactively cmd))))
+
 (ert-deftest tf-find-window-occ-edge ()
   "首尾不循環，邊界不轉移焦點。"
   (tf-fw-search

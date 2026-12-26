@@ -11,6 +11,8 @@
 (defconst traceforge-find-window--name "Find" "標題與工具清單共用的名稱。")
 (defconst traceforge-find-window--prev-id "PreviousOccurence" "跳至前一筆的動作。")
 (defconst traceforge-find-window--next-id "NextOccurence" "跳至下一筆的動作。")
+(defvar traceforge-find-window-occurrence-function nil
+  "全域巡覽時先詢問的函式。傳入上一筆 -1 或下一筆 1，回傳非 nil 表示已處理。")
 (defvar traceforge-find-window--installed nil "本次成功登記的動作識別碼，停用時依序撤回。")
 (defvar traceforge-find-window--page nil "本次開啟的工具內容。")
 
@@ -624,6 +626,23 @@
   (interactive)
   (traceforge-find-window--jump 1))
 
+(defun traceforge-find-window--occurrence (direction)
+  "依 DIRECTION 詢問其他工具，未處理時才跳轉 Find 結果。"
+  (when traceforge-find-window--installed
+    (unless (and traceforge-find-window-occurrence-function
+                 (funcall traceforge-find-window-occurrence-function direction))
+      (traceforge-find-window--jump direction))))
+
+(defun traceforge-find-window--previous-occurrence ()
+  "巡覽目前工具的上一筆。"
+  (interactive)
+  (traceforge-find-window--occurrence -1))
+
+(defun traceforge-find-window--next-occurrence ()
+  "巡覽目前工具的下一筆。"
+  (interactive)
+  (traceforge-find-window--occurrence 1))
+
 (defun traceforge-find-window--neighbor (direction)
   "沿 DIRECTION 搜尋離選取最近的命中，包含收合的列。"
   (save-excursion
@@ -1026,8 +1045,8 @@
         (progn
           (pcase-dolist (`(,id ,command ,key)
                          `((,traceforge-find-window--id traceforge-find-window-toggle "M-3")
-                           (,traceforge-find-window--prev-id traceforge-find-window--previous "C-M-<up>")
-                           (,traceforge-find-window--next-id traceforge-find-window--next "C-M-<down>")))
+                           (,traceforge-find-window--prev-id traceforge-find-window--previous-occurrence "C-M-<up>")
+                           (,traceforge-find-window--next-id traceforge-find-window--next-occurrence "C-M-<down>")))
             (traceforge-actions-register id command (list :keys (list key)))
             (push id ids))
           (add-hook 'traceforge-workbench-stop-hook #'traceforge-find-window-close)

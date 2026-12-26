@@ -991,6 +991,24 @@
           (tf-nv-at src 0 1))
       (traceforge-find-window-mode -1))))
 
+(ert-deftest tf-nv-input-global-results ()
+  "全域命令回到 Find 巡覽時只記錄一次原位置。"
+  (tf-nv-input
+    (unwind-protect
+        (progn
+          (traceforge-find-window-mode 1)
+          (tf-nv-results src)
+          (traceforge-workbench-focus)
+          (let* (asked (traceforge-find-window-occurrence-function
+                        (lambda (direction) (setq asked direction) nil)))
+            (execute-kbd-macro [C-M-down])
+            (should (equal 1 asked)))
+          (tf-nv-at src 2 2)
+          (should (= 1 (length traceforge-navigation--back)))
+          (traceforge-navigation-back)
+          (tf-nv-at src 0 0))
+      (traceforge-find-window-mode -1))))
+
 (ert-deftest tf-nv-outside-py ()
   "外部 py 來源首次跳轉時成為唯讀分頁。"
   (tf-nv

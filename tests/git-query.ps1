@@ -42,6 +42,7 @@ foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','
 foreach ($file in 'read-git-file.ps1', 'workspace-paths.ps1') { [IO.File]::Copy("$root/scripts/$file", "$lab/scripts/$file") }
 if ($PanelBenchmark -or $DiffBenchmark) {
     [IO.File]::Copy("$root/lisp/traceforge-git.el", "$lib/traceforge-git.el")
+    [IO.File]::Copy("$root/lisp/traceforge-git-marks.el", "$lib/traceforge-git-marks.el")
 }
 if ($DiffBenchmark) {
     foreach ($unit in 'editing','git-diff') {

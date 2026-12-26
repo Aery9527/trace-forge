@@ -68,6 +68,35 @@
     (tf-git-bench--add 'collections (- gcs-done gc-count))
     (tf-panel-bench--navigation)))
 
+(defun tf-panel-bench--check (key count glyph)
+  "量測整組切換 KEY 並核對 COUNT 及 GLYPH。"
+  (tf-git-bench--add key (tf-panel-bench--press "SPC"))
+  (unless (and (= count (traceforge-git-marks-count traceforge-git--marks))
+               (= (point) (point-min)) (= (window-start) (point-min))
+               (equal (get-text-property (+ (point-min) 2) 'display) glyph)
+               (equal (get-text-property (+ 2 (line-beginning-position 2)) 'display) glyph))
+    (error "整組切換失敗 %s" key)))
+
+(defun tf-panel-bench--checks ()
+  "另建 10,000 筆全部可勾選的修改，反覆勾選及清除。"
+  (let ((tf-git-bench--rows nil)
+        (rows (cl-loop for n from 1 to 10000
+                       collect (make-traceforge-git-entry
+                                :path (format "目錄/測試 %05d.java" n) :xy ".M"))))
+    (tf-gq-with tf-gq-main
+      (cl-letf (((symbol-function 'traceforge-git-query-status)
+                 (lambda (_source callback) (funcall callback rows nil))))
+        (tf-git-key tf-git-refresh)
+        (tf-gq-wait (lambda () (not traceforge-git--pending))))
+      (tf-git-key "<home>")
+      (redisplay t)
+      (let ((tick (buffer-chars-modified-tick)))
+        (dotimes (_ 22)
+          (tf-panel-bench--check 'all 10000 "☑")
+          (tf-panel-bench--check 'clear 0 "☐"))
+        (unless (= tick (buffer-chars-modified-tick)) (error "切換改動清單文字")))
+      (tf-git-bench--report 'checks))))
+
 (defun tf-panel-bench--run ()
   "在原生工作台先用實際 Git 開啟，再以 10,000 筆清單重新整理。"
   (setq gc-cons-threshold (* 32 1024 1024) create-lockfiles nil vc-handled-backends nil)
@@ -94,7 +123,8 @@
                                    (traceforge-git--notice "No changes")
                                    (redisplay t)
                                    (tf-panel-bench--update parts)))
-            (tf-git-bench--group 'refresh (lambda () (tf-panel-bench--update parts)))))
+            (tf-git-bench--group 'refresh (lambda () (tf-panel-bench--update parts))))
+          (tf-panel-bench--checks))
       (traceforge-workbench-stop)
       (traceforge-actions-mode -1))))
 

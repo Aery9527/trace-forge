@@ -1,10 +1,18 @@
 ;;; traceforge-git.el --- Commit 工具視窗 -*- lexical-binding: t; -*-
 (require 'cl-lib)
+(require 'jit-lock)
 (require 'traceforge-workbench)
 (require 'traceforge-actions)
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
 (require 'traceforge-git-query)
+
+(declare-function traceforge-git-marks-create "traceforge-git-marks" ())
+(declare-function traceforge-git-marks-add "traceforge-git-marks" (marks row before))
+(declare-function traceforge-git-marks-reason "traceforge-git-marks" (row))
+(declare-function traceforge-git-marks-count "traceforge-git-marks" (marks))
+(declare-function traceforge-git-marks-state "traceforge-git-marks" (marks item))
+(declare-function traceforge-git-marks-toggle "traceforge-git-marks" (marks item))
 
 (declare-function traceforge-git-diff-show "traceforge-git-diff" (entry pair release))
 (declare-function traceforge-git-diff-close "traceforge-git-diff" (view))
@@ -49,7 +57,9 @@
 
 (cl-defstruct traceforge-git-update
   "一次更新的查詢和繪製進度。"
-  query rows changes untracked)
+  query rows changes untracked marks)
+
+(defvar traceforge-git--marks nil "目前顯示的清單所屬勾選集合。")
 
 (defun traceforge-git--trusted-p ()
   "確認專案、識別子和目錄範圍仍允許查詢。"
@@ -162,16 +172,65 @@
      ((eq right (overlay-get range 'invisible)) (traceforge-git--toggle-group))
      (right (traceforge-git--step 1)))))
 
+(defun traceforge-git--marks-load ()
+  "首次收到非空清單時，從安裝位置載入勾選功能。"
+  (let ((file (expand-file-name "traceforge-git-marks.el" traceforge-git-directory))
+        (native-comp-jit-compilation nil))
+    (unless (file-regular-p file) (user-error "找不到勾選模組 %s" file))
+    (require 'traceforge-git-marks file)
+    (unless (file-equal-p file (symbol-file 'traceforge-git-marks-add 'defun))
+      (user-error "勾選模組來源不符 %s" file))
+    (traceforge-git-marks-create)))
+
+(defconst traceforge-git--boxes
+  ;; 三種符號若各自回落到不同字型，部分勾選會撐高整列。
+  (cl-loop for (state glyph face) in '((none "☐" default) (disabled "☐" shadow)
+                                      (all "☑" traceforge-appearance-ansi-4)
+                                      (some "▣" traceforge-appearance-ansi-4))
+           collect (cons state (propertize glyph 'face
+                                           (list '(:family "Segoe UI Symbol" :height 0.8) face)))))
+
+(defun traceforge-git--paint-boxes (beg end)
+  "只繪製 BEG 至 END 需要顯示的核取方塊。"
+  (when traceforge-git--marks
+    (save-excursion
+      (goto-char beg)
+      (beginning-of-line)
+      (while (< (point) end)
+        (when-let* ((item (traceforge-git--item))
+                    (state (traceforge-git-marks-state traceforge-git--marks item)))
+          (put-text-property (+ (point) 2) (+ (point) 3) 'display
+                             (alist-get state traceforge-git--boxes)))
+        (forward-line 1)))))
+
+(defun traceforge-git--mark (&optional pos)
+  "切換 POS 或目前列的勾選，保留反白與預覽。"
+  (interactive)
+  (when traceforge-git--pending (user-error "變更清單更新中"))
+  (unless traceforge-git--marks (user-error "沒有可勾選的項目"))
+  (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
+  (save-excursion
+    (when pos (goto-char pos))
+    (let ((row (traceforge-git--item)))
+      (traceforge-git-marks-toggle traceforge-git--marks row)
+      (if (eq row 'changes) (jit-lock-refontify)
+        (jit-lock-refontify (line-beginning-position) (line-beginning-position 2))
+        (jit-lock-refontify (point-min) (1+ (point-min)))))))
+
 (defun traceforge-git--click (event)
   "在 EVENT 的檔案列選取，或切換分組。"
   (interactive "e")
   (let* ((start (event-start event)) (pos (posn-point start)))
     (when (integerp pos)
       (select-window (posn-window start))
-      (traceforge-git--select pos)
-      (cond
-       ((memq 'double (event-modifiers (car event))) (traceforge-git--activate))
-       ((= pos (point)) (traceforge-git--toggle-group))))))
+      (if (save-excursion
+            (goto-char pos)
+            (and (= pos (+ 2 (line-beginning-position))) (traceforge-git--item)))
+          (traceforge-git--mark pos)
+        (traceforge-git--select pos)
+        (cond
+         ((memq 'double (event-modifiers (car event))) (traceforge-git--activate))
+         ((= pos (point)) (traceforge-git--toggle-group)))))))
 
 (defun traceforge-git--source (row)
   "依 ROW 開啟已核對的來源，不寫入磁碟。"
@@ -400,7 +459,8 @@
          (slash (string-match "/[^/]+/?\\'" path))
          (xy (traceforge-git-entry-xy entry))
          (style (traceforge-git--style xy))
-         (reason (traceforge-git-entry-limited entry)))
+         (reason (or (traceforge-git-marks-reason entry)
+                     (and (member xy '("MM" "AM" "RM")) "提交會以磁碟版本取代先前暫存的內容"))))
     (propertize
      (concat "      " (if slash (substring path (1+ slash)) path)
              (when slash (concat "   " (substring path 0 slash))) "\n")
@@ -418,7 +478,7 @@
   "加入非空的 GROUP 和反向排列的 LINES。"
   (when lines
     (let ((name (if (eq group 'changes) "Changes" "Unversioned Files")))
-      (insert (propertize (format "▾  %s (%d)\n" name (length lines))
+      (insert (propertize (format "▾   %s (%d)\n" name (length lines))
                           'face 'bold 'mouse-face 'highlight 'traceforge-git-item group)))
     (let ((start (point)))
       (insert (apply #'concat (nreverse lines)))
@@ -448,8 +508,12 @@
 (defun traceforge-git--publish (update)
   "一次換上 UPDATE 的兩組資料。"
   (with-current-buffer traceforge-git--buffer
-    (let ((inhibit-read-only t) (item (traceforge-git--item)))
+    (let ((inhibit-read-only t) (item (traceforge-git--item))
+          (count (if traceforge-git--marks (traceforge-git-marks-count traceforge-git--marks) 0)))
       (traceforge-git--clear)
+      (setq traceforge-git--marks (traceforge-git-update-marks update))
+      (let ((lost (- count (traceforge-git-marks-count traceforge-git--marks))))
+        (when (> lost 0) (traceforge-git--hint (format "已取消 %d 筆勾選" lost))))
       (setq-local truncate-lines t)
       (traceforge-git--insert 'changes (traceforge-git-update-changes update))
       (traceforge-git--insert 'untracked (traceforge-git-update-untracked update))
@@ -467,6 +531,7 @@
   (when (buffer-live-p traceforge-git--buffer)
     (with-current-buffer traceforge-git--buffer
       (let ((inhibit-read-only t))
+        (setq traceforge-git--marks nil)
         (traceforge-git--clear)
         (setq-local truncate-lines nil truncate-partial-width-windows nil)
         (insert (propertize text 'face 'shadow))
@@ -480,9 +545,12 @@
     (save-match-data
       (condition-case err
           (let ((deadline (+ (float-time) traceforge-git--budget)) (more t))
+            (unless (traceforge-git-update-marks update)
+              (setf (traceforge-git-update-marks update) (traceforge-git--marks-load)))
             (while (and more (traceforge-git-update-rows update))
               (let* ((row (pop (traceforge-git-update-rows update)))
                      (line (traceforge-git--line row)))
+                (traceforge-git-marks-add (traceforge-git-update-marks update) row traceforge-git--marks)
                 (if (eq 'changes (traceforge-git--group row))
                     (push line (traceforge-git-update-changes update))
                   (push line (traceforge-git-update-untracked update))))
@@ -502,7 +570,11 @@
           (traceforge-git-update-rows update) rows)
     (cond (reason (traceforge-git--notice reason))
           (rows (traceforge-git--render update))
-          (t (traceforge-git--notice "No changes")))))
+          (t (let ((count (and traceforge-git--marks
+                               (traceforge-git-marks-count traceforge-git--marks))))
+               (traceforge-git--notice "No changes")
+               (when (and count (> count 0))
+                 (traceforge-git--hint (format "已取消 %d 筆勾選" count))))))))
 
 (defun traceforge-git--check (update)
   "查詢被取代或失去授權時不會發出完成通知，仍須結束 UPDATE。"
@@ -543,6 +615,7 @@
 (defvar traceforge-git-list-mode-map
   (define-keymap
     "<escape>" #'traceforge-workbench-focus
+    "SPC" #'traceforge-git--mark
     "q" #'ignore "<down-mouse-1>" #'ignore
     "<mouse-1>" #'traceforge-git--click "<double-mouse-1>" #'traceforge-git--click
     "<up>" (lambda () (interactive) (traceforge-git--step -1))
@@ -567,17 +640,28 @@
   (overlay-put traceforge-git--selection 'face 'highlight)
   (add-hook 'post-command-hook #'traceforge-git--sync nil t)
   (add-hook 'kill-buffer-query-functions #'ignore nil t)
+  (jit-lock-register #'traceforge-git--paint-boxes)
   (traceforge-actions-set-tool 'commit))
 
-(defun traceforge-git-toggle ()
-  "顯示或收合 Commit，首次顯示才提出查詢。"
-  (interactive)
+(defun traceforge-git--show-list (toggle)
+  "顯示 Commit，TOGGLE 非空時允許收合，首次顯示才提出查詢。"
   (let ((first (not (buffer-live-p traceforge-git--buffer))))
     (when first
       (setq traceforge-git--buffer (generate-new-buffer "*TraceForge Commit*"))
       (with-current-buffer traceforge-git--buffer (traceforge-git-list-mode)))
-    (traceforge-workbench-toggle-left traceforge-git--id traceforge-git--buffer)
+    (if toggle (traceforge-workbench-toggle-left traceforge-git--id traceforge-git--buffer)
+      (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer))
     (when first (traceforge-git-refresh))))
+
+(defun traceforge-git-toggle ()
+  "切換 Commit 工具窗。"
+  (interactive)
+  (traceforge-git--show-list t))
+
+(defun traceforge-git-show ()
+  "開啟或聚焦 Commit 工具窗。"
+  (interactive)
+  (traceforge-git--show-list nil))
 
 (defun traceforge-git--trust-changed ()
   "只在目前專案的信任範圍失效時清除結果。"
@@ -612,7 +696,7 @@
       (kill-buffer)))
   (mapc #'traceforge-actions-unregister traceforge-git--installed)
   (setq traceforge-git--installed nil traceforge-git--root nil
-        traceforge-git--buffer nil traceforge-git--token nil))
+        traceforge-git--buffer nil traceforge-git--token nil traceforge-git--marks nil))
 
 (defun traceforge-git--enable ()
   "依序登記動作及左側入口。"
@@ -622,6 +706,8 @@
     (user-error "請先啟動工作台並設定 Git 模組來源目錄"))
   (traceforge-actions-register traceforge-git--id #'traceforge-git-toggle '(:keys ("M-0")))
   (push traceforge-git--id traceforge-git--installed)
+  (traceforge-actions-register "CheckinProject" #'traceforge-git-show '(:keys ("C-k")))
+  (push "CheckinProject" traceforge-git--installed)
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh
                                '(:context commit :keys ("C-<f5>")))
   (push traceforge-git--refresh traceforge-git--installed)

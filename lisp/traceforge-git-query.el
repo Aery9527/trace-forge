@@ -171,6 +171,7 @@
   source program oid                    ; 安裝目錄、Git 完整路徑、選用的版本。
   disk base pair files                  ; 比較時的磁碟請求、原始版本、兩側內容及暫存位置。
   callback timer                        ; 交付前先解除回呼及期限。
+  reservation notified                  ; 選用的預約識別物件與是否已通知。
   owner phase                           ; 目前階段的專用緩衝區與命令種類。
   scan resume head                      ; 分批解析進度、續跑計時器、成功交付的版本與分支。
   (size 0) parts)                       ; 此階段已收到的位元組總數及片段，最新在前。
@@ -180,11 +181,34 @@
 (defconst traceforge-git-query--no-repo "目前專案沒有 Git 儲存庫")
 (defconst traceforge-git-query--trust "請先信任目前專案再查詢 Git")
 
+(defvar traceforge-git-query--reservation nil "目前保留查詢位置的識別物件。")
+
+(defun traceforge-git-query-reserve ()
+  "預約閒置的 Git 查詢位置，回傳本次的識別物件。"
+  (when (or traceforge-git-query--current traceforge-git-query--reservation)
+    (user-error "Git 忙碌中，請稍後再試"))
+  (setq traceforge-git-query--reservation (list t)))
+
+(defun traceforge-git-query-release (reservation)
+  "釋放 RESERVATION，若查詢仍在進行或識別物件不符則回傳 nil。"
+  (when (and reservation (eq reservation traceforge-git-query--reservation)
+             (not traceforge-git-query--current))
+    (setq traceforge-git-query--reservation nil)
+    t))
+
+(defun traceforge-git-query--available (reservation)
+  "只有持相同 RESERVATION 的清單查詢才可使用已預約的位置。"
+  (unless (and (eq reservation traceforge-git-query--reservation)
+               (not (and reservation traceforge-git-query--current)))
+    (user-error "Git 忙碌或預約已失效，請稍後再試")))
+
 (defun traceforge-git-query--authorize (job)
-  "核對 JOB 的授權，含專案內明確標示為安全預覽的目錄。"
-  (let* ((root (traceforge-git-job-root job))
-         (token (traceforge-git-job-token job))
-         (locations (traceforge-trust-locations)))
+  "核對 JOB 的工作樹及信任識別子。"
+  (traceforge-git-query-authorize (traceforge-git-job-root job) (traceforge-git-job-token job)))
+
+(defun traceforge-git-query-authorize (root token)
+  "核對 ROOT 與 TOKEN 的授權，含專案內明確標示為安全預覽的目錄。"
+  (let ((locations (traceforge-trust-locations)))
     (unless (and root token (eq token (traceforge-trust-ui-session))
                  (equal root (traceforge-workbench-root))
                  (eq 'trusted (car (traceforge-trust-match root locations))))
@@ -210,7 +234,7 @@
   "只有 JOB 仍是目前工作且授權持續有效才允許後續操作。"
   (and job (eq job traceforge-git-query--current) (traceforge-git-query--trusted-p job)))
 
-(defun traceforge-git-query--program (root)
+(defun traceforge-git-query-program (root)
   "只允許明確的本機 Git，拒絕直接從工作樹 ROOT 啟動。"
   (let* ((base (getenv "ProgramFiles"))
          (exe (or (getenv "TRACEFORGE_GIT") (and base (expand-file-name "Git/cmd/git.exe" base)))))
@@ -298,6 +322,10 @@
             traceforge-git-query--pending)))
   (traceforge-git-query--unhook))
 
+(defun traceforge-git-query-cleanup (files)
+  "清除本次建立的 FILES，必要時排程重試。"
+  (traceforge-git-query--retry files traceforge-git-query--retries))
+
 (defun traceforge-git-query--shutdown ()
   "結束 Emacs 前停止查詢，所有仍被占用的目錄共享三次等待。"
   (let ((inhibit-quit t))
@@ -326,26 +354,31 @@
       (setf (traceforge-git-job-files job) nil (traceforge-git-job-base job) nil
             (traceforge-git-job-disk job) nil (traceforge-git-job-pair job) nil)
       (unwind-protect (traceforge-git-query--release job)
-        (when files (traceforge-git-query--retry files traceforge-git-query--retries))
+        (when files (traceforge-git-query-cleanup files))
         (traceforge-git-query--unhook)))
     t))
 
 (defun traceforge-git-query--recheck ()
   "信任更新時立即停止失效的查詢。"
   (let ((job traceforge-git-query--current))
-    (unless (traceforge-git-query--authorized-p job)
-      (traceforge-git-query-cancel job))))
+    (when (and job (not (traceforge-git-query--authorized-p job)))
+      (if (traceforge-git-job-reservation job)
+          (traceforge-git-query--finish job nil traceforge-git-query--trust)
+        (traceforge-git-query-cancel job)))))
 
 (defun traceforge-git-query--finish (job result reason)
   "有權交付才通知 JOB 的 RESULT 或 REASON。先釋放資源以允許回呼重入。"
   (let ((callback (traceforge-git-job-callback job))
         (scan (traceforge-git-job-scan job)))
-    (when (and (traceforge-git-query-cancel job) callback
-               (not traceforge-git-query--current) (traceforge-git-query--trusted-p job))
-      (when (and scan (not reason))
-        (setf (traceforge-git-job-head job) (traceforge-git-scan-head scan)))
-      (condition-case err (funcall callback result reason)
-        ((error quit) (message "Git 查詢回呼失敗。%s" (error-message-string err)))))))
+    (when (and (traceforge-git-query-cancel job) callback)
+      (let ((trusted (traceforge-git-query--trusted-p job)))
+        (when (or (traceforge-git-job-reservation job) (and trusted (not traceforge-git-query--current)))
+          (unless trusted (setq result nil reason traceforge-git-query--trust))
+          (when (and scan (not reason))
+            (setf (traceforge-git-job-head job) (traceforge-git-scan-head scan)))
+          (setf (traceforge-git-job-notified job) t)
+          (condition-case err (funcall callback result reason)
+            ((error quit) (message "Git 查詢回呼失敗。%s" (error-message-string err)))))))))
 
 (defun traceforge-git-query--timeout (job)
   "僅在 JOB 仍待交付時回報逾時。"
@@ -384,7 +417,7 @@
   (let* ((inhibit-quit t)
          (files (traceforge-git-files-create (traceforge-git-job-root job))))
     (unless (traceforge-git-query-active-p job)
-      (traceforge-git-query--retry files traceforge-git-query--retries)
+      (traceforge-git-query-cleanup files)
       (user-error "Git 比較已取消"))
     (setf (traceforge-git-job-files job) files)))
 
@@ -519,7 +552,7 @@
        job nil (traceforge-git-query--failure (traceforge-git-job-phase job) bytes code)))
      (t (traceforge-git-query--advance job bytes)))))
 
-(defun traceforge-git-query--load (source feature entry)
+(defun traceforge-git-query-load (source feature entry)
   "從 SOURCE 載入 FEATURE，確認入口 ENTRY 來自同一個檔案。"
   (unless (and (stringp source) (file-name-absolute-p source))
     (user-error "未指定 Git 模組來源目錄"))
@@ -549,24 +582,29 @@
                  (equal (list path) (traceforge-git-query--path (encode-coding-string path 'utf-8-unix))))
       (user-error "Git 比較路徑無效"))
     (when oid (setf (traceforge-git-job-oid job) (traceforge-git-query--oid oid)))
-    (traceforge-git-query--load source 'traceforge-git-patch 'traceforge-git-patch-prepare)
-    (traceforge-git-query--load source 'traceforge-git-files 'traceforge-git-files-disk)
+    (traceforge-git-query-load source 'traceforge-git-patch 'traceforge-git-patch-prepare)
+    (traceforge-git-query-load source 'traceforge-git-files 'traceforge-git-files-disk)
     (setf (traceforge-git-job-disk job)
           (traceforge-git-files-disk source (traceforge-git-job-root job) path))))
 
-(defun traceforge-git-query--start (source target callback)
-  "用 SOURCE 查詢 TARGET，完成時呼叫 CALLBACK。TARGET 可為 nil、識別碼或清單項目。"
+(defun traceforge-git-query--start (source target callback &optional reservation)
+  "用 SOURCE 查詢 TARGET，完成時呼叫 CALLBACK。清單可提供 RESERVATION。"
+  (traceforge-git-query--available reservation)
   (unless (functionp callback) (user-error "Git 查詢需要完成函式"))
   (let* ((root (traceforge-workbench-root))
          (job (make-traceforge-git-job :root root :token (traceforge-trust-ui-session)
-                                      :source (copy-sequence source) :callback callback)))
+                                      :source (copy-sequence source) :callback callback :reservation reservation)))
     (traceforge-git-query--authorize job)
     (traceforge-git-query--repository root)
-    (setf (traceforge-git-job-program job) (traceforge-git-query--program root))
-    (traceforge-git-query--load source 'traceforge-run-console 'traceforge-run-console-prepare)
+    (setf (traceforge-git-job-program job) (traceforge-git-query-program root))
+    (traceforge-git-query-load source 'traceforge-run-console 'traceforge-run-console-prepare)
     (if (traceforge-git-entry-p target) (traceforge-git-query--compare job target)
       (setf (traceforge-git-job-oid job) target))
+    ;; 載入模組與清理舊程序期間都可能有新的預約。
+    (traceforge-git-query--available reservation)
     (traceforge-git-query-cancel traceforge-git-query--current)
+    (traceforge-git-query--available reservation)
+    (when traceforge-git-query--current (user-error "已有新的 Git 查詢"))
     (setq traceforge-git-query--current job)
     (condition-case err
         (progn
@@ -576,17 +614,18 @@
           (traceforge-git-query--launch job 'root)
           job)
       ((error quit)
-       (traceforge-git-query-cancel job)
-       (signal (car err) (cdr err))))))
+       (if (traceforge-git-job-notified job) job
+         (traceforge-git-query-cancel job)
+         (signal (car err) (cdr err)))))))
 
 (defun traceforge-git-query-head (job)
   "取得 JOB 成功交付清單時的版本與分支配對。首次提交前版本為 nil，分離時分支為 nil。"
   (traceforge-git-job-head job))
 
-(defun traceforge-git-query-status (source callback)
+(defun traceforge-git-query-status (source callback &optional reservation)
   "用工作台 Lisp 目錄 SOURCE 查詢變更，將清單和失敗原因交給 CALLBACK。
-回傳查詢物件。取消、取代或信任失效時不通知。"
-  (traceforge-git-query--start source nil callback))
+回傳查詢物件。取消或取代時不通知。信任失效時僅通知持有 RESERVATION 的查詢。"
+  (traceforge-git-query--start source nil callback reservation))
 
 (defun traceforge-git-query-blob (source oid callback)
   "用工作台 Lisp 目錄 SOURCE 查詢完整 OID，將原始內容和失敗原因交給 CALLBACK。

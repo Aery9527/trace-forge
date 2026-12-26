@@ -252,6 +252,127 @@
     (should (length= (tf-gq-parse rows) 10000))
     (should-error (tf-gq-parse (concat rows "? extra\0")) :type 'user-error)))
 
+(defmacro tf-gq-reserved (&rest body)
+  "在主儲存庫預約查詢位置，執行 BODY 後清理。"
+  (declare (indent 0))
+  `(tf-gq-with tf-gq-main
+     (let ((slot (traceforge-git-query-reserve)))
+       (unwind-protect (progn ,@body)
+         (traceforge-git-query-cancel traceforge-git-query--current)
+         (traceforge-git-query-release slot)))))
+
+(ert-deftest tf-gq-reserve-busy ()
+  (tf-gq-with tf-gq-main
+    (let ((job (tf-gq-start)))
+      (unwind-protect
+          (progn
+            (should-error (traceforge-git-query-reserve) :type 'user-error)
+            (should (traceforge-git-query-active-p job))
+            (should (length= (tf-gq-result) 9)))
+        (traceforge-git-query-cancel job)))))
+
+(ert-deftest tf-gq-reserve-exclusive ()
+  (tf-gq-reserved
+    (should slot)
+    (should-error (traceforge-git-query-reserve) :type 'user-error)
+    (should-not (traceforge-git-query-release (list t)))
+    (should-error (tf-gq-start) :type 'user-error)
+    (should-error (tf-gq-start tf-gq-empty) :type 'user-error)
+    (should-error (traceforge-git-query-compare tf-gq-source (make-traceforge-git-entry :path "edit")
+                                                #'tf-gq-reply) :type 'user-error)
+    (should-error (traceforge-git-query-status tf-gq-source #'tf-gq-reply (list t)) :type 'user-error)
+    (let ((job (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot)))
+      (should-not (traceforge-git-query-release slot))
+      (should-error (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot) :type 'user-error)
+      (should-error (tf-gq-start) :type 'user-error)
+      (should (traceforge-git-query-active-p job))
+      (should (length= (tf-gq-result) 9))
+      (should (equal (cdr (traceforge-git-query-head job)) "main")))
+    (setq tf-gq-replies nil)
+    (let ((job (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot)))
+      (should (traceforge-git-query-cancel job))
+      (should-not tf-gq-replies))
+    (should-error (tf-gq-start) :type 'user-error)
+    (should (traceforge-git-query-release slot))
+    (should-not (traceforge-git-query-release slot))
+    (should-error (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot) :type 'user-error)
+    (let ((new (traceforge-git-query-reserve)))
+      (unwind-protect
+          (progn
+            (should-not (eq slot new))
+            (should-not (traceforge-git-query-release slot))
+            (should-error (tf-gq-start) :type 'user-error))
+        (traceforge-git-query-release new)))))
+
+(ert-deftest tf-gq-reserve-trust ()
+  (dolist (when-lost '(signal finish))
+    (tf-gq-reserved
+      (let ((job (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot)))
+        (setq tf-gq-token nil)
+        (if (eq when-lost 'signal)
+            (run-hooks 'traceforge-trust-ui-session-hook)
+          (traceforge-git-query--finish job '("不交付") nil))
+        (should-not (traceforge-git-query-active-p job))
+        (should-not (traceforge-git-query-head job))
+        (traceforge-git-query--timeout job)
+        (tf-gq-result "信任")
+        (should-error (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot) :type 'user-error)
+        (should (traceforge-git-query-release slot))))))
+
+(ert-deftest tf-gq-reserve-during-load ()
+  (tf-gq-with tf-gq-main
+    (let (slot)
+      (unwind-protect
+          (cl-letf (((symbol-function 'traceforge-git-query-load)
+                     (lambda (&rest _) (setq slot (traceforge-git-query-reserve)))))
+            (should-error (tf-gq-start) :type 'user-error)
+            (should slot)
+            (should-not tf-gq-replies))
+        (traceforge-git-query-cancel traceforge-git-query--current)
+        (traceforge-git-query-release slot)))))
+
+(ert-deftest tf-gq-reserve-launch-revoke ()
+  (tf-gq-reserved
+    (cl-letf (((symbol-function 'traceforge-run-console-start)
+               (lambda (&rest _)
+                 (setq tf-gq-token nil)
+                 (run-hooks 'traceforge-trust-ui-session-hook)
+                 (error "程序啟動中斷"))))
+      (let ((job (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot)))
+        (should job)
+        (should-not (traceforge-git-query-active-p job))
+        (tf-gq-result "信任")))))
+
+(ert-deftest tf-gq-reserve-reentry ()
+  (tf-gq-reserved
+    (let ((job (traceforge-git-query-status tf-gq-source #'tf-gq-reply slot)))
+      (traceforge-git-query--timeout job)
+      (tf-gq-result "逾時"))
+    (setq tf-gq-replies nil)
+    (should-error (tf-gq-start) :type 'user-error)
+    (traceforge-git-query-status tf-gq-source
+                                 (lambda (_rows _reason)
+                                   (traceforge-git-query-release slot)
+                                   (tf-gq-start tf-gq-empty))
+                                 slot)
+    (should (equal (tf-gq-result) ""))))
+
+(ert-deftest tf-gq-shared ()
+  (tf-gq-with tf-gq-main
+    (traceforge-git-query-authorize tf-gq-root tf-gq-token)
+    (should-error (traceforge-git-query-authorize tf-gq-root (list t)) :type 'user-error)
+    (should-error (traceforge-git-query-authorize tf-gq-lab tf-gq-token) :type 'user-error)
+    (should (file-equal-p (traceforge-git-query-program tf-gq-root) (getenv "TRACEFORGE_GIT")))
+    (traceforge-git-query-load tf-gq-source 'traceforge-run-console 'traceforge-run-console-prepare)
+    (should-error (traceforge-git-query-load tf-gq-lab 'traceforge-run-console 'traceforge-run-console-prepare)
+                  :type 'user-error)
+    (let ((files (list t)) (calls 0))
+      (cl-letf (((symbol-function 'traceforge-git-files-remove)
+                 (lambda (item) (and (eq item files) (> (cl-incf calls) 1)))))
+        (traceforge-git-query-cleanup files)
+        (tf-gq-wait (lambda () (= calls 2)))
+        (should-not (assq files traceforge-git-query--pending))))))
+
 (ert-deftest tf-gq-active ()
   (tf-gq-with tf-gq-main
     (should-not (traceforge-git-query-active-p nil))

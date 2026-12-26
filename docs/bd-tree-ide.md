@@ -81,6 +81,7 @@
     - [終端機工具窗](../lisp/sd-leaf-terminal.md): 在受信任專案手動開啟互動式終端，切換工具窗並管理工作階段的存續。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
     - [Git 差異的磁碟內容](../scripts/sd-leaf-git-disk.md): 逐段檢查路徑，從同一控制代碼核對並讀取目前檔案。
+    - [Git 文字與差異區塊](../lisp/sd-leaf-git-patch.md): 辨認兩側文字與格式，逐行核對 Git 差異。
     - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
     - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更及開啟來源。後續整合差異、提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。

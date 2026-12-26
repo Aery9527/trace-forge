@@ -1,0 +1,183 @@
+;;; code-mereology-leaf: lisp/sd-leaf-git-patch.md -*- lexical-binding: t; -*-
+(require 'ert)
+(require 'traceforge-git-patch)
+
+(defconst tf-gp-header "diff --git a/base b/current\nindex aaaaaaa..bbbbbbb 100644\n--- a/base\n+++ b/current\n")
+(defconst tf-gp-none "\\ No newline at end of file\n")
+(defconst tf-gp-mib 1048576)
+(defconst tf-gp-lines 50000)
+(defconst tf-gp-width 32768)
+(defconst tf-gp-blocks 5000)
+(defconst tf-gp-delta "@@ -1 +1 @@\n-a\n+b\n")
+
+(defun tf-gp-bytes (text)
+  "將 TEXT 轉為位元組，保留不存在的狀態。"
+  (when text (encode-coding-string text 'utf-8-unix)))
+
+(defun tf-gp-prepare (a b)
+  "準備比較 A 和 B。"
+  (traceforge-git-patch-prepare (tf-gp-bytes a) (tf-gp-bytes b)))
+
+(defun tf-gp-parse (a b body)
+  "核對 A 和 B 的差異正文 BODY。"
+  (traceforge-git-patch-parse (tf-gp-prepare a b) (tf-gp-bytes (concat tf-gp-header body))))
+
+(defmacro tf-gp-denied (pattern form)
+  "FORM 應拒絕並指出符合 PATTERN 的原因。"
+  (declare (indent 1))
+  `(let ((failure (should-error ,form :type 'user-error)))
+     (should (string-match-p ,pattern (error-message-string failure)))))
+
+(ert-deftest tf-gp-status ()
+  (pcase-dolist (`(,a ,b ,state ,hunks)
+                 '((nil nil absent nil) (nil "" empty nil) ("" nil empty nil)
+                   ("" "" same nil) ("a" "a" same nil) ("a" "b" pending nil)
+                   (nil "a\nb" changed ((0 0 0 2))) ("a\n" "" changed ((0 1 0 0)))
+                   ("甲\n乙\n" nil changed ((0 2 0 0))) ("" "\n\n" changed ((0 0 0 2)))))
+    (let ((pair (tf-gp-prepare a b)))
+      (should (eq (traceforge-git-patch-state pair) state))
+      (should (equal (traceforge-git-patch-hunks pair) hunks))
+      (should (eq (traceforge-git-side-exists (traceforge-git-patch-left pair)) (and a t)))
+      (should (eq (traceforge-git-side-exists (traceforge-git-patch-right pair)) (and b t))))))
+
+(ert-deftest tf-gp-text ()
+  (pcase-dolist (`(,a ,eol ,text ,lines)
+                 '(("" none "" 0) ("甲\f\33\u2028😀" none "甲\f\33\u2028😀" 1)
+                   ("\n" lf "\n" 1) ("甲\r乙" cr "甲\n乙" 2) ("a\r\n\r\n" crlf "a\n\n" 2)
+                   ("a\rb\n" mixed "a\nb\n" 2) ("\r\r\n" mixed "\n\n" 2)
+                   ("a\r\nb\n" mixed "a\nb\n" 2) ("\ufeff\ufeff甲" none "\ufeff甲" 1)))
+    (let ((side (traceforge-git-patch-left (tf-gp-prepare a nil))))
+      (should (eq (traceforge-git-side-eol side) eol))
+      (should (equal (traceforge-git-side-text side) text))
+      (should (= (traceforge-git-side-lines side) lines)))))
+
+(ert-deftest tf-gp-format ()
+  (pcase-dolist (`(,a ,b ,bom ,eol)
+                 '(("\ufeffa" "a" t nil) ("a\r\n" "a\n" nil t)
+                   ("a\rb\n" "a\nb\r" nil t) ("a\rb\r" "\ufeffa\nb\n" t t)))
+    (let ((pair (tf-gp-prepare a b)))
+      (should (eq (traceforge-git-patch-state pair) 'format))
+      (should (eq (traceforge-git-patch-bom-change pair) bom))
+      (should (eq (traceforge-git-patch-eol-change pair) eol))))
+  (let ((pair (tf-gp-prepare "a" "\ufeffa\r\n")))
+    (should (eq (traceforge-git-patch-state pair) 'pending))
+    (should (traceforge-git-side-bom (traceforge-git-patch-right pair)))
+    (should (eq (traceforge-git-side-eol (traceforge-git-patch-right pair)) 'crlf))))
+
+(ert-deftest tf-gp-invalid ()
+  (dolist (bytes (list (unibyte-string 192 128) (unibyte-string 237 160 128)
+                       (unibyte-string 244 144 128 128) (unibyte-string 226 130)))
+    (tf-gp-denied "右側.*UTF-8" (traceforge-git-patch-prepare nil bytes)))
+  (tf-gp-denied "左側.*二進位" (traceforge-git-patch-prepare (unibyte-string 255 0) nil))
+  (tf-gp-denied "右側.*二進位" (tf-gp-prepare nil "abc\0"))
+  (dolist (domain '("git-lfs" "hawser"))
+    (let ((line (format "version https://%s.github.com/spec/v1" domain)))
+      (tf-gp-denied "左側.*LFS" (tf-gp-prepare (concat "\ufeff" line "\r\noid sha256:abcd\n") "a"))
+      (should (tf-gp-prepare (concat line "0") nil))))
+  (should (tf-gp-prepare "\U0010ffff" nil)))
+
+(ert-deftest tf-gp-bounds ()
+  (let* ((row (concat (make-string 1023 ?x) "\n"))
+         (bulk (apply #'concat (make-list 1024 row))))
+    (should (= (length bulk) tf-gp-mib))
+    (should (tf-gp-prepare bulk nil))
+    (tf-gp-denied "左側.*1 MiB" (tf-gp-prepare (concat "\ufeff" bulk) nil)))
+  (let ((long (make-string tf-gp-width ?甲))
+        (many (make-string tf-gp-lines ?\n)))
+    (should (tf-gp-prepare long many))
+    (tf-gp-denied "右側.*32,768" (tf-gp-prepare nil (concat long "a")))
+    (tf-gp-denied "左側.*50,000" (tf-gp-prepare (concat many "a") nil))))
+
+(ert-deftest tf-gp-insert-delete ()
+  (pcase-dolist (`(,a ,b ,patch ,blocks)
+                 '(("a\n" "b\na\n" "@@ -0,0 +1 @@\n+b\n" ((0 0 0 1)))
+                   ("a\nb\n" "a\n" "@@ -2 +1,0 @@ a\n-b\n" ((1 1 1 0)))
+                   ("a\nb\n" "b\n" "@@ -1 +0,0 @@\n-a\n" ((0 1 0 0)))
+                   ("a\n" "a\nb\n" "@@ -1,0 +2 @@ a\n+b\n" ((1 0 1 1)))
+                   ("a\nb\n" "a\nx\nb\n" "@@ -1,0 +2 @@\n+x\n" ((1 0 1 1)))
+                   ("a\nx\nb\n" "a\nb\n" "@@ -2 +1,0 @@\n-x\n" ((1 1 1 0)))
+                   ("甲\n乙\n丙\n丁\n" "😀\n變\n乙\n丁\n"
+                    "@@ -1 +1,2 @@\n-甲\n+😀\n+變\n@@ -3 +3,0 @@\n-丙\n" ((0 1 0 2) (2 1 3 0)))))
+    (let ((pair (tf-gp-parse a b patch)))
+      (should (eq (traceforge-git-patch-state pair) 'changed))
+      (should (equal (traceforge-git-patch-hunks pair) blocks)))))
+
+(ert-deftest tf-gp-content ()
+  (let* ((pair (tf-gp-prepare "---\r\n@@\n" "+++\n\\\n"))
+         (bytes (concat tf-gp-header "@@ -1,2 +1,2 @@ " (unibyte-string 228 184)
+                        "\n----\n-@@\n++++\n+\\\n"))
+         (result (traceforge-git-patch-parse pair bytes)))
+    (should (eq (traceforge-git-patch-state pair) 'pending))
+    (should (equal (traceforge-git-patch-hunks result) '((0 2 0 2))))))
+
+(ert-deftest tf-gp-last-line ()
+  (dolist (ends '((t t) (nil nil) (nil t) (t nil)))
+    (let* ((a (if (car ends) "a\n" "a"))
+           (b (if (cadr ends) "b\n" "b"))
+           (body (concat "@@ -1 +1 @@\n-a\n" (unless (car ends) tf-gp-none)
+                         "+b\n" (unless (cadr ends) tf-gp-none))))
+      (should (equal (traceforge-git-patch-hunks (tf-gp-parse a b body)) '((0 1 0 1))))))
+  (should (equal (traceforge-git-patch-hunks
+                  (tf-gp-parse "a" "a\n" (concat "@@ -1 +1 @@\n-a\n" tf-gp-none "+a\n")))
+                 '((0 1 0 1)))))
+
+(ert-deftest tf-gp-requires-pending ()
+  (dolist (pair (list (tf-gp-prepare "a" "a") (tf-gp-prepare nil "b")))
+    (let ((state (traceforge-git-patch-state pair))
+          (blocks (copy-tree (traceforge-git-patch-hunks pair))))
+      (tf-gp-denied "差異" (traceforge-git-patch-parse pair (concat tf-gp-header tf-gp-delta)))
+      (should (eq state (traceforge-git-patch-state pair)))
+      (should (equal blocks (traceforge-git-patch-hunks pair))))))
+
+(ert-deftest tf-gp-bad-patch ()
+  (let ((pair (tf-gp-prepare "a\n" "b\n")))
+    (dolist (bytes (list "" tf-gp-header tf-gp-delta (concat "x" tf-gp-header tf-gp-delta)))
+      (tf-gp-denied "差異" (traceforge-git-patch-parse pair bytes))))
+  (dolist (body (list "@@ -1 +1 @@\n-a\n+C\n" "@@ -1 +1 @@\n-A\n+b\n"
+                      "@@ -1,2 +1 @@\n-a\n+b\n" "@@ -1 +1 @@\n-a\n+b" "@@ -0 +1 @@\n-a\n+b\n"
+                      "@@ -1 +1 @@\n+a\n-b\n" "@@ -1,0 +1,0 @@\n"
+                      (concat tf-gp-delta tf-gp-delta) (concat tf-gp-delta "extra\n")
+                      (concat tf-gp-delta tf-gp-none)))
+    (tf-gp-denied "差異" (tf-gp-parse "a\n" "b\n" body)))
+  (tf-gp-denied "差異" (tf-gp-parse "a" "b\n" tf-gp-delta))
+  (tf-gp-denied "差異" (tf-gp-parse "a\nX\n" "b\nY\n" tf-gp-delta))
+  (tf-gp-denied "差異" (tf-gp-parse "X\na\n" "Y\nb\n" "@@ -2 +2 @@\n-a\n+b\n"))
+  (tf-gp-denied "差異"
+    (tf-gp-parse "a\na\n" "b\nb\n" (concat "@@ -2 +2 @@\n-a\n+b\n" tf-gp-delta)))
+  (tf-gp-denied "差異"
+    (tf-gp-parse "a\nX\na\n" "b\nY\nb\n" (concat tf-gp-delta "@@ -3 +3 @@\n-a\n+b\n"))))
+
+(ert-deftest tf-gp-patch-bound ()
+  (let* ((limit (* 4 tf-gp-mib))
+         (prefix (concat tf-gp-header "@@ -1 +1 @@ "))
+         (tail "\n-a\n+b\n")
+         (raw (concat prefix (make-string (- limit (length prefix) (length tail)) ?c) tail))
+         (pair (tf-gp-prepare "a\n" "b\n")))
+    (should (traceforge-git-patch-parse pair raw))
+    (tf-gp-denied "4 MiB" (traceforge-git-patch-parse pair (concat raw "\n")))))
+
+(ert-deftest tf-gp-hunk-bound ()
+  (let ((a (apply #'concat (make-list tf-gp-blocks "a\n=\n")))
+        (b (apply #'concat (make-list tf-gp-blocks "b\n=\n")))
+        (delta (with-temp-buffer
+                 (dotimes (i tf-gp-blocks)
+                   (let ((n (1+ (* i 2))))
+                     (insert (format "@@ -%d +%d @@\n-a\n+b\n" n n))))
+                 (buffer-string))))
+    (should (= (length (traceforge-git-patch-hunks (tf-gp-parse a b delta))) tf-gp-blocks))
+    (tf-gp-denied "5,000"
+      (tf-gp-parse (concat a "a\n") (concat b "b\n") (concat delta "@@ -10001 +10001 @@\n-a\n+b\n")))))
+
+(defun tf-gp-run ()
+  "在原生視窗執行文字與區塊測試。"
+  (prefer-coding-system 'utf-8)
+  (setq message-log-max t create-lockfiles nil vc-handled-backends nil)
+  (let ((stats (ert-run-tests-batch "^tf-gp-"))
+        (coding-system-for-write 'utf-8-unix))
+    (with-current-buffer "*Messages*"
+      (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))
+    (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats))
+                         (zerop (ert-stats-skipped stats))
+                         (> (ert-stats-total stats) 0)) 0 1))))
+
+(add-hook 'window-setup-hook #'tf-gp-run 95)

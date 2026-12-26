@@ -3,7 +3,10 @@
 (require 'traceforge-workbench)
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
-(require 'traceforge-run-console)
+
+(declare-function traceforge-run-console-prepare "traceforge-run-console" (config source))
+(declare-function traceforge-run-console-start "traceforge-run-console" (request callback))
+(declare-function traceforge-run-console-stop "traceforge-run-console" ())
 
 (cl-defstruct traceforge-git-entry
   "工作樹中的一筆變更。"
@@ -349,6 +352,17 @@
        job nil (traceforge-git-query--failure (traceforge-git-job-phase job) bytes code)))
      (t (traceforge-git-query--advance job bytes)))))
 
+(defun traceforge-git-query--console (source)
+  "從 SOURCE 按需載入執行主控台，核對已載入的模組來源。"
+  (unless (and (stringp source) (file-name-absolute-p source))
+    (user-error "未指定 Git 模組來源目錄"))
+  (let* ((native-comp-jit-compilation nil)
+         (file (expand-file-name "traceforge-run-console.el" source)))
+    (unless (file-regular-p file) (user-error "找不到執行主控台 %s" file))
+    (require 'traceforge-run-console file)
+    (unless (file-equal-p file (symbol-file 'traceforge-run-console-prepare 'defun))
+      (user-error "執行主控台來源不符 %s" file))))
+
 (defun traceforge-git-query--start (source oid callback)
   "用 SOURCE 安裝目錄查詢清單或 OID，完成時呼叫 CALLBACK。"
   (unless (functionp callback) (user-error "Git 查詢需要完成函式"))
@@ -358,6 +372,7 @@
     (traceforge-git-query--authorize job)
     (traceforge-git-query--repository root)
     (setf (traceforge-git-job-program job) (traceforge-git-query--program root))
+    (traceforge-git-query--console source)
     (traceforge-git-query-cancel traceforge-git-query--current)
     (setq traceforge-git-query--current job)
     (condition-case err

@@ -59,7 +59,8 @@ function Initialize-LaunchFixture {
                           'traceforge-python-workspace.el','traceforge-python-lsp.el',
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
-                          'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el') {
+                          'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el',
+                          'traceforge-git-query.el','traceforge-git.el','traceforge-run-console.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     foreach ($module in $lazyModules) {
@@ -101,6 +102,11 @@ function Invoke-LaunchFixture([string[]]$Options, [string]$SearchPath = $bin) {
     $info.Environment['TF_CHECK_FIND'] = $script:checkFind
     $info.Environment['TF_APPLY'] = $script:applyInProbe
     $info.Environment['TF_VC_SECOND'] = $script:vcSecond
+    $info.Environment['TF_GIT_CASE'] = $script:gitCase
+    # 用無法執行的檔案通過路徑檢查，測試目錄沒有執行器。
+    $info.Environment['TRACEFORGE_GIT'] = if ($script:gitCase -in 'first','second','console') {
+        Join-Path $temp 'git.exe'
+    } else { Join-Path $temp 'missing/git.exe' }
     $info.Environment['TF_CHECK_TOOLS'] = $script:checkTools
     $info.Environment['PATH'] = $SearchPath
     foreach ($arg in @('-NoProfile', '-File', "$suite/start.ps1") + $Options) {
@@ -402,6 +408,90 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     }
 }
 $settings = Join-Path $local 'TraceForge/settings.json'
+# 啟動時只登記 Commit。需要查詢時才載入共用的主控台。
+function Assert-CommitEntry($View, [switch]$Custom) {
+    $state = $View.git
+    if (!$state.mode -or !$state.entry -or !$state.action -or !$state.refresh -or !$state.late -or
+        !$View.run.keys -or [bool]$state.default -eq [bool]$Custom -or [bool]$state.custom -ne [bool]$Custom) {
+        throw "Commit 入口、載入時機或編輯區按鍵不符 $state"
+    }
+    Assert-SamePath $state.source (Join-Path $temp 'lisp/traceforge-git.el')
+    Assert-SamePath $state.query (Join-Path $temp 'lisp/traceforge-git-query.el')
+    if ($script:gitCase -and (!$state.panel -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
+        throw "Commit 切換或按鍵不符 $state"
+    }
+}
+
+Test-LaunchCase '預覽可開啟 Commit，不載入執行主控台' {
+    try {
+        $script:gitCase = 'preview'
+        foreach ($option in '', '-NoPlugins', '-NoLsp') {
+            $argsList = if ($option) { $fromFile + $option } else { $fromFile }
+            $view = Read-LaunchWindow $argsList
+            Assert-CommitEntry $view
+            if ($view.git.console -or $view.git.notice -notmatch '信任') { throw $view.git }
+        }
+    } finally { $script:gitCase = $null }
+}
+Test-LaunchCase '信任後沒有 Git 仍可開啟 Commit 並還原兩個個人鍵位' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateCommitToolWindow","C-k C-y"],["Refresh","C-k C-u"]]]]]}'
+    try {
+        Set-LaunchChoice $workspace 'trusted'
+        [void][IO.Directory]::CreateDirectory("$workspace/.git")
+        foreach ($scenario in 'missing','custom') {
+            $script:gitCase = $scenario
+            $custom = $scenario -eq 'custom'
+            if ($custom) { [IO.File]::WriteAllText($settings, $data) }
+            $view = Read-LaunchWindow ($fromFile + '-NoPlugins' + '-NoLsp')
+            if ($view.diagnostic) { throw $view.diagnostic }
+            Assert-CommitEntry $view -Custom:$custom
+            if ($view.git.console -or $view.git.notice -notmatch 'TRACEFORGE_GIT') { throw $view.git }
+        }
+    } finally {
+        $script:gitCase = $null
+        [IO.File]::Delete($settings)
+        [IO.Directory]::Delete("$workspace/.git")
+        Set-LaunchChoice $workspace 'preview'
+    }
+}
+Test-LaunchCase 'Commit 和 Run 可依任一順序載入主控台，缺檔時顯示原因' {
+    [IO.File]::WriteAllText("$temp/git.exe", '測試用空殼')
+    $console = "$temp/lisp/traceforge-run-console.el"
+    try {
+        Set-LaunchChoice $workspace 'trusted'
+        [void][IO.Directory]::CreateDirectory("$workspace/.git")
+        foreach ($scenario in 'first','second','console') {
+            $script:gitCase = $scenario
+            if ($scenario -eq 'console') { [IO.File]::Move($console, "$console.bak") }
+            $view = Read-LaunchWindow $fromFile
+            Assert-CommitEntry $view
+            if ($scenario -eq 'console') {
+                if ($view.git.console -or $view.git.notice -notmatch 'traceforge-run-console.el') { throw $view.git }
+            } elseif (!$view.git.console -or $view.git.notice -notmatch 'install-runner.ps1') { throw $view.git }
+        }
+    } finally {
+        if ([IO.File]::Exists("$console.bak")) { [IO.File]::Move("$console.bak", $console) }
+        $script:gitCase = $null
+        [IO.Directory]::Delete("$workspace/.git")
+        Set-LaunchChoice $workspace 'preview'
+    }
+}
+Test-LaunchCase 'Git 模組缺失或載入中止不留下入口，不阻斷其他工具及設定' {
+    foreach ($module in 'git-query','git') {
+        $file = "$temp/lisp/traceforge-$module.el"
+        [IO.File]::Move($file, "$file.bak")
+        try {
+            foreach ($body in '', '(signal ''quit nil)') {
+                if ($body) { [IO.File]::WriteAllText($file, $body) }
+                $view = Read-LaunchWindow $fromFile
+                if ($view.git.mode -or $view.git.action -or $view.git.refresh -or $view.git.entry -or
+                    !$view.settings -or !$view.run.keys -or !$view.terminal.entry -or $view.core.log -notmatch 'Commit') {
+                    throw "Git 載入失敗未隔離 $module $($view.git)"
+                }
+            }
+        } finally { [IO.File]::Move("$file.bak", $file, $true) }
+    }
+}
 # 確認三種啟動方式都能使用 Run，且不提前載入執行模組。
 function Assert-RunEntry($View, [bool]$Custom) {
     $run = $View.run
@@ -610,7 +700,7 @@ Test-LaunchCase '還原個人 Find 工具窗快捷鍵與解除綁定' {
     }
 }
 
-$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e'; FindInPath='C-S-f'; ActivateFindToolWindow='M-3' }
+$navigationKeys = [ordered]@{ GotoClass='C-n'; GotoSymbol='C-M-S-n'; GotoFile='C-S-n'; GotoAction='C-S-a'; RecentFiles='C-e'; FindInPath='C-S-f'; ActivateFindToolWindow='M-3'; ActivateCommitToolWindow='M-0' }
 foreach ($entry in $navigationKeys.GetEnumerator()) {
     Test-LaunchCase "舊設定占用 $($entry.Key) 鍵位時提示衝突並保留原檔" {
         $data = '{"version":1,"appearance":{"theme":"Islands Light","scheme":"Light","font":"Consolas","size":12},"keymap":["個人",[["個人",[],[["ShowSettings","KEY"]]]]]}'.Replace('KEY', $entry.Value)
@@ -621,6 +711,7 @@ foreach ($entry in $navigationKeys.GetEnumerator()) {
                 ($entry.Key -in 'GotoClass', 'GotoSymbol' -and !$view.navigation.symbols) -or
                 ($entry.Key -eq 'FindInPath' -and !$view.path.defaults) -or
                 ($entry.Key -eq 'ActivateFindToolWindow' -and !$view.dock.defaults) -or
+                ($entry.Key -eq 'ActivateCommitToolWindow' -and !$view.git.default) -or
                 $view.appearance.theme -ne 'Islands Dark' -or [IO.File]::ReadAllText($settings) -cne $data -or
                 $view.diagnostic -notmatch $entry.Key -or $view.diagnostic -notmatch 'ShowSettings' -or
                 $view.diagnostic -notmatch $entry.Value) { throw "導覽衝突處理失敗 $($view.diagnostic)" }

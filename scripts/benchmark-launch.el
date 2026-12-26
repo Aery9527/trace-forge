@@ -11,7 +11,8 @@
       (when (and (stringp (car entry))
                  (string-prefix-p "traceforge-" (file-name-nondirectory (car entry)))
                  (not (member (file-name-nondirectory (car entry))
-                              '("traceforge-shift.el" "traceforge-shift.dll"))))
+                              '("traceforge-shift.el" "traceforge-shift.dll"
+                                "traceforge-git-query.el" "traceforge-git.el"))))
         (push (car entry) files)))
     (and (byte-code-function-p (symbol-function 'traceforge-appearance-options))
          (equal (mapcar #'file-name-nondirectory files)
@@ -42,6 +43,21 @@
        (not (featurep 'traceforge-run-view))
        (not (featurep 'traceforge-run-python))))
 
+(defconst traceforge-benchmark-source (expand-file-name "../lisp/" (file-name-directory load-file-name)))
+
+(defun traceforge-benchmark-git-p ()
+  "核對 Commit 兩個模組來自安裝目錄且未開始查詢。"
+  (and (bound-and-true-p traceforge-git-mode)
+       (eq (key-binding (kbd "M-0")) 'traceforge-git-toggle)
+       (equal (cdr (assoc "Commit" (traceforge-workbench-tools))) "ActivateCommitToolWindow")
+       (not (featurep 'traceforge-run-console))
+       (not traceforge-git-query--current)
+       (not traceforge-git--buffer)
+       (file-equal-p (expand-file-name "traceforge-git-query.el" traceforge-benchmark-source)
+                     (symbol-file 'traceforge-git-query-status 'defun))
+       (file-equal-p (expand-file-name "traceforge-git.el" traceforge-benchmark-source)
+                     (symbol-file 'traceforge-git-toggle 'defun))))
+
 (defun traceforge-benchmark-go-p ()
   "確認文字檔啟動時導覽鍵位和協調器已就緒，Go 套件主檔及語言服務未載入。"
   (and (autoloadp (symbol-function 'go-mode))
@@ -71,7 +87,7 @@
            (summary (list :pid (emacs-pid) :gui window-system
                           :preview (traceforge-benchmark-preview-p) :go (traceforge-benchmark-go-p)
                           :terminal (traceforge-benchmark-terminal-p)
-                          :run (traceforge-benchmark-run-p)
+                          :run (traceforge-benchmark-run-p) :git (traceforge-benchmark-git-p)
                           :windows (length (window-list nil 'no-minibuffer))
                           :file buffer-file-name :core (traceforge-benchmark-core)
                           :settings (eq (key-binding (kbd "C-M-s")) 'traceforge-settings-open)

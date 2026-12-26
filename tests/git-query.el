@@ -1,6 +1,7 @@
 ;;; code-mereology-leaf: lisp/sd-leaf-git-query.md -*- lexical-binding: t; -*-
 (require 'ert)
 (require 'traceforge-git-query)
+(require 'traceforge-run-console)
 
 (defconst tf-gq-lab (file-name-directory (getenv "TF_ERT_LOG")))
 (defconst tf-gq-source (expand-file-name "lisp" tf-gq-lab))
@@ -261,6 +262,25 @@
       (accept-process-output nil 0.05)
       (should-not tf-gq-replies))))
 
+(ert-deftest tf-gq-console-source ()
+  "主控台缺少或與既有模組來自不同位置時，保留原查詢。"
+  (tf-gq-with tf-gq-main
+    (let ((job (tf-gq-start tf-gq-empty))
+          (other (make-temp-file (expand-file-name "other-" tf-gq-lab) t))
+          (name "traceforge-run-console.el"))
+      (unwind-protect
+          (progn
+            (dolist (message '("找不到" "來源不符"))
+              (when (equal message "來源不符")
+                (copy-file (expand-file-name name tf-gq-source) (expand-file-name name other)))
+              (should (string-search message
+                                     (error-message-string
+                                      (should-error (traceforge-git-query-status other #'tf-gq-reply)
+                                                    :type 'user-error))))
+              (should (traceforge-git-query-active-p job)))
+            (should (equal (tf-gq-result) "")))
+        (traceforge-git-query-cancel traceforge-git-query--current)))))
+
 (ert-deftest tf-gq-replace ()
   (tf-gq-with tf-gq-main
     (let ((old (tf-gq-start)))
@@ -303,8 +323,8 @@
 (ert-deftest tf-gq-launch ()
   (tf-gq-with tf-gq-main
     (let ((before (process-list)))
-      (let* ((source (expand-file-name "sub" tf-gq-root))
-             (err (should-error (traceforge-git-query-status source #'tf-gq-reply) :type 'user-error)))
+      (let* ((user-emacs-directory (expand-file-name "sub/" tf-gq-root))
+             (err (should-error (tf-gq-start) :type 'user-error)))
         (should (string-search "native/install-runner.ps1" (error-message-string err))))
       (should (equal before (process-list))))))
 

@@ -14,6 +14,8 @@
   "延後載入執行模組的原始碼目錄。")
 (defvar traceforge-run-cache-directory nil
   "已驗證的位元組碼目錄，nil 表示延後載入時只讀原始碼。")
+(defvar traceforge-git-directory nil
+  "Commit 查詢使用的原始碼目錄。")
 (defvar traceforge-terminal-directory nil
   "延後載入終端機模組的原始碼目錄。")
 (defvar traceforge-lsp-directory nil
@@ -203,6 +205,18 @@
          (setq traceforge-run-directory source traceforge-run-cache-directory cache)
          (traceforge-run-mode 1))))))
 
+(defun traceforge-launch--git (source)
+  "在還原鍵位前從 SOURCE 登記 Commit，失敗時保留其餘工具。"
+  (condition-case failure
+      (let ((native-comp-jit-compilation nil))
+        (load (expand-file-name "traceforge-git-query.el" source) nil t t)
+        (load (expand-file-name "traceforge-git.el" source) nil t t)
+        (setq traceforge-git-directory source)
+        (traceforge-git-mode 1))
+    ((error quit)
+     (when (bound-and-true-p traceforge-git-mode) (traceforge-git-mode -1))
+     (message "無法啟用 Commit：%s" (error-message-string failure)))))
+
 (defun traceforge-launch--tool-directory-p (directory)
   "判斷 DIRECTORY 是否為完整的磁碟機或 UNC 目錄，不存取目標。"
   (and (stringp directory)
@@ -260,7 +274,9 @@
       (setq traceforge-project-root
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
-      (traceforge-launch--load-core (expand-file-name "../lisp/" (file-name-directory load-file-name)))
+      (let ((source (expand-file-name "../lisp/" (file-name-directory load-file-name))))
+        (traceforge-launch--load-core source)
+        (traceforge-launch--git source))
       (traceforge-settings-enable)
       (traceforge-launch-plugins)
       (add-hook 'window-setup-hook #'traceforge-launch--shift 88)

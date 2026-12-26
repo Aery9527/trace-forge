@@ -10,6 +10,7 @@
 
 (defvar traceforge-run-directory nil "工作台提供的 Lisp 原始碼目錄。")
 (defvar traceforge-run-mode)
+(defvar traceforge-find-window-occurrence-function nil)
 (declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
 (declare-function traceforge-run-go-configuration "traceforge-run-go" (root file))
 (declare-function traceforge-test-go-select "traceforge-test-go" ())
@@ -17,6 +18,8 @@
 (declare-function traceforge-test-go-preview "traceforge-test-go" (root choice))
 (declare-function traceforge-test-go-configuration "traceforge-test-go" (root choice))
 (declare-function traceforge-test-go-position "traceforge-test-go" (full-name))
+(declare-function traceforge-tests-previous-failure "traceforge-tests" (left))
+(declare-function traceforge-tests-next-failure "traceforge-tests" (left))
 (declare-function traceforge-test-tab-prepare "traceforge-test-tab" (config source notify))
 (declare-function traceforge-test-tab-start "traceforge-test-tab" (owner))
 (declare-function traceforge-test-tab-stop "traceforge-test-tab" (owner))
@@ -306,6 +309,18 @@
   (if traceforge-run--preparing
       (traceforge-run--cancel-plan traceforge-run--preparing)
     (traceforge-run--stop-process)))
+
+(defun traceforge-run--occurrence (direction)
+  "測試樹可見時依 DIRECTION 巡覽失敗項目，其他情況回傳 nil。"
+  (when-let* ((owner traceforge-run--buffer)
+              ((buffer-live-p owner))
+              ((buffer-local-value 'traceforge-run--test-root owner))
+              (left (car (traceforge-test-tab-panes owner)))
+              ((get-buffer-window left)))
+    (if (< direction 0)
+        (traceforge-tests-previous-failure left)
+      (traceforge-tests-next-failure left))
+    t))
 
 (defun traceforge-run--locate (name)
   "從目前的測試結果回到原檔，依 NAME 查找唯一頂層測試。"
@@ -817,6 +832,8 @@
 
 (defun traceforge-run--disable ()
   "撤回本模式已登記的項目並清理所有執行狀態。"
+  (when (eq traceforge-find-window-occurrence-function #'traceforge-run--occurrence)
+    (setq traceforge-find-window-occurrence-function nil))
   (when (eq traceforge-workbench-test-name-function #'traceforge-run--test-name)
     (setq traceforge-workbench-test-name-function nil))
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-run--shutdown)
@@ -838,7 +855,8 @@
             (traceforge-actions-register id cmd (list :context context :keys (list key)))
             (push id traceforge-run--registered))
           (traceforge-workbench-register-bottom traceforge-run--id "Run" "\ue768")
-          (setq traceforge-workbench-test-name-function #'traceforge-run--test-name)
+          (setq traceforge-workbench-test-name-function #'traceforge-run--test-name
+                traceforge-find-window-occurrence-function #'traceforge-run--occurrence)
           (add-hook 'traceforge-workbench-stop-hook #'traceforge-run--shutdown)
           (add-hook 'traceforge-trust-ui-session-hook #'traceforge-run--recheck)
           (add-hook 'kill-emacs-hook #'traceforge-run--clear)

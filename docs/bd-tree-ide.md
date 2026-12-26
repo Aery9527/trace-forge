@@ -159,6 +159,7 @@ flowchart LR
     TestTab -->|窗格、操作與結束通知| Run
     TestTab -->|準備、啟動與停止| RunConsole
     RunConsole -->|已解碼的輸出與結束狀態| TestTab
+    Run -->|提供失敗巡覽回呼| FindWindow[Find 工具窗]
     Run -->|要求測試設定| TestGo[Go 測試設定]
     TestGo -->|取得套件目錄、Go 工具與建置環境| GoRun
     TestGo -->|測試名稱、來源位置、執行與清理資料| Run

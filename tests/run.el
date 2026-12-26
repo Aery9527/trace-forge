@@ -2733,6 +2733,106 @@
       (should-not traceforge-run--choice)
       (should-not traceforge-run--last))))
 
+(defconst tf-rt-next-id "NextOccurence")
+(defconst tf-rt-next [C-M-down])
+(defconst tf-rt-previous [C-M-up])
+(defvar tf-rt-visits nil "本例由 Find 開啟的列。")
+
+(defun tf-rt-find ()
+  "建立可供前後巡覽的 Find 結果，記下實際開啟的列。"
+  (let* ((visit (lambda (row) (push (traceforge-find-row-position row) tf-rt-visits)))
+         (source (make-traceforge-find-source :title "import" :scope "Project Files" :visit visit))
+         (job (traceforge-find-window-begin source #'ignore))
+         (rows (cl-loop for line in '(1 2) collect
+                        (make-traceforge-find-row :file tf-rx-a :line line :column 1
+                                                  :position line :reason "只有位置"))))
+    (traceforge-find-window-deliver job (list :rows rows))
+    (tf-rx-wait (lambda () (not (traceforge-find-window-external-p))))
+    (should (eq (window-buffer (selected-window)) traceforge-find-window--tree))
+    (traceforge-workbench-focus)))
+
+(defmacro tf-rt-with-find (&rest body)
+  "顯示兩筆 Find 結果，執行 BODY 後撤回 Find。"
+  (declare (indent 0))
+  `(let (tf-rt-visits)
+     (require 'traceforge-find-window)
+     (traceforge-find-window-mode 1)
+     (unwind-protect
+         (progn
+           (should (functionp traceforge-find-window-occurrence-function))
+           (tf-rt-find)
+           ,@body)
+       (traceforge-find-window-mode -1))))
+
+(defun tf-rt-at-test (name)
+  "確認焦點與游標都在原始檔的 NAME 函式。"
+  (should (eq (selected-window) (traceforge-workbench-editor-window)))
+  (should (eq (current-buffer) tf-rt-source-buffer))
+  (should (looking-at (concat "func " name))))
+
+(ert-deftest tf-rx-occurrence-tests ()
+  (tf-rt-with 'trusted
+    (tf-rt-with-find
+      (let ((last "TestLastFailure"))
+        (goto-char (point-max))
+        (insert "func " last "(t *testing.T) {t.Error(\"第二個失敗\")}\n")
+        (tf-rt-unblock)
+        (tf-rt-launch nil)
+        (tf-rt-done)
+        (execute-kbd-macro tf-rx-toggle)
+        (execute-kbd-macro [home])
+        (execute-kbd-macro tf-rt-next)
+        (tf-rt-at-test tf-rt-source)
+        (execute-kbd-macro tf-rt-next)
+        (tf-rt-at-test last)
+        (should-error (traceforge-actions-execute tf-rt-next-id) :type 'user-error)
+        (tf-rt-at-test last)
+        (execute-kbd-macro tf-rt-previous)
+        (tf-rt-at-test tf-rt-source)
+        (should-not tf-rt-visits)
+        (tf-rt-button "Hide")
+        (execute-kbd-macro tf-rt-next)
+        (should (equal tf-rt-visits '(2)))))))
+
+(ert-deftest tf-rx-occurrence-fallback ()
+  (tf-rx-with 'trusted
+    (tf-rt-with-find
+      (execute-kbd-macro tf-rt-next)
+      (should (equal tf-rt-visits '(2)))
+      (execute-kbd-macro tf-rx-toggle)
+      (execute-kbd-macro tf-rt-previous)
+      (should (equal tf-rt-visits '(1 2)))
+      (traceforge-workbench-focus)
+      (let ((owner (tf-rx-start)))
+        (execute-kbd-macro tf-rt-next)
+        (should (equal tf-rt-visits '(2 1 2)))
+        (tf-rx-preserved owner)))))
+
+(ert-deftest tf-rx-occurrence-revoke ()
+  (tf-rt-with 'trusted
+    (tf-rt-with-find
+      (let ((owner (tf-rt-launch tf-rt-source)))
+        (tf-rt-done)
+        (tf-rt-point tf-rt-other)
+        (let ((traceforge-trust-changed-hook nil)) (tf-rx-trust 'preview))
+        (let ((pos (point)))
+          (should-error (traceforge-actions-execute tf-rt-next-id) :type 'user-error)
+          (should (= pos (point))))
+        (should-not (buffer-live-p owner))
+        (should-not tf-rt-visits)))))
+
+(ert-deftest tf-rx-occurrence-disable ()
+  (tf-rx-with 'trusted
+    (require 'traceforge-find-window)
+    (should (functionp traceforge-find-window-occurrence-function))
+    (traceforge-run-mode -1)
+    (should-not traceforge-find-window-occurrence-function)
+    (let (traceforge-find-window-occurrence-function)
+      (traceforge-run-mode 1)
+      (setq traceforge-find-window-occurrence-function #'ignore)
+      (traceforge-run-mode -1)
+      (should (eq traceforge-find-window-occurrence-function #'ignore)))))
+
 (defun tf-rx-passed (stats)
   "確認 STATS 中有執行案例、無跳過且無失敗。"
   (and (zerop (ert-stats-completed-unexpected stats))

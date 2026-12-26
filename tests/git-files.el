@@ -198,6 +198,70 @@
       (should (file-directory-p other))
       (should (traceforge-git-files-remove two)))))
 
+(defconst tf-gf-content
+  (cons (encode-coding-string "舊\0--新 [1] 😀\0" 'utf-8-unix)
+        (encode-coding-string "修正  \n#12\n" 'utf-8-unix)))
+
+(ert-deftest tf-gf-commit ()
+  (tf-gf-lab
+    (let* ((temp (traceforge-git-files-create root 'commit))
+           (dir (traceforge-git-files-directory temp))
+           (calls 0)
+           (paths (traceforge-git-files-commit temp tf-gf-content (lambda () (cl-incf calls)))))
+      (should (= calls 2))
+      (should (file-in-directory-p dir (expand-file-name "cache/commit/" user-emacs-directory)))
+      (should (equal paths (cons (expand-file-name "paths" dir) (expand-file-name "message" dir))))
+      (should (equal (tf-gf-read (car paths)) (car tf-gf-content)))
+      (should (equal (tf-gf-read (cdr paths)) (cdr tf-gf-content)))
+      (should (traceforge-git-files-remove temp))
+      (should-not (file-exists-p dir)))))
+
+(ert-deftest tf-gf-commit-denied ()
+  (tf-gf-lab
+    (let ((user-emacs-directory root))
+      (tf-gf-denied "工作樹" (traceforge-git-files-create root 'commit))
+      (should-not (file-exists-p (expand-file-name "cache" root))))
+    (tf-gf-denied "用途" (traceforge-git-files-create root 'other))
+    (let* ((temp (traceforge-git-files-create root 'commit))
+           (diff (traceforge-git-files-create root))
+           (dir (traceforge-git-files-directory temp)))
+      (tf-gf-denied "用途" (traceforge-git-files-commit diff tf-gf-content #'ignore))
+      (tf-gf-denied "用途" (traceforge-git-files-diff temp (tf-gf-pair) #'ignore))
+      (dolist (invalid '(nil ("中文" . "message") ("path" . "中文") ("path" "message")))
+        (tf-gf-denied "位元組" (traceforge-git-files-commit temp invalid #'ignore)))
+      (should-not (directory-files dir nil directory-files-no-dot-files-regexp))
+      (should (traceforge-git-files-remove temp))
+      (should (traceforge-git-files-remove diff)))))
+
+(ert-deftest tf-gf-commit-interrupted ()
+  (tf-gf-lab
+    (let* ((temp (traceforge-git-files-create root 'commit))
+           (dir (traceforge-git-files-directory temp))
+           (path (expand-file-name "paths" dir))
+           (msg (expand-file-name "message" dir)))
+      (tf-gf-denied "撤權"
+        (traceforge-git-files-commit temp tf-gf-content (lambda () (user-error "撤權"))))
+      (should-not (file-exists-p path))
+      (tf-gf-denied "撤權"
+        (traceforge-git-files-commit temp tf-gf-content (lambda () (when (file-exists-p path) (user-error "撤權")))))
+      (should (file-exists-p path))
+      (should-not (file-exists-p msg))
+      (should (traceforge-git-files-remove temp))
+      (should-not (file-exists-p dir)))))
+
+(ert-deftest tf-gf-commit-foreign ()
+  (tf-gf-lab
+    (let* ((temp (traceforge-git-files-create root 'commit))
+           (dir (traceforge-git-files-directory temp))
+           (msg (expand-file-name "message" dir)))
+      (write-region "keep" nil msg nil 'silent)
+      (should-error (traceforge-git-files-commit temp tf-gf-content #'ignore) :type 'file-error)
+      (should-not (traceforge-git-files-remove temp))
+      (should-not (file-exists-p (expand-file-name "paths" dir)))
+      (should (equal (tf-gf-read msg) "keep"))
+      (delete-file msg)
+      (should (traceforge-git-files-remove temp)))))
+
 (defun tf-gf-run ()
   "在原生視窗執行比較檔案測試。"
   (prefer-coding-system 'utf-8)

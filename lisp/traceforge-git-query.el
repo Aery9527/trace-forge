@@ -8,7 +8,7 @@
 (declare-function traceforge-run-console-start "traceforge-run-console" (request callback))
 (declare-function traceforge-run-console-stop "traceforge-run-console" ())
 
-(declare-function traceforge-git-files-create "traceforge-git-files" (root))
+(declare-function traceforge-git-files-create "traceforge-git-files" (root &optional purpose))
 (declare-function traceforge-git-files-disk "traceforge-git-files" (source root path))
 (declare-function traceforge-git-files-diff "traceforge-git-files" (temp pair authorize))
 (declare-function traceforge-git-files-directory "traceforge-git-files" (temp))

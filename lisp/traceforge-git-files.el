@@ -1,4 +1,4 @@
-;;; traceforge-git-files.el --- Git 比較的唯讀查詢與暫存檔 -*- lexical-binding: t; -*-
+;;; traceforge-git-files.el --- Git 唯讀查詢與比較、提交的暫存檔 -*- lexical-binding: t; -*-
 (require 'seq)
 (require 'traceforge-git-patch)
 
@@ -51,8 +51,8 @@
       (user-error "%s" traceforge-git-files--invalid)))))
 
 (cl-defstruct traceforge-git-files
-  "一次比較的專用目錄及可安全清理的項目。"
-  directory identity owned removed)
+  "一次比較或提交的專用目錄及可安全清理的項目。"
+  directory identity purpose owned removed)
 
 (defconst traceforge-git-files--base "base")
 (defconst traceforge-git-files--current "current")
@@ -63,18 +63,20 @@
     (when (and attrs (eq (file-attribute-type attrs) directory))
       (file-attribute-file-identifier attrs))))
 
-(defun traceforge-git-files-create (root)
-  "在工作樹 ROOT 外建立專用的差異暫存目錄。"
-  (let ((parent (expand-file-name "cache/diff/" user-emacs-directory)))
+(defun traceforge-git-files-create (root &optional purpose)
+  "在工作樹 ROOT 外建立暫存目錄。PURPOSE 為 nil 時用於比較，commit 則用於提交。"
+  (unless (memq purpose '(nil commit)) (user-error "Git 暫存檔用途無效"))
+  (let ((parent (expand-file-name (if purpose "cache/commit/" "cache/diff/") user-emacs-directory))
+        (prefix (if purpose "submit-" "compare-")))
     (unless (and (string-match-p (rx bos (in "A-Za-z") ":" (in "/\\")) user-emacs-directory)
                  (not (file-in-directory-p user-emacs-directory root))
                  (not (file-in-directory-p parent root)))
-      (user-error "差異暫存目錄須位於工作樹外的本機磁碟"))
+      (user-error "Git 暫存目錄須位於工作樹外的本機磁碟"))
     (make-directory parent t)
-    (let* ((dir (file-name-as-directory (make-temp-file (expand-file-name "compare-" parent) t)))
+    (let* ((dir (file-name-as-directory (make-temp-file (expand-file-name prefix parent) t)))
            (identity (traceforge-git-files--id dir t)))
-      (unless identity (user-error "無法核對差異暫存目錄 %s" dir))
-      (make-traceforge-git-files :directory dir :identity identity))))
+      (unless identity (user-error "無法核對 Git 暫存目錄 %s" dir))
+      (make-traceforge-git-files :directory dir :identity identity :purpose purpose))))
 
 (defun traceforge-git-files--live-p (temp)
   "只允許繼續使用 TEMP 建立時的同一個目錄。"
@@ -82,9 +84,9 @@
        (equal (traceforge-git-files-identity temp)
               (traceforge-git-files--id (traceforge-git-files-directory temp) t))))
 
-(defun traceforge-git-files--write (temp name text)
-  "在 TEMP 內獨佔建立 NAME，記錄識別碼後寫入 TEXT。"
-  (unless (traceforge-git-files--live-p temp) (user-error "差異暫存目錄已變更"))
+(defun traceforge-git-files--write (temp name bytes)
+  "在 TEMP 內獨佔建立 NAME，記錄識別碼後寫入 BYTES 並回傳路徑。"
+  (unless (traceforge-git-files--live-p temp) (user-error "Git 暫存目錄已變更"))
   (let ((path (expand-file-name name (traceforge-git-files-directory temp)))
         (coding-system-for-write 'no-conversion)
         (write-region-annotate-functions nil)
@@ -92,9 +94,10 @@
         (format-alist nil) (create-lockfiles nil))
     (write-region "" nil path nil 'silent nil 'excl)
     (let ((id (traceforge-git-files--id path nil)))
-      (unless id (user-error "無法核對差異暫存檔 %s" path))
+      (unless id (user-error "無法核對 Git 暫存檔 %s" path))
       (push (cons path id) (traceforge-git-files-owned temp)))
-    (write-region (encode-coding-string text 'utf-8-unix) nil path t 'silent)))
+    (write-region bytes nil path t 'silent)
+    path))
 
 (defun traceforge-git-files--request (dir)
   "在 DIR 比對兩個固定名稱，排除系統與使用者的設定。"
@@ -112,15 +115,30 @@
 
 (defun traceforge-git-files-diff (temp pair authorize)
   "為 PAIR 在 TEMP 準備比較檔案。每次寫入前由 AUTHORIZE 核對信任。"
+  (when (traceforge-git-files-purpose temp) (user-error "Git 暫存檔用途不符"))
   (unless (eq (traceforge-git-patch-state pair) 'pending)
     (user-error "只有等候 Git 比較的文字可以寫入暫存檔"))
   (funcall authorize)
   (traceforge-git-files--write temp traceforge-git-files--base
-                               (traceforge-git-side-text (traceforge-git-patch-left pair)))
+                               (encode-coding-string (traceforge-git-side-text (traceforge-git-patch-left pair))
+                                                     'utf-8-unix))
   (funcall authorize)
   (traceforge-git-files--write temp traceforge-git-files--current
-                               (traceforge-git-side-text (traceforge-git-patch-right pair)))
+                               (encode-coding-string (traceforge-git-side-text (traceforge-git-patch-right pair))
+                                                     'utf-8-unix))
   (traceforge-git-files--request (traceforge-git-files-directory temp)))
+
+(defun traceforge-git-files-commit (temp content authorize)
+  "將 CONTENT 的路徑與訊息寫入 TEMP，逐檔呼叫 AUTHORIZE，回傳兩個檔案路徑。"
+  (unless (eq (traceforge-git-files-purpose temp) 'commit) (user-error "Git 暫存檔用途不符"))
+  (unless (and (consp content)
+               (stringp (car content)) (not (multibyte-string-p (car content)))
+               (stringp (cdr content)) (not (multibyte-string-p (cdr content))))
+    (user-error "提交檔案需要兩份位元組字串"))
+  (funcall authorize)
+  (let ((paths (traceforge-git-files--write temp "paths" (car content))))
+    (funcall authorize)
+    (cons paths (traceforge-git-files--write temp "message" (cdr content)))))
 
 (defun traceforge-git-files--discard (item)
   "只刪除識別碼仍符合 ITEM 的檔案。無法刪除時保留供重試。"

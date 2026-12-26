@@ -72,7 +72,7 @@
     - [Go 測試事件](../lisp/sd-leaf-test-go-events.md): 解析合併輸出，記錄套件、測試與子測試的狀態及輸出。
     - [Go 測試設定](../lisp/sd-leaf-test-go.md): 依游標和檔案選取測試，準備執行引數及暫存位置。
     - [unittest 執行腳本](../scripts/sd-leaf-unittest.md): 執行 Python 標準庫測試並輸出相容的測試事件。
-    - [Python 測試設定](../lisp/sd-leaf-test-python.md) (planned): 判斷檔案、類別與方法，準備執行設定並定位來源。
+    - [Python 測試設定](../lisp/sd-leaf-test-python.md): 判斷檔案、類別與方法，準備執行設定並定位來源。
     - [測試執行分頁](../lisp/sd-leaf-test-tab.md): 管理測試程序、左右窗格、事件結算、畫面更新與清理。
     - [測試結果樹](../lisp/sd-leaf-tests.md): 顯示測試狀態與所選項目的輸出，提供導覽及操作入口。
     - [偵錯](../lisp/sd-leaf-debug.md) (planned): 管理偵錯工作階段、斷點與變數。

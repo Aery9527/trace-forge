@@ -28,6 +28,7 @@
 (defvar traceforge-actions--maps nil "目前方案的各情境鍵位表。")
 (defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
 (defvar-local traceforge-actions--tool nil "主模式啟用後指定的工具視窗。")
+(defvar-local traceforge-actions--diff nil "目前緩衝區是否套用差異檢視鍵位。")
 (defvar-local traceforge-actions--commit nil "目前緩衝區是否套用 Commit 鍵位。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
 (defvar-local traceforge-actions--global nil "目前緩衝區是否套用全域動作鍵位。")
@@ -35,6 +36,7 @@
 (defconst traceforge-actions--contexts
   '((editor "Editor Actions" traceforge-actions--editor)
     (commit "Commit" traceforge-actions--commit)
+    (diff "Diff Viewer" traceforge-actions--diff)
     (global "Main Menu" traceforge-actions--global))
   "依反查優先順序列出情境、設定分類名稱與鍵位表的啟用變數。")
 
@@ -72,6 +74,10 @@
     ("RunClass" . "Run Current File")
     ("RerunTests" . "Rerun Tests")
     ("EditSource" . "Jump to Source")
+    ("Diff.ShowDiff" . "Show Diff")
+    ("NextDiff" . "Next Difference") ("PreviousDiff" . "Previous Difference")
+    ("Diff.NextChange" . "Compare Next File") ("Diff.PrevChange" . "Compare Previous File")
+    ("Diff.FocusOppositePane" . "Select Opposite Diff Pane")
     ;; IDEA 的動作識別碼使用單一 r 的 Occurence，顯示文字則使用 Occurrence。
     ("PreviousOccurence" . "Previous Occurrence")
     ("NextOccurence" . "Next Occurrence")
@@ -368,16 +374,29 @@
   (let ((known (append (nth 3 action) (cdr (assoc (car action) (nth 1 scheme))))))
     (seq-difference known (traceforge-actions--bindings action scheme) #'equal)))
 
+(defun traceforge-actions--shared-p (scope id context)
+  "僅讓差異檢視借用編輯區的複製與全選鍵位，不改變登記情境。"
+  (and (eq scope 'diff) (eq context 'editor) (member id '("$Copy" "$SelectAll"))))
+
 (defun traceforge-actions--map (scheme entries scope)
   "以 SCHEME 和 ENTRIES 建立鍵位表，包含 SCOPE 與全域動作。"
-  (let ((map (make-sparse-keymap)) inputs)
-    (pcase-dolist (`(,input ,_ ,command ,context ,_) entries)
-      (when (or (eq context scope) (eq context 'global))
+  (let ((map (make-sparse-keymap)) inputs shared)
+    (pcase-dolist (`(,input ,id ,command ,context ,_) entries)
+      (cond
+       ((or (eq context scope) (eq context 'global))
         (traceforge-actions--bind-if-free map input command)
-        (push input inputs)))
+        (push input inputs))
+       ((traceforge-actions--shared-p scope id context)
+        (push (cons input command) shared))))
+    ;; 先讓情境和全域動作取得按鍵，再借用仍可用的鍵，最後才封鎖已解除的鍵。
+    (dolist (pair shared)
+      (traceforge-actions--bind-if-free map (car pair) (cdr pair))
+      (push (car pair) inputs))
     (dolist (action traceforge-actions--registry)
-      (when (or (eq (nth 2 action) scope) (eq (nth 2 action) 'global))
-        (dolist (key (traceforge-actions--removed action scheme))
+      (let* ((context (nth 2 action))
+             (use (or (eq context scope) (eq context 'global)
+                      (traceforge-actions--shared-p scope (car action) context))))
+        (dolist (key (and use (traceforge-actions--removed action scheme)))
           (let ((input (traceforge-actions--events key)))
             (traceforge-actions--bind-if-free map input #'ignore)
             (push input inputs)))))
@@ -400,6 +419,7 @@
 (defun traceforge-actions--context ()
   "根據緩衝區用途更新適用的動作情境。"
   (setq traceforge-actions--global (not (or traceforge-actions--paused (minibufferp)))
+        traceforge-actions--diff (and traceforge-actions--global (eq traceforge-actions--tool 'diff))
         traceforge-actions--commit (and traceforge-actions--global (eq traceforge-actions--tool 'commit))
         traceforge-actions--editor
         (and traceforge-actions--global (not traceforge-actions--tool)
@@ -408,7 +428,7 @@
 
 (defun traceforge-actions-set-tool (tool)
   "設定主模式後，以 TOOL 指定目前緩衝區的工具情境。nil 恢復自動判斷。"
-  (unless (memq tool '(nil commit)) (user-error "未知的工具視窗情境 %s" tool))
+  (unless (memq tool '(nil commit diff)) (user-error "未知的工具視窗情境 %s" tool))
   (setq traceforge-actions--tool tool)
   (traceforge-actions--context))
 

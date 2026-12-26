@@ -2,6 +2,8 @@
 (require 'cl-lib)
 (require 'jit-lock)
 (require 'traceforge-appearance)
+(require 'traceforge-actions)
+(require 'traceforge-editing)
 (require 'traceforge-workbench)
 (require 'traceforge-git-query)
 (require 'traceforge-git-patch)
@@ -128,7 +130,28 @@
   (buffer-disable-undo)
   (setq-local truncate-lines t bidi-paragraph-direction 'left-to-right
               display-line-numbers nil left-margin-width 6
-              filter-buffer-substring-function #'traceforge-git-diff--copy))
+              filter-buffer-substring-function #'traceforge-git-diff--copy)
+  (use-local-map (define-keymap :parent traceforge-git-diff-mode-map
+                                "q" #'ignore "g" #'ignore
+                                "<remap> <traceforge-editing-copy>" #'traceforge-git-diff--copy-selection))
+  (traceforge-actions-set-tool 'diff))
+
+(defun traceforge-git-diff--copy-selection ()
+  "只複製此側的實際文字。沒有選取時保留整行貼上的語意。"
+  (interactive)
+  (let* ((region (use-region-p))
+         (start (if region (region-beginning) (line-beginning-position)))
+         (end (if region (region-end) (line-beginning-position 2)))
+         (text (filter-buffer-substring start end)))
+    (cond
+     ((string-empty-p text) (message "沒有可複製的內容"))
+     (region (kill-new text))
+     (t
+      (unless (string-suffix-p "\n" text) (setq text (concat text "\n")))
+      (kill-new (propertize text 'traceforge-whole-line t))
+      (push-mark start t t)
+      (goto-char end)
+      (traceforge-editing-temporary-selection)))))
 
 (defun traceforge-git-diff--render (view entry pair)
   "在 VIEW 的目前側呈現 ENTRY 與 PAIR，須先由呼叫端核對比較結果。"
@@ -276,7 +299,8 @@
   "釋放 VIEW，先撤回自身再通知，以免干擾下一個預覽。"
   (let ((release (traceforge-gv-release view)) (inhibit-quit t))
     (setf (traceforge-gv-release view) nil)
-    (when (traceforge-git-diff-current-p view) (setq traceforge-git-diff--current nil))
+    (when (traceforge-git-diff-current-p view)
+      (setq traceforge-git-diff--current nil))
     (when-let* ((timer (traceforge-gv-timer view))) (cancel-timer timer))
     (dolist (b (list (traceforge-gv-left view) (traceforge-gv-right view)))
       (when (buffer-live-p b) (kill-buffer b)))

@@ -280,6 +280,31 @@
       (should (equal (traceforge-settings--capture nil) "C-<mouse-1>"))
       (should-not unread-command-events))))
 
+(ert-deftest tf-settings-diff-keymap ()
+  "沒有動作時隱藏 Diff Viewer，登記後可從按鍵和分類查詢。"
+  (tf-settings
+    (traceforge-settings-open)
+    (tf-settings-press traceforge-settings--nav "Keymap")
+    (with-current-buffer (window-buffer traceforge-settings--pane)
+      (goto-char (point-min))
+      (should-not (search-forward "Diff Viewer" nil t)))
+    (let ((id "NextDiff"))
+      (traceforge-actions-register id #'ignore '(:context diff :keys ("<f7>")))
+      (unwind-protect
+          (progn
+            (traceforge-settings--filter 'shortcut "<f7>")
+            (with-current-buffer (window-buffer traceforge-settings--pane)
+              (goto-char (point-min))
+              (should (search-forward "Diff Viewer" nil t))
+              (should (search-forward "Next Difference" nil t))
+              (should (equal id (get-text-property (1- (point)) 'traceforge-action))))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) tf-settings-profile)))
+              (traceforge-settings--edit id 'add "<f6>"))
+            (traceforge-settings--edit id 'remove "<f7>")
+            (should (equal '("<f6>") (traceforge-actions-keys id))))
+        (traceforge-settings-cancel)
+        (traceforge-actions-unregister id)))))
+
 (ert-deftest tf-settings-commit-keymap ()
   "同鍵跨情境可查、可改，隱藏無符合項目的群組。"
   (tf-settings

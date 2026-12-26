@@ -6,9 +6,11 @@ param(
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [string]$Git = (Join-Path $env:ProgramFiles 'Git/cmd/git.exe'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$Benchmark,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
+if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
 foreach ($tool in $Git,$emacs,$Python) {
@@ -146,13 +148,27 @@ function Invoke-QueryEmacs([string[]]$Options) {
     }
     $proc = [Diagnostics.Process]::Start($info)
     $log = $proc.StandardError.ReadToEndAsync()
+    if ($Benchmark) { Write-QueryPeak $proc }
     if (!$proc.WaitForExit(120000)) { throw "Emacs 測試逾時 $($proc.Id)" }
     if ([IO.File]::Exists("$lab/result.log")) { Get-Content -LiteralPath "$lab/result.log" -Encoding utf8 }
     if ($proc.ExitCode) { throw "Emacs 執行失敗 $($log.Result)" }
+}
+
+function Write-QueryPeak([Diagnostics.Process]$Process) {
+    $end = [datetime]::UtcNow.AddSeconds(120)
+    $peak = 0L
+    while (!$Process.WaitForExit(50)) {
+        if ([datetime]::UtcNow -gt $end) { throw "量測逾時 $($Process.Id)" }
+        $Process.Refresh()
+        if (!$Process.HasExited) { $peak = [Math]::Max($peak,$Process.PeakWorkingSet64) }
+    }
+    'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
 }
 
 if ($Compile) {
     Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
 }
-Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el")
+$options = @('-l',"$PSScriptRoot/git-query.el")
+if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
+Invoke-QueryEmacs $options

@@ -9,6 +9,7 @@
 (require 'traceforge-workbench)
 
 (defvar traceforge-run-directory nil "工作台提供的 Lisp 原始碼目錄。")
+(defvar traceforge-run-cache-directory nil "啟動時已驗證的快取絕對路徑，nil 表示只用原始碼。")
 (defvar traceforge-run-mode)
 (defvar traceforge-find-window-occurrence-function nil)
 (declare-function traceforge-find-window-rerun-here "traceforge-find-window" ())
@@ -75,16 +76,75 @@
 (defvar traceforge-run--timer nil "程序於確認期間結束時，在通知外繼續操作的計時器。")
 (defvar traceforge-run--busy nil "目前操作尚未完成，禁止重入。")
 
-(defun traceforge-run--load (feature entry)
-  "向工作台指定目錄載入 FEATURE，確認 ENTRY 定義於預期檔案。"
+(defun traceforge-run--load (feature entry &optional cache)
+  "載入 FEATURE 並確認 ENTRY 的來源。CACHE 為選定的位元組碼目錄，預設使用安裝原始碼。"
   (unless (and (stringp traceforge-run-directory) (file-name-absolute-p traceforge-run-directory))
     (user-error "未指定執行模組來源目錄"))
   (let* ((native-comp-jit-compilation nil)
-         (file (expand-file-name (concat (symbol-name feature) ".el") traceforge-run-directory)))
+         (file (expand-file-name (concat (symbol-name feature) (if cache ".elc" ".el"))
+                                 (or cache traceforge-run-directory))))
     (unless (file-regular-p file) (user-error "找不到執行模組 %s" file))
     (require feature file)
     (unless (file-equal-p file (symbol-file entry 'defun))
       (user-error "執行模組來源不符 %s" file))))
+
+(defconst traceforge-run--test-modules
+  '((traceforge-test-go-events . traceforge-test-go-events-create)
+    (traceforge-tests . traceforge-tests-attach))
+  "依載入順序列出必須使用同一來源的測試模組與入口。")
+
+(defun traceforge-run--bytes (file)
+  "讀取 FILE 的原始位元組，保留編碼與換行。"
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(defun traceforge-run--cached-p (module)
+  "確認 MODULE 的快取位元組碼可讀且原始碼仍與編譯時相同。"
+  (let* ((name (concat (symbol-name (car module)) ".el"))
+         (copy (expand-file-name name traceforge-run-cache-directory))
+         (compiled (concat copy "c")))
+    (and (file-regular-p compiled) (file-readable-p compiled)
+         (equal (traceforge-run--bytes copy)
+                (traceforge-run--bytes (expand-file-name name traceforge-run-directory))))))
+
+(defconst traceforge-run--origin-error "測試模組來源不一致，請重新啟動 TraceForge"
+  "無法沿用測試模組來源時的處理提示。")
+
+(defun traceforge-run--test-origin (module cache)
+  "核對 MODULE 的入口來自安裝目錄或 CACHE，尚未載入則回傳 nil。"
+  (when (featurep (car module))
+    (let ((file (symbol-file (cdr module) 'defun))
+          (name (concat (symbol-name (car module)) ".el")))
+      (cond ((and file (file-equal-p file (expand-file-name name traceforge-run-directory))) 'source)
+            ((and file cache (file-equal-p file (expand-file-name (concat name "c") cache))) 'compiled)
+            (t (user-error "%s" traceforge-run--origin-error))))))
+
+(defun traceforge-run--test-cache (origins cache)
+  "依兩個模組的 ORIGINS 選擇 CACHE 或原始碼，禁止使用不同來源。"
+  (cond
+   ((and (memq 'source origins) (memq 'compiled origins))
+    (user-error "%s" traceforge-run--origin-error))
+   ((memq 'source origins) nil)
+   ((not (memq nil origins)) cache)
+   ((and cache (condition-case nil
+                   (seq-every-p #'traceforge-run--cached-p traceforge-run--test-modules)
+                 (file-error nil)))
+    cache)
+   ((memq 'compiled origins) (user-error "%s" traceforge-run--origin-error))))
+
+(defun traceforge-run--load-tests ()
+  "以同一來源依序載入測試事件和結果樹。"
+  (let* ((cache (and (stringp traceforge-run-cache-directory)
+                     (file-name-absolute-p traceforge-run-cache-directory)
+                     traceforge-run-cache-directory))
+         (origins (mapcar (lambda (item) (traceforge-run--test-origin item cache))
+                          traceforge-run--test-modules))
+         (chosen (traceforge-run--test-cache origins cache)))
+    (dolist (item traceforge-run--test-modules)
+      (unless (featurep (car item))
+        (traceforge-run--load (car item) (cdr item) chosen)))))
 
 (defun traceforge-run--load-selection ()
   "先核對 Go 工具設定模組，再載入依賴它的測試設定。"
@@ -505,8 +565,7 @@
 (defun traceforge-run--test-request (plan)
   "為 PLAN 準備測試分頁，從準備開始即由分頁負責清理。"
   (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p)
-  (traceforge-run--load 'traceforge-test-go-events 'traceforge-test-go-events-create)
-  (traceforge-run--load 'traceforge-tests 'traceforge-tests-attach)
+  (traceforge-run--load-tests)
   (traceforge-run--load 'traceforge-test-tab 'traceforge-test-tab-prepare)
   (let* ((root (traceforge-run-plan-root plan))
          (config (traceforge-test-go-configuration root (traceforge-run-plan-choice plan)))

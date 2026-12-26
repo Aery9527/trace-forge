@@ -244,7 +244,7 @@ if ($Compile) {
 $failed = $false
 $entry = if ($Benchmark) { "$root/lisp/benchmark-run.el" } else { "$PSScriptRoot/$suite.el" }
 $timeout = if ($Benchmark) { 300000 } else { 180000 }
-$rounds = if ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','console' } else { 'console' }
+$rounds = if ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','test-cache','console' } else { 'console' }
 foreach ($round in $rounds) {
     $info = New-TestEmacs
     $logPath = "$lab/$round.log"

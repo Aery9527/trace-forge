@@ -2204,6 +2204,126 @@
         (should (equal traceforge-run--last tf-rt-path))
         (should-not (get-buffer-window owner))))))
 
+(defvar traceforge-run-cache-directory nil "本輪指定的位元組碼目錄。")
+(defconst tf-rc-events "traceforge-test-go-events.el" "事件模組檔名。")
+(defconst tf-rc-tree "traceforge-tests.el" "結果樹模組檔名。")
+(defconst tf-rc-modules
+  `((,tf-rc-events . traceforge-test-go-events-create) (,tf-rc-tree . traceforge-tests-attach))
+  "兩個可使用快取的模組及其入口。")
+
+(defun tf-rc-compile (cache)
+  "在獨立程序將兩個模組的副本編譯到 CACHE。"
+  (dolist (item tf-rc-modules)
+    (copy-file (expand-file-name (car item) tf-rx-lib) cache))
+  (let ((default-directory cache))
+    (should (zerop (call-process (expand-file-name invocation-name invocation-directory)
+                                 nil nil nil "-Q" "--batch" "--init-directory"
+                                 user-emacs-directory "-L" tf-rx-lib "-L" cache
+                                 "-f" "batch-byte-compile" tf-rc-events tf-rc-tree)))))
+
+(defmacro tf-rc-with (&rest body)
+  "在快取測試專用程序中以獨立副本執行 BODY，結束後卸載測試模組。"
+  (declare (indent 0))
+  `(let* ((traceforge-run-cache-directory
+           (file-name-as-directory (make-temp-file (expand-file-name "快取-" tf-rx-lab) t))))
+     (tf-rc-compile traceforge-run-cache-directory)
+     (unwind-protect
+         (tf-rt-with 'trusted
+           (tf-rt-point tf-rt-one)
+           ,@body)
+       (dolist (unit '(traceforge-test-tab traceforge-tests traceforge-test-go-events))
+         (when (featurep unit) (unload-feature unit t))))))
+
+(defun tf-rc-check (compiled)
+  "實際執行一項測試，依 COMPILED 核對兩個入口與其他模組的來源。"
+  (traceforge-run-current)
+  (tf-rt-done)
+  (should (string-search tf-rt-first (tf-rt-output tf-rt-first)))
+  (dolist (item tf-rc-modules)
+    (let ((file (if compiled (expand-file-name (concat (car item) "c") traceforge-run-cache-directory)
+                  (expand-file-name (car item) tf-rx-lib))))
+      (should (file-equal-p file (symbol-file (cdr item) 'defun)))
+      (should (eq compiled (byte-code-function-p (symbol-function (cdr item)))))))
+  (should (file-equal-p (expand-file-name "traceforge-test-tab.el" tf-rx-lib)
+                        (symbol-file 'traceforge-test-tab-prepare 'defun))))
+
+(defun tf-rc-changed (name fn)
+  "暫時變更安裝副本 NAME，執行 FN 後還原原始位元組。"
+  (let* ((file (expand-file-name name tf-rx-lib))
+         (backup (make-temp-file "original-")))
+    (copy-file file backup t)
+    (unwind-protect
+        (progn (write-region "\n;; 更新\n" nil file t 'silent) (funcall fn))
+      (copy-file backup file t))))
+
+(defun tf-rc-missing (name)
+  "移開測試快取中的 NAME。"
+  (let ((file (expand-file-name name traceforge-run-cache-directory)))
+    (rename-file file (concat file ".old"))))
+
+(ert-deftest tf-rc-compiled ()
+  (tf-rc-with (tf-rc-check t)))
+
+(ert-deftest tf-rc-no-cache ()
+  (tf-rc-with (let ((traceforge-run-cache-directory nil)) (tf-rc-check nil))))
+
+(ert-deftest tf-rc-events-updated ()
+  (tf-rc-with (tf-rc-changed tf-rc-events (lambda () (tf-rc-check nil)))))
+
+(ert-deftest tf-rc-tree-updated ()
+  (tf-rc-with (tf-rc-changed tf-rc-tree (lambda () (tf-rc-check nil)))))
+
+(ert-deftest tf-rc-no-copy ()
+  (tf-rc-with (tf-rc-missing tf-rc-events) (tf-rc-check nil)))
+
+(ert-deftest tf-rc-no-tree-code ()
+  (tf-rc-with (tf-rc-missing (concat tf-rc-tree "c")) (tf-rc-check nil)))
+
+(ert-deftest tf-rc-no-event-code ()
+  (tf-rc-with (tf-rc-missing (concat tf-rc-events "c")) (tf-rc-check nil)))
+
+(ert-deftest tf-rc-reuse ()
+  (tf-rc-with
+    (tf-rc-check t)
+    (let ((before (symbol-function 'traceforge-tests-attach)))
+      (tf-rt-point tf-rt-one)
+      (tf-rc-changed tf-rc-tree (lambda () (tf-rc-check t)))
+      (should (eq before (symbol-function 'traceforge-tests-attach))))))
+
+(ert-deftest tf-rc-partial-source ()
+  (tf-rc-with
+    (require 'traceforge-test-go-events (expand-file-name tf-rc-events tf-rx-lib))
+    (tf-rc-check nil)))
+
+(defun tf-rc-load-events ()
+  "模擬載入事件位元組碼後中斷。"
+  (require 'traceforge-test-go-events
+           (expand-file-name (concat tf-rc-events "c") traceforge-run-cache-directory)))
+
+(ert-deftest tf-rc-partial-code ()
+  (tf-rc-with (tf-rc-load-events) (tf-rc-check t)))
+
+(ert-deftest tf-rc-partial-invalid ()
+  (tf-rc-with
+    (tf-rc-load-events)
+    (tf-rc-missing tf-rc-tree)
+    (should (string-search "重新啟動 TraceForge"
+                           (error-message-string (should-error (traceforge-run-current) :type 'user-error))))
+    (should-not (featurep 'traceforge-tests))))
+
+(ert-deftest tf-rc-foreign ()
+  (tf-rc-with
+    (require 'traceforge-test-go-events (expand-file-name tf-rc-events traceforge-run-cache-directory))
+    (should-error (traceforge-run-current) :type 'user-error)
+    (should-not (featurep 'traceforge-tests))))
+
+(ert-deftest tf-rc-mixed ()
+  (tf-rc-with
+    (tf-rc-load-events)
+    (require 'traceforge-tests (expand-file-name tf-rc-tree tf-rx-lib))
+    (should-error (traceforge-run-current) :type 'user-error)
+    (should-not (featurep 'traceforge-test-tab))))
+
 (ert-deftest tf-rt-preview ()
   (tf-rt-with 'preview
     (tf-rt-no-tests)
@@ -2864,7 +2984,10 @@
   (set-frame-size nil 145 40)
   (redisplay t)
   (when-let* ((test (getenv "TF_RUN_TEST_COLD")))
-    (let ((stats (ert-run-tests-batch (if (equal test "test-cold") 'tf-rt-cold 'tf-rt-preview)))
+    (let ((stats (ert-run-tests-batch (pcase test
+                                        ("test-cold" 'tf-rt-cold)
+                                        ("test-cache" "^tf-rc-")
+                                        ("test-preview" 'tf-rt-preview))))
           (coding-system-for-write 'utf-8-unix))
       (with-current-buffer "*Messages*"
         (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))

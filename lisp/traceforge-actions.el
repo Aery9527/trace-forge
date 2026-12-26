@@ -68,6 +68,7 @@
     ("ReplaceInPath" . "Replace in Files…")
     ("ActivateFindToolWindow" . "Find")
     ("ActivateCommitToolWindow" . "Commit")
+    ("CheckinProject" . "Commit…")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")
@@ -169,12 +170,20 @@
   (traceforge-actions--validate-key key)
   (mapconcat #'traceforge-actions--key-text (split-string key " ") ", "))
 
+(defvar traceforge-actions--event-cache nil "只在一次鍵位表重建期間共用已核對的事件向量。")
+
 (defun traceforge-actions--events (key)
+  "取得 KEY 對應的唯讀事件向量。"
+  (or (and traceforge-actions--event-cache (gethash key traceforge-actions--event-cache))
+      (traceforge-actions--parse-events key)))
+
+(defun traceforge-actions--parse-events (key)
   "將 KEY 轉成可比較的事件向量，保留 Escape 與實體輸入鍵。"
   (traceforge-actions--validate-key key)
   (let ((events (vconcat (kbd key))))
     (when (seq-some (lambda (event) (memq event '(27 escape tab return))) events)
       (user-error "保留的實體鍵 %s" key))
+    (when traceforge-actions--event-cache (puthash key events traceforge-actions--event-cache))
     events))
 
 (defun traceforge-actions--validated (keys)
@@ -201,12 +210,36 @@
   (mapcar (lambda (scheme) (copy-sequence (car scheme)))
           (append traceforge-actions--builtins traceforge-actions--copies)))
 
+(defconst traceforge-actions--yielding '("CheckinProject")
+  "個人方案和外掛已有的同鍵或前綴可優先於這些動作的預設鍵。")
+
+(defun traceforge-actions--override (id scheme)
+  "取得 SCHEME 中 ID 的修改或複製時的覆寫，空綁定也傳回該筆。"
+  (or (assoc id (nth 2 scheme)) (assoc id (nth 1 scheme))))
+
+(defun traceforge-actions--occupied-p (action scheme key)
+  "在 SCHEME 比對其他已登記動作的原始鍵位，不遞迴解析 ACTION 的預設 KEY。"
+  (let ((input (traceforge-actions--events key)))
+    (cl-loop for (id _ context defaults) in traceforge-actions--registry
+             unless (equal id (car action))
+             thereis
+             (cl-loop with entry = (traceforge-actions--override id scheme)
+                      for other in (if entry (cdr entry) defaults)
+                      for events = (traceforge-actions--events other)
+                      thereis (if (= (length input) (length events))
+                                  (and (eq context (nth 2 action)) (equal input events))
+                                (if (< (length input) (length events))
+                                    (equal input (seq-take events (length input)))
+                                  (equal events (seq-take input (length events)))))))))
+
 (defun traceforge-actions--bindings (action scheme)
   "依 SCHEME 解析 ACTION，保留明確的空綁定。"
-  (let ((id (car action)))
-    (if-let* ((entry (or (assoc id (nth 2 scheme)) (assoc id (nth 1 scheme)))))
+  (let ((id (car action)) (defaults (nth 3 action)))
+    (if-let* ((entry (traceforge-actions--override id scheme)))
         (cdr entry)
-      (nth 3 action))))
+      (if (member id traceforge-actions--yielding)
+          (seq-remove (lambda (key) (traceforge-actions--occupied-p action scheme key)) defaults)
+        defaults))))
 
 (defun traceforge-actions-keys (id)
   "取得動作 ID 在目前方案中的所有按鍵。"
@@ -406,7 +439,7 @@
 
 (defun traceforge-actions--build (profile)
   "檢查所有方案，再建立 PROFILE 對應的鍵位表。"
-  (let (maps)
+  (let ((traceforge-actions--event-cache (make-hash-table :test #'equal)) maps)
     (dolist (scheme (append traceforge-actions--builtins traceforge-actions--copies))
       (let ((entries (traceforge-actions--entries scheme)))
         (traceforge-actions--check (car scheme) entries)

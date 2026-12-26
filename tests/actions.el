@@ -23,6 +23,90 @@
            (progn (traceforge-actions-mode 1) ,@body)
          (traceforge-actions-mode -1)))))
 
+(defun tf-actions-register-commit ()
+  "登記開啟 Commit 的預設快捷鍵。"
+  (traceforge-actions-register "CheckinProject" #'forward-char '(:keys ("C-k"))))
+
+(ert-deftest tf-actions-commit-chord ()
+  "既有個人方案可含連續鍵，未選用的內建方案仍保留單鍵。"
+  (tf-with-actions
+    (tf-actions-register-commit)
+    (traceforge-actions-register "Prev" #'backward-char nil)
+    (let ((state ["舊方案" [["舊方案" [] [["Prev" "C-k C-h"]]]]]))
+      (traceforge-actions-restore state)
+      (should (equal (traceforge-actions-snapshot) state))
+      (should-not (traceforge-actions-keys "CheckinProject"))
+      (should-not (traceforge-actions-find "C-k"))
+      (should (eq (key-binding (kbd "C-k C-h")) #'backward-char))
+      (traceforge-actions-select tf-action-base)
+      (should (equal (traceforge-actions-name "CheckinProject") "Commit…"))
+      (should (equal (traceforge-actions-find "C-k") '("CheckinProject")))
+      (should (eq (key-binding (kbd "C-k")) #'forward-char))
+      (traceforge-actions-select "舊方案")
+      (traceforge-actions-copy "複製")
+      (should-not (traceforge-actions-keys "CheckinProject"))
+      (traceforge-actions-bind "Prev" nil)
+      (should (equal (traceforge-actions-keys "CheckinProject") '("C-k")))
+      (traceforge-actions-reset "Prev")
+      (should (eq (key-binding (kbd "C-k C-h")) #'backward-char)))))
+
+(ert-deftest tf-actions-commit-global ()
+  "單鍵只讓給全域。明確的個人改鍵或解除照舊。"
+  (tf-with-actions
+    (traceforge-actions-register "Prev" #'backward-char nil)
+    (traceforge-actions-restore ["舊方案" [["舊方案" [["Prev" "C-k"]] []]]])
+    (tf-actions-register-commit)
+    (should (equal (traceforge-actions-find "C-k") '("Prev")))
+    (traceforge-actions-bind "CheckinProject" '("C-j"))
+    (should (eq (key-binding (kbd "C-j")) #'forward-char))
+    (should-error (traceforge-actions-bind "CheckinProject" '("C-k")) :type 'user-error)
+    (should (eq (key-binding (kbd "C-k")) #'backward-char))
+    (traceforge-actions-bind "CheckinProject" nil)
+    (traceforge-actions-unregister "Prev")
+    (should (eq (key-binding (kbd "C-k")) #'ignore))
+    (traceforge-actions-reset "CheckinProject")
+    (should (eq (key-binding (kbd "C-k")) #'forward-char))
+    (traceforge-actions-register "Editor" #'backward-char '(:context editor :keys ("C-k")))
+    (should (equal (traceforge-actions-find "C-k") '("Editor" "CheckinProject")))))
+
+(ert-deftest tf-actions-commit-plugin ()
+  "外掛預設的跨情境連續鍵隨註冊和解除生效。"
+  (tf-with-actions
+    (tf-actions-register-commit)
+    (traceforge-actions-register "Plugin" #'backward-char '(:context editor :keys ("C-k C-p")))
+    (should-not (traceforge-actions-keys "CheckinProject"))
+    (should (eq (key-binding (kbd "C-k C-p")) #'backward-char))
+    (traceforge-actions-set-tool 'commit)
+    (should (eq (key-binding (kbd "C-k")) #'ignore))
+    (traceforge-actions-unregister "Plugin")
+    (should (eq (key-binding (kbd "C-k")) #'forward-char))))
+
+(ert-deftest tf-actions-commit-plugin-first ()
+  "外掛先註冊時也只讓出有衝突的預設鍵。"
+  (tf-with-actions
+    (traceforge-actions-register "Plugin" #'backward-char '(:keys ("C-j C-p")))
+    (traceforge-actions-register "CheckinProject" #'forward-char '(:keys ("C-j" "C-u")))
+    (should (equal (traceforge-actions-keys "CheckinProject") '("C-u")))
+    (should (eq (key-binding (kbd "C-j C-p")) #'backward-char))
+    (traceforge-actions-set-tool 'commit)
+    (should (eq (key-binding (kbd "C-j C-p")) #'backward-char))
+    (traceforge-actions-unregister "Plugin")
+    (should (equal (traceforge-actions-keys "CheckinProject") '("C-j" "C-u")))))
+
+(ert-deftest tf-actions-commit-unregistered ()
+  "未登記的動作不占用鍵位，明確覆寫與其衝突時拒絕登記。"
+  (tf-with-actions
+    (tf-actions-register-commit)
+    (traceforge-actions-restore ["舊方案" [["舊方案" [] [["Plugin" "C-k C-p"]]]]])
+    (should (eq (key-binding (kbd "C-k")) #'forward-char))
+    (traceforge-actions-bind "CheckinProject" '("C-k" "C-l"))
+    (should-error (traceforge-actions-register "Plugin" #'backward-char nil) :type 'user-error)
+    (should (equal (traceforge-actions-keys "CheckinProject") '("C-k" "C-l")))
+    (traceforge-actions-reset "CheckinProject")
+    (traceforge-actions-register "Plugin" #'backward-char nil)
+    (should (eq (key-binding (kbd "C-k C-p")) #'backward-char))
+    (should-not (traceforge-actions-keys "CheckinProject"))))
+
 (defun tf-register-completion ()
   "建立 Windows 版預設補全動作。"
   (traceforge-actions-register tf-action-complete #'completion-at-point

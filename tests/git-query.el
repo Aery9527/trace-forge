@@ -199,6 +199,14 @@
   "將 TEXT 轉為 Git 的 UTF-8 位元組後解析。"
   (tf-gq-parse-bytes (encode-coding-string text 'utf-8-unix)))
 
+;; 與 tests/git-disk.ps1 使用相同的相對路徑，避免可比較的檔名在下一步被誤拒。
+(ert-deftest tf-gq-disk-paths ()
+  (dolist (name '("中文 [1] 😀.py" "sub/console.txt" "a/com12" "a/com1b" ".github/config"))
+    (should (equal (traceforge-git-query--path (encode-coding-string name 'utf-8-unix)) (list name))))
+  (dolist (name '("NUL" "con.py" "子目錄/Lpt².txt" "CONOUT$.log" "a/aux .txt" "a/b:stream" "a./b"
+                  "a " "sub/.GiT/config" ".git" "a//b" "/a" "a\\b" "a/.." "a/" "a?"))
+    (should (cdr (traceforge-git-query--path (encode-coding-string name 'utf-8-unix))))))
+
 (ert-deftest tf-gq-limited ()
   (dolist (path '("a/../x" "a//b" "C:/a" "/a" "a\\b" ".GIT/config" "a/aux.c" "COM1" "x:$DATA"
                   "x." "a /b" "a?" "a\nb" "bad|" "nested/"))

@@ -10,11 +10,12 @@ param(
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
+    [switch]$SubmitBenchmark,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
-if ($PanelBenchmark -or $DiffBenchmark) { $Benchmark = $true }
+if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
 if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
 if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
@@ -216,9 +217,20 @@ function Write-QueryPeak([Diagnostics.Process]$Process) {
     'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
 }
 
+if ($SubmitBenchmark) {
+    $repo = New-QueryRepo 'single'
+    $null = Invoke-QueryGit @('config','user.name','TraceForge')
+    $null = Invoke-QueryGit @('config','user.email','test@example.invalid')
+    $null = Invoke-QueryGit @('config','commit.gpgSign','false')
+    [IO.File]::WriteAllText("$repo/edit",'initial')
+    $null = Invoke-QueryGit @('add','edit')
+    $null = Invoke-QueryGit @('commit','-qm','initial')
+}
 if ($Submit) {
     . "$PSScriptRoot/git-submit.ps1"
     New-SubmitFixtures
+}
+if ($Submit -or $SubmitBenchmark) {
     foreach ($unit in 'git-marks','git-content','git-command','git-submit') {
         $file = "traceforge-$unit.el"
         [IO.File]::Copy("$root/lisp/$file", "$lib/$file")
@@ -233,10 +245,24 @@ if ($Compile) {
     }
 }
 $options = @('-l',"$PSScriptRoot/git-query.el")
-if ($Submit) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
+if ($Submit -or $SubmitBenchmark) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
 elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
-if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
+if ($SubmitBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-submit.el") }
+elseif ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 if ($DiffBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-diff.el") }
 Invoke-QueryEmacs $options
 if ($Submit) { Test-SubmitFixtures }
+if ($SubmitBenchmark) {
+    $head = Invoke-QueryGit @('rev-parse','HEAD~22')
+    foreach ($i in 1..22) {
+        $rev = "HEAD~$(22 - $i)"
+        $details = (Invoke-QueryGit @('show','--format=%H%n%P%n%B','--name-only',$rev)).Replace("`r","").Split("`n")
+        if ($details.Count -ne 6 -or $details[1] -cne $head -or $details[2] -cne "change $i" -or
+            $details[3] -or $details[4] -or $details[5] -cne 'edit') { throw "提交紀錄不符 $i" }
+        $head = $details[0]
+    }
+    if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -cne '23' -or
+        (Invoke-QueryGit @('show','HEAD:edit')) -cne 'v22' -or
+        (Invoke-QueryGit @('status','--porcelain'))) { throw '單檔提交量測結果不符' }
+}

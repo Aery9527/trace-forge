@@ -33,10 +33,12 @@ if ((Get-FileHash -LiteralPath "$Runtime/$runner").Hash -cne $digest) { throw '�
 [void][IO.Directory]::CreateDirectory("$lab/native")
 [IO.File]::Copy("$Runtime/$runner", "$init/$runner")
 [IO.File]::Copy("$root/native/runner.sha256", "$lab/native/runner.sha256")
-foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','trust-ui','run-console','git-query') {
+foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','trust-ui','run-console','git-query','git-patch','git-files') {
     [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
 }
 
+[void][IO.Directory]::CreateDirectory("$lab/scripts")
+foreach ($file in 'read-git-file.ps1', 'workspace-paths.ps1') { [IO.File]::Copy("$root/scripts/$file", "$lab/scripts/$file") }
 if ($PanelBenchmark) { [IO.File]::Copy("$root/lisp/traceforge-git.el", "$lib/traceforge-git.el") }
 
 function New-QueryProcess([string]$Tool, [string]$Folder) {
@@ -142,6 +144,7 @@ function Invoke-QueryEmacs([string[]]$Options) {
     $info = New-QueryProcess $emacs $lab
     $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
     $info.Environment['TRACEFORGE_GIT'] = $Git
+    $info.Environment['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
     $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
     $info.Environment['GIT_INDEX_FILE'] = "$lab/wrong/.git/index"
     $info.Environment['GIT_CONFIG_COUNT'] = '1'
@@ -175,6 +178,7 @@ if ($Compile) {
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
 }
 $options = @('-l',"$PSScriptRoot/git-query.el")
+if (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
 if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 Invoke-QueryEmacs $options

@@ -86,6 +86,7 @@
     - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
     - [Git 差異檢視](../lisp/sd-leaf-git-diff.md): 在唯讀雙欄預覽對齊文字、同步捲動與巡覽差異區塊。
     - [Git 勾選](../lisp/sd-leaf-git-marks.md): 判斷可勾選的檔案，依路徑與變更種類保留勾選。
+    - [Git 提交內容](../lisp/sd-leaf-git-content.md): 依最新清單核對勾選，整理字面路徑與提交訊息。
     - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異及開啟來源。後續整合提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。

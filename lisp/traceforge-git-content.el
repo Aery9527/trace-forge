@@ -1,0 +1,91 @@
+;;; traceforge-git-content.el --- 核對勾選與準備 Git 提交內容 -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(require 'traceforge-git-query)
+(require 'traceforge-git-marks)
+
+(defun traceforge-git-content--message (text)
+  "將 TEXT 轉成 Git 要讀取的 UTF-8 訊息，保留註解行和行尾空白。"
+  (unless (and (stringp text)
+               (not (string-match-p (rx (not (in "\1-\uD7FF\uE000-\U0010ffff"))) text))
+               (or (multibyte-string-p text) (not (string-match-p "[\200-\377]" text))))
+    (user-error "提交訊息含有 NUL 或無效字元"))
+  (unless (string-match-p (rx (not (in "\t-\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000"))) text)
+    (user-error "請輸入提交訊息"))
+  (let* ((lf (replace-regexp-in-string "\r\n?" "\n" (substring-no-properties text) t t))
+         (bytes (encode-coding-string (if (string-suffix-p "\n" lf) lf (concat lf "\n")) 'utf-8-unix)))
+    (when (> (length bytes) 65536) (user-error "提交訊息超過 64 KiB"))
+    bytes))
+
+(defun traceforge-git-content--missing (before selected)
+  "指出 BEFORE 中未能沿用到 SELECTED 的第一個路徑。"
+  (let ((paths (make-hash-table :test #'equal)))
+    (dolist (row selected) (puthash (traceforge-git-entry-path row) t paths))
+    (dolist (row (traceforge-git-marks-selected before))
+      (let ((path (traceforge-git-entry-path row)))
+        (unless (gethash path paths)
+          (user-error "勾選已失效，請重新確認 %s" path))))
+    (user-error "勾選已失效，請重新確認變更清單")))
+
+(defun traceforge-git-content--refresh (before rows)
+  "依最新 ROWS 重建 BEFORE 的勾選，不能只提交仍有效的部分。"
+  (when (zerop (traceforge-git-marks-count before)) (user-error "請先勾選檔案"))
+  (let ((marks (traceforge-git-marks-create)))
+    (dolist (row rows)
+      (when (member (traceforge-git-entry-xy row) '("DD" "AU" "UD" "UA" "DU" "AA" "UU"))
+        (user-error "請先解決合併衝突 %s" (traceforge-git-entry-path row)))
+      (traceforge-git-marks-add marks row before))
+    (let ((selected (traceforge-git-marks-selected marks)))
+      (unless (= (traceforge-git-marks-count before) (length selected))
+        (traceforge-git-content--missing before selected))
+      selected)))
+
+(defun traceforge-git-content--overlap (a b)
+  "拒絕同名或互為上下層的 A、B 兩個路徑。"
+  (user-error "提交路徑重疊，請先分開處理 %s 與 %s" a b))
+
+(defun traceforge-git-content--paths (selected rows)
+  "在完整 ROWS 檢查涉及 SELECTED 的重疊，依清單順序傳回路徑。"
+  (let ((all (make-hash-table :test #'equal))
+        (checked (make-hash-table :test #'equal))
+        (items (make-hash-table :test #'eq)) paths)
+    (dolist (row selected) (puthash row t items))
+    (dolist (row rows)
+      (let ((include (gethash row items)))
+        (dolist (path (list (traceforge-git-entry-original row) (traceforge-git-entry-path row)))
+          (when path
+            (let* ((key (downcase (string-remove-suffix "/" path))) (other (gethash key all)))
+              (when (and other (or include (gethash key checked)))
+                (traceforge-git-content--overlap path other))
+              (puthash key path all)
+              (when include
+                (when (or (string-empty-p path) (string-search "\0" path))
+                  (user-error "提交路徑無效"))
+                (puthash key t checked)
+                (push path paths)))))))
+    ;; 勾選的子項查全部上層，其餘子項只查勾選的上層。
+    (maphash
+     (lambda (key path)
+       (let ((include (gethash key checked)) (start 0) slash)
+         (while (setq slash (string-search "/" key start))
+           (let* ((parent (substring key 0 slash)) (other (gethash parent all)))
+             (when (and other (or include (gethash parent checked)))
+               (traceforge-git-content--overlap path other)))
+           (setq start (1+ slash)))))
+     all)
+    (nreverse paths)))
+
+(defun traceforge-git-content--encode (paths)
+  "將 PATHS 轉成以 NUL 分隔及結尾的 UTF-8 位元組。"
+  (encode-coding-string (concat (string-join paths "\0") "\0") 'utf-8-unix))
+
+(defun traceforge-git-content-prepare (before rows message)
+  "核對原勾選 BEFORE 與同一工作樹的最新查詢 ROWS，傳回路徑與 MESSAGE 位元組配對。"
+  (save-match-data
+    (let* ((case-fold-search nil)
+           (body (traceforge-git-content--message message))
+           (selected (traceforge-git-content--refresh before rows))
+           (paths (traceforge-git-content--paths selected rows)))
+      (cons (traceforge-git-content--encode paths) body))))
+
+(provide 'traceforge-git-content)
+;;; traceforge-git-content.el ends here

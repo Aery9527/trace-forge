@@ -3722,10 +3722,44 @@
 (ert-deftest tf-workbench-test-scope ()
   (tf-wb-run-context
     (let ((traceforge-workbench-test-name-function (lambda () (push buffer-file-name called) tf-wb-test-name)))
-      (dolist (file (list tf-wb-go-main "a.py" "Main.java" "x_TEST.go" tf-wb-test-file))
+      (dolist (file (list tf-wb-go-main "a.py" "Main.java" "x_TEST.go" "b.PY" tf-wb-test-file))
         (let ((buffer-file-name (expand-file-name file root)))
           (tf-wb-ctx-click 4)))
-      (should (equal called (list (expand-file-name tf-wb-test-file root)))))))
+      (should (equal called (mapcar (lambda (name) (expand-file-name name root))
+                                    (list tf-wb-test-file "b.PY" "a.py")))))))
+
+(ert-deftest tf-workbench-test-python-fallback ()
+  (tf-wb-run-context
+    (let ((traceforge-workbench-test-name-function nil))
+      (dolist (value '(absent nil "" "  " t))
+        (setq traceforge-workbench-test-name-function
+              (unless (eq value 'absent) (lambda () (push (point) called) value)))
+        (tf-wb-ctx-click 3)
+        (should (equal tf-wb-run-label (cadr (car (last (tf-wb-ctx-items)))))))
+      (should (equal called '(3 3 3 3))))))
+
+(ert-deftest tf-workbench-test-python-point ()
+  (tf-wb-run-context
+    (let* ((buffer-file-name (expand-file-name "ledger.py" root))
+           (name "Unittests for ledger.Ledger.test_fee")
+           (traceforge-workbench-test-name-function
+            (lambda ()
+              (should (= (point) 5))
+              (should (use-region-p))
+              (goto-char 1)
+              (set-mark 4)
+              (setq mark-active nil)
+              name)))
+      (goto-char 5)
+      (set-mark 2)
+      (setq mark-active t tf-wb-ctx-choice (format "Run '%s'" name))
+      (tf-wb-ctx-click 3)
+      (should (equal (list called (point) (mark) mark-active) '(5 5 2 t)))
+      (setq tf-wb-ctx-choice nil
+            traceforge-workbench-test-name-function (lambda () (make-string 64 ?y)))
+      (tf-wb-ctx-click 6)
+      (should (equal (cadr (car (last (tf-wb-ctx-items))))
+                     (concat "Run '" (make-string (- 40 (string-width "…")) ?y) "…'"))))))
 
 (ert-deftest tf-workbench-test-region ()
   (tf-wb-run-context

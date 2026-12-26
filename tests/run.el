@@ -2334,17 +2334,21 @@
     (should-error (traceforge-run-current) :type 'user-error)
     (should-not (featurep 'traceforge-test-tab))))
 
+(defun tf-rt-menu (label)
+  "在游標處送出右鍵事件，選取原生選單中的 LABEL。"
+  (redisplay t)
+  (cl-letf (((symbol-function 'x-popup-menu)
+             (lambda (_ menu)
+               (let (key)
+                 (map-keymap (lambda (event item)
+                               (when (equal (cadr item) label) (setq key event))) menu)
+                 (list (should key))))))
+    (execute-kbd-macro (vector (list 'mouse-3 (posn-at-point (point)))))))
+
 (ert-deftest tf-rx-tests-menu ()
   (tf-rt-with 'trusted
     (tf-rt-point tf-rt-one)
-    (redisplay t)
-    (cl-letf (((symbol-function 'x-popup-menu)
-               (lambda (_ menu)
-                 (let (key)
-                   (map-keymap (lambda (event item)
-                                 (when (equal (cadr item) "Run 'TestOne in demo'") (setq key event))) menu)
-                   (list (should key))))))
-      (execute-kbd-macro (vector (list 'mouse-3 (posn-at-point (point))))))
+    (tf-rt-menu "Run 'TestOne in demo'")
     (tf-rt-done)
     (should-not (string-search tf-rt-second (tf-rt-output tf-rt-first)))))
 
@@ -3005,6 +3009,19 @@
     (should-not (featurep 'traceforge-test-go))
     (should-not (featurep 'traceforge-run-console))
     (should-error (traceforge-run-current) :type 'user-error)))
+
+(ert-deftest tf-rx-python-tests-menu ()
+  (tf-rx-with 'trusted
+    (tf-rp-code)
+    (tf-rt-point tf-rp-alpha)
+    (tf-rt-menu (format "Run '%s'" tf-rp-label))
+    (tf-rp-result tf-rp-name nil nil)
+    (erase-buffer)
+    (insert tf-rp-script)
+    (tf-rt-point nil)
+    (tf-rt-menu "Run 'alpha'")
+    (tf-rx-visible tf-rp-main)
+    (should-not traceforge-run--choice)))
 
 (ert-deftest tf-rx-python-tests-method ()
   (tf-rx-with 'trusted

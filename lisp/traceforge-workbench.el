@@ -435,6 +435,178 @@
   "依分頁列由左至右的順序列出仍開啟的檔案。"
   (seq-filter #'buffer-live-p traceforge-workbench--tabs))
 
+(cl-defstruct (traceforge-workbench-preview (:conc-name traceforge-wb-preview-))
+  title left right release)
+
+(defvar traceforge-workbench--preview nil "檔案分頁之後的單一唯讀預覽。")
+(defvar traceforge-workbench--peer nil "預覽顯示時的右側窗格。")
+(defvar traceforge-workbench--preview-formats nil "分割前的編輯區分頁列和狀態列。")
+
+(defun traceforge-workbench--preview-left ()
+  "回傳預覽分頁的識別緩衝區。"
+  (and traceforge-workbench--preview (traceforge-wb-preview-left traceforge-workbench--preview)))
+
+(defun traceforge-workbench--preview-uses-p (buffer)
+  "BUFFER 是否由目前預覽使用。"
+  (and traceforge-workbench--preview
+       (or (eq buffer (traceforge-workbench--preview-left))
+           (eq buffer (traceforge-wb-preview-right traceforge-workbench--preview)))))
+
+(defun traceforge-workbench--all-tabs ()
+  "提供顯示順序，保留檔案清單的原有用途。"
+  (append (traceforge-workbench-tabs) (when-let* ((left (traceforge-workbench--preview-left))) (list left))))
+
+(defun traceforge-workbench--split-preview ()
+  "將中央欄位分成一組獨立的左右窗格。"
+  (let ((window-combination-limit t))
+    (split-window traceforge-workbench--editor nil 'right)))
+
+(defun traceforge-workbench--preview-space-p ()
+  "核對兩側各有 20 個字元的正文空間，尚未顯示時以實際分割試算。"
+  (let ((existing (window-live-p traceforge-workbench--peer)))
+    (condition-case nil
+        (let ((right (if existing traceforge-workbench--peer (traceforge-workbench--split-preview))))
+          (unwind-protect
+              (and (>= (window-body-width traceforge-workbench--editor) 20)
+                   (>= (window-body-width right) 20))
+            (unless existing (delete-window right))))
+      (error nil))))
+
+(defvar-keymap traceforge-workbench--preview-tab-map
+  :doc "預覽分頁在按下時選取，放開滑鼠不再選取左側窗格。"
+  :parent tab-line-tab-map
+  "<tab-line> <mouse-1>" #'ignore)
+
+(defun traceforge-workbench--preview-line ()
+  "在左側窗格繪製包含預覽的分頁列。"
+  (let ((tab-line-tabs-function #'traceforge-workbench--bar-tabs)
+        (tab-line-tab-map traceforge-workbench--preview-tab-map)
+        (tab-line-new-button-show nil)
+        (tab-line-close-button-show t)
+        (tab-line-separator (traceforge-workbench--space 4 42)))
+    (tab-line-format)))
+
+(defun traceforge-workbench--sync-preview (&optional frame)
+  "依中央編輯區目前的內容配置預覽，忽略其他 FRAME 的通知。"
+  (let ((editor traceforge-workbench--editor)
+        (peer traceforge-workbench--peer))
+    (when (and (window-live-p editor) (or (not frame) (eq (window-frame editor) frame)))
+      (cond
+       ((eq (window-buffer editor) (traceforge-workbench--preview-left))
+        (unless (window-live-p peer)
+          (traceforge-workbench--finish-bar)
+          ;; 還原視窗配置時 Emacs 可能已一併還原原來的右窗。
+          (let ((next (window-next-sibling editor)))
+            (setq peer (if (and (window-live-p next)
+                                (eq (window-buffer next)
+                                    (traceforge-wb-preview-right traceforge-workbench--preview)))
+                           next
+                         (traceforge-workbench--split-preview))
+                  traceforge-workbench--peer peer))
+          (unless traceforge-workbench--preview-formats
+            (setq traceforge-workbench--preview-formats
+                  (list (window-parameter editor 'tab-line-format)
+                        (window-parameter editor 'mode-line-format))))
+          (set-window-parameter peer 'delete-window #'ignore)
+          (set-window-parameter peer 'no-delete-other-windows t)
+          (set-window-parameter peer 'tab-line-format (list (traceforge-workbench--space 4 42)))
+          (set-window-parameter peer 'mode-line-format 'none)
+          (set-window-parameter editor 'tab-line-format '(:eval (traceforge-workbench--preview-line)))
+          (set-window-parameter editor 'mode-line-format 'none))
+        (let ((buffer (traceforge-wb-preview-right traceforge-workbench--preview)))
+          (unless (eq buffer (window-buffer peer))
+            (set-window-dedicated-p peer nil)
+            (set-window-buffer peer buffer)
+            (set-window-dedicated-p peer t))))
+       (peer
+        (when (window-live-p peer)
+          (when (eq peer (selected-window)) (select-window editor))
+          (set-window-parameter peer 'delete-window nil)
+          (delete-window peer))
+        (set-window-parameter editor 'tab-line-format (car traceforge-workbench--preview-formats))
+        (set-window-parameter editor 'mode-line-format (cadr traceforge-workbench--preview-formats))
+        (setq traceforge-workbench--peer nil traceforge-workbench--preview-formats nil))))))
+
+(defun traceforge-workbench--focus-peer ()
+  "原生分頁命令還原點擊前的視窗後，將焦點交給仍在顯示的右窗。"
+  (remove-hook 'post-command-hook #'traceforge-workbench--focus-peer)
+  (when (and (window-live-p traceforge-workbench--peer)
+             (eq (window-buffer traceforge-workbench--editor) (traceforge-workbench--preview-left)))
+    (select-window traceforge-workbench--peer)))
+
+(defun traceforge-workbench--visit-preview ()
+  "顯示已登記的預覽並聚焦右側。"
+  (traceforge-workbench--finish-bar)
+  (traceforge-workbench-focus)
+  (set-window-buffer traceforge-workbench--editor (traceforge-workbench--preview-left))
+  (traceforge-workbench--sync-notice)
+  (traceforge-workbench--sync-preview)
+  (select-window traceforge-workbench--peer)
+  (when (eq this-command 'tab-line-select-tab)
+    (add-hook 'post-command-hook #'traceforge-workbench--focus-peer))
+  (force-mode-line-update t))
+
+(defun traceforge-workbench--preview-killed ()
+  "任一側被關閉時一併撤下預覽。"
+  (when (traceforge-workbench--preview-uses-p (current-buffer))
+    (save-current-buffer
+      (traceforge-workbench-close-preview (traceforge-workbench--preview-left)))))
+
+(defun traceforge-workbench--release-preview (page)
+  "解除 PAGE 的監聽後通知擁有者，不干擾新分頁。"
+  (dolist (buffer (list (traceforge-wb-preview-left page) (traceforge-wb-preview-right page)))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (remove-hook 'kill-buffer-hook #'traceforge-workbench--preview-killed t))))
+  (condition-case err
+      (funcall (traceforge-wb-preview-release page))
+    ((error quit) (message "清理預覽失敗：%s" (error-message-string err)))))
+
+(defun traceforge-workbench-close-preview (left)
+  "只有 LEFT 仍代表目前預覽時才關閉它。"
+  (when (and left (eq left (traceforge-workbench--preview-left)))
+    (let ((page traceforge-workbench--preview))
+      (remove-hook 'post-command-hook #'traceforge-workbench--focus-peer)
+      (setq traceforge-workbench--preview nil)
+      (unwind-protect
+          (progn
+            (traceforge-workbench--sync-preview)
+            (when (and (not traceforge-workbench--stopping)
+                       (eq left (window-buffer traceforge-workbench--editor)))
+              (if-let* ((file (car (last (traceforge-workbench-tabs)))))
+                  (traceforge-workbench--select file)
+                (traceforge-workbench--welcome)))
+            (force-mode-line-update t))
+        (traceforge-workbench--release-preview page)))))
+
+(defun traceforge-workbench-show-preview (title left right release)
+  "顯示 TITLE 的 LEFT 和 RIGHT，預覽關閉或被取代時呼叫 RELEASE。"
+  (let* ((old traceforge-workbench--preview)
+         (same (and old (eq left (traceforge-wb-preview-left old))
+                    (eq right (traceforge-wb-preview-right old)))))
+    (unless (and (not traceforge-workbench--stopping) (traceforge-workbench-editor-window)
+                 (stringp title) (not (string-blank-p title)) (not (string-match-p "[\r\n]" title))
+                 (functionp release) (not (eq left right)))
+      (user-error "無效的預覽分頁"))
+    (dolist (buffer (list left right))
+      (unless (and (buffer-live-p buffer) (not (buffer-file-name buffer))
+                   (buffer-local-value 'buffer-read-only buffer)
+                   (or same (and (traceforge-workbench--panel-p buffer)
+                                 (not (get-buffer-window buffer t)))))
+        (user-error "預覽需要未占用的唯讀緩衝區")))
+    (unless (traceforge-workbench--preview-space-p) (user-error "左右預覽各需 20 個字元寬"))
+    (if same
+        (setf (traceforge-wb-preview-title old) (substring-no-properties title))
+      (remove-hook 'post-command-hook #'traceforge-workbench--focus-peer)
+      (setq traceforge-workbench--preview
+            (make-traceforge-workbench-preview :title (substring-no-properties title)
+                                               :left left :right right :release release))
+      (dolist (buffer (list left right))
+        (with-current-buffer buffer
+          (add-hook 'kill-buffer-hook #'traceforge-workbench--preview-killed nil t))))
+    (traceforge-workbench--visit-preview)
+    (when (and old (not same)) (traceforge-workbench--release-preview old))))
+
 (defvar traceforge-workbench--progress nil "狀態列目前的進度識別子與顯示文字。")
 
 (defun traceforge-workbench--progress-button (id cancel)
@@ -579,7 +751,7 @@
                     traceforge-workbench--locals)))
     (when (eq major-mode 'java-mode) (traceforge-workbench--java-indent))
     (setq-local mode-line-format '((:eval (traceforge-workbench--status)))
-                tab-line-tabs-function #'traceforge-workbench-tabs
+                tab-line-tabs-function #'traceforge-workbench--visible-tabs
                 tab-line-tab-name-function #'traceforge-workbench--tab-name
                 tab-line-close-tab-function #'traceforge-workbench-close
                 tab-line-close-button-show t tab-line-new-button-show nil
@@ -638,6 +810,7 @@
   (traceforge-workbench-focus)
   (let ((previous (window-buffer traceforge-workbench--editor)))
     (switch-to-buffer buffer)
+    (traceforge-workbench--sync-preview)
     (traceforge-workbench--sync-notice)
     (unless (memq buffer traceforge-workbench--tabs)
       (let* ((tabs (traceforge-workbench-tabs))
@@ -761,6 +934,7 @@
                                traceforge-workbench--buffers)
                      (traceforge-workbench--tool "*TraceForge Home*"))))
     (switch-to-buffer welcome)
+    (traceforge-workbench--sync-preview)
     (traceforge-workbench--sync-notice)
     (traceforge-workbench-welcome-mode)
     (let ((inhibit-read-only t))
@@ -795,26 +969,39 @@
             (when (and modified (buffer-live-p buffer))
               (with-current-buffer buffer (set-buffer-modified-p t)))))))))
 
+(defun traceforge-workbench--visit-tab (buffer)
+  "從分頁列或快捷鍵切換到 BUFFER。"
+  (cond ((eq buffer (traceforge-workbench--preview-left))
+         (unless (traceforge-workbench--preview-space-p) (user-error "左右預覽各需 20 個字元寬"))
+         (traceforge-workbench--visit-preview))
+        ((memq buffer (traceforge-workbench-tabs)) (traceforge-workbench--select buffer))))
+
 (defun traceforge-workbench-close (&optional buffer)
-  "關閉 BUFFER 分頁，省略時關閉中央顯示的檔案。"
+  "關閉 BUFFER 分頁，省略時關閉中央顯示的分頁。"
   (interactive)
   (let* ((current (window-buffer traceforge-workbench--editor))
          (target (or buffer current))
          (tabs (traceforge-workbench-tabs))
          (index (cl-position target tabs))
          (next (and index (nth (if (zerop index) 1 (1- index)) tabs))))
-    (when (and index (traceforge-workbench--kill-file target))
+    (cond
+     ((traceforge-workbench--preview-uses-p target)
+      (traceforge-workbench-close-preview (traceforge-workbench--preview-left)))
+     ((and index (traceforge-workbench--kill-file target))
       (setq traceforge-workbench--tabs (delq target tabs))
       (when (eq target current)
-        (if next (traceforge-workbench--select next) (traceforge-workbench--welcome)))
-      (force-mode-line-update t))))
+        (cond (next (traceforge-workbench--select next))
+              ((and traceforge-workbench--preview (traceforge-workbench--preview-space-p))
+               (traceforge-workbench--visit-preview))
+              (t (traceforge-workbench--welcome))))
+      (force-mode-line-update t)))))
 
 (defun traceforge-workbench--move (offset)
-  "依 OFFSET 切換檔案分頁，到端點時循環。"
-  (let* ((tabs (traceforge-workbench-tabs))
+  "依 OFFSET 切換分頁，到端點時循環。"
+  (let* ((tabs (traceforge-workbench--all-tabs))
          (pos (cl-position (window-buffer traceforge-workbench--editor) tabs)))
-    (when pos
-      (traceforge-workbench--select (nth (mod (+ pos offset) (length tabs)) tabs)))))
+    (cond (pos (traceforge-workbench--visit-tab (nth (mod (+ pos offset) (length tabs)) tabs)))
+          (traceforge-workbench--preview (traceforge-workbench--visit-tab (traceforge-workbench--preview-left))))))
 
 (defun traceforge-workbench-next ()
   "切換至下一個檔案分頁。"
@@ -980,14 +1167,16 @@
 (defun traceforge-workbench--column ()
   "取得包含編輯器與輸入列的整欄，讓左右工具窗占滿高度。"
   (let ((row (seq-find #'window-live-p traceforge-workbench--bar)))
-    (if row (window-parent row) traceforge-workbench--editor)))
+    (cond (row (window-parent row))
+          ((window-live-p traceforge-workbench--peer) (window-parent traceforge-workbench--editor))
+          (t traceforge-workbench--editor))))
 
 (defun traceforge-workbench--tool-window (side)
   "於編輯區 SIDE 建立擴充工具窗，左側與 Project 共用位置。"
   (traceforge-workbench--hide-extension)
   (when (eq side 'left) (traceforge-workbench--hide-project))
   (let ((width (min (traceforge-workbench--px 315)
-                    (floor (* 0.43 (window-pixel-width traceforge-workbench--editor))))))
+                    (floor (* 0.43 (window-pixel-width (traceforge-workbench--column)))))))
     (split-window (traceforge-workbench--column) (- width) side t)))
 
 (defun traceforge-workbench-toggle-tool (name buffer)
@@ -1003,6 +1192,7 @@
   "以工具 NAME 顯示 BUFFER。"
   (unless (and (window-live-p traceforge-workbench--editor)
                (assoc name (traceforge-plugins-tools)) (buffer-live-p buffer)
+               (not (traceforge-workbench--preview-uses-p buffer))
                (not (traceforge-workbench--bottom-uses-p buffer)))
     (user-error "找不到工具或緩衝區 %s" name))
   (traceforge-workbench--show-side name (assoc name (traceforge-plugins-tools)) buffer))
@@ -1044,7 +1234,7 @@
                (not (equal (frame-pixel-width frame) traceforge-workbench--width)))
       (setq traceforge-workbench--width (frame-pixel-width frame))
       (let* ((current (window-pixel-width project))
-             (area (+ current (window-pixel-width editor)))
+             (area (+ current (window-pixel-width (traceforge-workbench--column))))
              (width (min (traceforge-workbench--px 315) (floor (* 0.43 area)))))
         (adjust-window-trailing-edge project (- width current) t t)))))
 
@@ -1055,7 +1245,7 @@
     (traceforge-workbench--hide-extension))
   (unless (window-live-p traceforge-workbench--project)
     (let* ((width (min (traceforge-workbench--px 315)
-                       (floor (* 0.43 (window-pixel-width traceforge-workbench--editor)))))
+                       (floor (* 0.43 (window-pixel-width (traceforge-workbench--column))))))
            (window (split-window (traceforge-workbench--column) (- width) 'left t)))
       (setq traceforge-workbench--project window)
       (set-window-buffer window traceforge-workbench--tree)
@@ -1399,6 +1589,7 @@
   (add-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
   (add-hook 'window-size-change-functions #'traceforge-workbench--resize)
   (add-hook 'window-state-change-functions #'traceforge-workbench--bottom-changed)
+  (add-hook 'window-state-change-functions #'traceforge-workbench--sync-preview)
   (add-hook 'window-setup-hook #'traceforge-workbench--initial-size 80)
   (dolist (entry traceforge-workbench--commands)
     (traceforge-actions-register (car entry) (cadr entry) (list :keys (cddr entry)))
@@ -1458,6 +1649,7 @@
   "從開始通知到還原版面，全程避免遞迴停用。"
   (let ((traceforge-workbench--stopping t))
     (run-hook-wrapped 'traceforge-workbench-stop-hook #'traceforge-workbench--notify-stop)
+    (traceforge-workbench-close-preview (traceforge-workbench--preview-left))
     (setq traceforge-workbench--progress nil)
     (traceforge-workbench-set-notice nil nil)
     (traceforge-workbench--finish-bar)
@@ -1468,6 +1660,8 @@
     (remove-hook 'after-set-visited-file-name-hook #'traceforge-workbench--path-changed)
     (remove-hook 'window-size-change-functions #'traceforge-workbench--resize)
     (remove-hook 'window-state-change-functions #'traceforge-workbench--bottom-changed)
+    (remove-hook 'window-state-change-functions #'traceforge-workbench--sync-preview)
+    (remove-hook 'post-command-hook #'traceforge-workbench--focus-peer)
     (remove-hook 'window-setup-hook #'traceforge-workbench--initial-size)
     (setq traceforge-workbench--width nil traceforge-workbench--extension nil
           traceforge-workbench--left-entries nil traceforge-workbench--bottom-entries nil
@@ -1507,6 +1701,7 @@
   (dolist (field (if secondary (list primary secondary) (list primary)))
     (unless (and (buffer-live-p field) (not (buffer-file-name field))
                  (not (memq field traceforge-workbench--buffers))
+                 (not (traceforge-workbench--preview-uses-p field))
                  (not (traceforge-workbench--bottom-uses-p field)))
       (user-error "無效的輸入欄"))))
 
@@ -1573,15 +1768,23 @@
       (setq traceforge-workbench--field-state nil))))
 
 (defun traceforge-workbench--bar-tab (file)
-  "把輸入列上的 FILE 分頁操作導向中央編輯視窗。"
-  `((name . ,(traceforge-workbench--tab-name file nil))
-    (selected . ,(eq file traceforge-workbench--bar-file))
-    (select . ,(lambda () (traceforge-workbench--select file)))
-    (close . ,(lambda () (traceforge-workbench-close file)))))
+  "把 FILE 或預覽分頁的操作導向中央編輯視窗。"
+  (let ((name (if (eq file (traceforge-workbench--preview-left))
+                  (concat (traceforge-workbench--space 11 28)
+                          (traceforge-wb-preview-title traceforge-workbench--preview) "   ")
+                (traceforge-workbench--tab-name file nil))))
+    `((name . ,name)
+      (selected . ,(eq file (window-buffer traceforge-workbench--editor)))
+      (select . ,(lambda () (traceforge-workbench--visit-tab file)))
+      (close . ,(lambda () (traceforge-workbench-close file))))))
 
 (defun traceforge-workbench--bar-tabs ()
-  "建立輸入列專用的分頁，避免直接在欄位視窗切換檔案。"
-  (mapcar #'traceforge-workbench--bar-tab (traceforge-workbench-tabs)))
+  "讓尋找欄與預覽分頁使用中央編輯區的選取與關閉命令。"
+  (mapcar #'traceforge-workbench--bar-tab (traceforge-workbench--all-tabs)))
+
+(defun traceforge-workbench--visible-tabs ()
+  "沒有預覽時保留原生檔案分頁。"
+  (if traceforge-workbench--preview (traceforge-workbench--bar-tabs) (traceforge-workbench-tabs)))
 
 (defun traceforge-workbench--prepare-field (primary)
   "暫存目前欄位的顯示設定，PRIMARY 非空時用於分頁。"
@@ -1719,6 +1922,7 @@
   "BUFFER 是否為工具可用的專用非檔案緩衝區。"
   (and (buffer-live-p buffer) (not (buffer-file-name buffer))
        (not (minibufferp buffer)) (not (memq buffer traceforge-workbench--buffers))
+       (not (traceforge-workbench--preview-uses-p buffer))
        (not (memq buffer (mapcar #'window-buffer traceforge-workbench--bar)))))
 
 (defun traceforge-workbench-register-bottom (id name icon)

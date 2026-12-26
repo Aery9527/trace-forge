@@ -4303,6 +4303,404 @@
       (should-not (string-search tf-wb-progress-text (format-mode-line mode-line-format)))
       (should (functionp (traceforge-workbench-progress tf-wb-progress-text #'ignore))))))
 
+(defun tf-wb-preview-pane (name)
+  "建立唯讀的預覽緩衝區 NAME。"
+  (let ((buffer (generate-new-buffer name)))
+    (with-current-buffer buffer
+      (insert name)
+      (special-mode))
+    buffer))
+
+(defmacro tf-wb-preview (&rest body)
+  "提供兩對預覽緩衝區與清理次數，執行 BODY。"
+  (declare (indent 0))
+  `(let* ((lhs (tf-wb-preview-pane " *左*"))
+          (rhs (tf-wb-preview-pane " *右*"))
+          (alt-l (tf-wb-preview-pane " *新左*"))
+          (alt-r (tf-wb-preview-pane " *新右*"))
+          (released 0) (release (lambda () (cl-incf released)))
+          (edit (traceforge-workbench-editor-window))
+          (original (window-buffer edit)))
+     (unwind-protect
+         (progn ,@body)
+       (dolist (panel (list lhs rhs alt-l alt-r))
+         (when (buffer-live-p panel) (kill-buffer panel))))))
+
+(defun tf-wb-preview-tab ()
+  "從當前緩衝區的分頁列取得最後一個項目。"
+  (car (last (funcall tab-line-tabs-function))))
+
+(defun tf-wb-preview-layout (edit lhs rhs)
+  "核對 EDIT 顯示 LHS，右側顯示 RHS，兩側形成完整的一欄。"
+  (redisplay t)
+  (let ((right (get-buffer-window rhs)))
+    (should (window-live-p right))
+    (should (eq (window-buffer edit) lhs))
+    (should (eq (window-parent edit) (window-parent right)))
+    (should (eq (window-next-sibling edit) right))
+    (should (eq (traceforge-workbench--column) (window-parent edit)))
+    (should (window-dedicated-p right))
+    (should (> (window-tab-line-height edit) 0))
+    (should (= (window-tab-line-height edit) (window-tab-line-height right)))
+    (should (= (window-mode-line-height edit) (window-mode-line-height right) 0))))
+
+(ert-deftest tf-workbench-preview-files ()
+  (tf-workspace t
+    (tf-wb-preview
+      (insert "未儲存")
+      (redisplay t)
+      (let ((history (copy-tree (traceforge-workbench-history)))
+            (tabs-height (window-tab-line-height edit))
+            (status-height (window-mode-line-height edit))
+            (text (buffer-string)) (width (window-pixel-width edit)))
+        (traceforge-workbench-show-preview "差異 50%" lhs rhs release)
+        (should (eq (current-buffer) rhs))
+        (tf-wb-preview-layout edit lhs rhs)
+        (should (equal (traceforge-workbench-tabs) (list original)))
+        (should (equal history (traceforge-workbench-history)))
+        (dolist (win (list edit (get-buffer-window rhs)))
+          (with-selected-window win
+            (should-not buffer-file-name)
+            (should buffer-read-only)
+            (should-not (traceforge-workbench--context))
+            (should-not (bound-and-true-p traceforge-actions--editor))
+            (should-not (bound-and-true-p eglot--managed-mode))))
+        (tf-wb-key "M-<left>")
+        (should (eq original (current-buffer)))
+        (should (equal (buffer-string) text))
+        (should (buffer-modified-p))
+        (should-not (get-buffer-window rhs))
+        (redisplay t)
+        (should (= width (window-pixel-width edit)))
+        (should (= tabs-height (window-tab-line-height edit)))
+        (should (= status-height (window-mode-line-height edit)))
+        (let ((tab (tf-wb-preview-tab)))
+          (should (string-search "差異 50%" (alist-get 'name tab)))
+          (funcall (alist-get 'select tab)))
+        (should (eq rhs (current-buffer)))
+        (tf-wb-key "M-<right>")
+        (should (eq original (current-buffer)))
+        (tf-wb-key "M-<right>")
+        (should (eq rhs (current-buffer)))
+        (should (= released 0))
+        (traceforge-workbench-open other)
+        (should (equal (traceforge-workbench-tabs) (list original (current-buffer))))
+        (should-not (get-buffer-window rhs))
+        (let ((options nil))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt choices &rest _) (setq options choices) (car choices))))
+            (traceforge-workbench--open-files))
+          (should (equal options (mapcar #'buffer-name (traceforge-workbench-tabs)))))
+        (traceforge-workbench-show-preview "同頁" lhs rhs #'ignore)
+        (tf-wb-key "C-<f4>")
+        (should (= released 1))
+        (should (equal buffer-file-name other))
+        (should-not (get-buffer-window rhs))
+        (should (buffer-modified-p original))))))
+
+(ert-deftest tf-workbench-preview-empty ()
+  (tf-workspace nil
+    (tf-wb-preview
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (should-not (traceforge-workbench-tabs))
+      (should-not (traceforge-workbench-history))
+      (tf-wb-key "M-<right>")
+      (tf-wb-preview-layout edit lhs rhs)
+      (tf-wb-key "C-<f4>")
+      (should (eq major-mode 'traceforge-workbench-welcome-mode))
+      (should (= released 1)))))
+
+(ert-deftest tf-workbench-preview-cancel ()
+  (tf-workspace t
+    (tf-wb-preview
+      (insert "改")
+      (traceforge-workbench-show-preview "未儲存" lhs rhs release)
+      (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'cancel)))
+        (traceforge-workbench-close original))
+      (should (eq rhs (current-buffer)))
+      (should (buffer-modified-p original))
+      (tf-wb-key "M-<left>")
+      (cl-letf (((symbol-function 'traceforge-workbench--decision) (lambda (_) 'discard)))
+        (tf-wb-key "C-<f4>"))
+      (should (eq rhs (current-buffer)))
+      (should-not (traceforge-workbench-tabs))
+      (traceforge-workbench-close-preview lhs)
+      (should (= released 1))
+      (should (eq major-mode 'traceforge-workbench-welcome-mode)))))
+
+(ert-deftest tf-workbench-preview-bar ()
+  (tf-workspace t
+    (tf-wb-fields
+      (tf-wb-preview
+        (traceforge-workbench-show-preview "預覽" lhs rhs release)
+        (traceforge-workbench-open first)
+        (let ((row (traceforge-workbench-show-bar query)))
+          (with-selected-window row
+            (funcall (alist-get 'select (tf-wb-preview-tab))))
+          (should-not (window-live-p row))
+          (should (equal events '(nil)))
+          (tf-wb-preview-layout edit lhs rhs))
+        (traceforge-workbench-open first)
+        (let ((row (traceforge-workbench-show-bar query)))
+          (select-window row)
+          (funcall (alist-get 'close (tf-wb-preview-tab)))
+          (should (eq row (selected-window)))
+          (should (eq original (window-buffer edit)))
+          (should (= released 1)))))))
+
+(ert-deftest tf-workbench-preview-validation ()
+  (tf-workspace t
+    (tf-wb-fields
+      (tf-wb-preview
+        (let ((row (traceforge-workbench-show-bar query)))
+          (select-window row)
+          (with-current-buffer query (setq buffer-read-only t))
+          (dolist (args (list (list "" lhs rhs release) (list "壞\n標題" lhs rhs release)
+                              (list "檔案" original rhs release) (list "重複" lhs lhs release)
+                              (list "函式" lhs rhs 1) (list "欄位" query rhs release)))
+            (should-error (apply #'traceforge-workbench-show-preview args) :type 'user-error))
+          (with-current-buffer lhs (setq buffer-read-only nil))
+          (should-error (traceforge-workbench-show-preview "可寫" lhs rhs release) :type 'user-error)
+          (with-current-buffer lhs (setq buffer-read-only t))
+          (cl-letf (((symbol-function 'traceforge-workbench--preview-space-p) #'ignore))
+            (should-error (traceforge-workbench-show-preview "太窄" lhs rhs release) :type 'user-error))
+          (should (eq row (selected-window)))
+          (should (eq original (window-buffer edit)))
+          (should (= released 0)))))))
+
+(ert-deftest tf-workbench-preview-replace ()
+  (tf-workspace t
+    (tf-wb-preview
+      (let (observed)
+        (traceforge-workbench-show-preview
+         "第一頁" lhs rhs
+         (lambda ()
+           (setq observed (and (eq alt-l (window-buffer edit)) (get-buffer-window alt-r)))
+           (funcall release)))
+        (dolist (pair (list (list lhs alt-r) (list alt-l rhs) (list rhs lhs)))
+          (should-error (traceforge-workbench-show-preview "重疊" (car pair) (cadr pair) #'ignore)
+                        :type 'user-error))
+        (should (eq rhs (current-buffer)))
+        (traceforge-workbench-show-preview "第二頁" alt-l alt-r release)
+        (should (window-live-p observed)))
+      (should (= released 1))
+      (traceforge-workbench-close-preview lhs)
+      (tf-wb-preview-layout edit alt-l alt-r)
+      (should-not (get-buffer-window rhs))
+      (traceforge-workbench-close-preview alt-l)
+      (traceforge-workbench-close-preview alt-l)
+      (should (= released 2))
+      (should (eq original (window-buffer edit))))))
+
+(ert-deftest tf-workbench-preview-reenter ()
+  (tf-workspace t
+    (tf-wb-preview
+      (traceforge-workbench-show-preview
+       "第一頁" lhs rhs
+       (lambda ()
+         (funcall release)
+         (traceforge-workbench-close-preview lhs)
+         (traceforge-workbench-show-preview "第二頁" alt-l alt-r release)
+         (error "測試清理失敗")))
+      (traceforge-workbench-close-preview lhs)
+      (should (= released 1))
+      (tf-wb-preview-layout edit alt-l alt-r)
+      (traceforge-workbench-close-preview alt-l)
+      (should (= released 2)))))
+
+(ert-deftest tf-workbench-preview-kill ()
+  (tf-workspace t
+    (dolist (side '(left right hidden))
+      (tf-wb-preview
+        (traceforge-workbench-show-preview "預覽" lhs rhs release)
+        (when (eq side 'hidden) (traceforge-workbench-open first))
+        (kill-buffer (if (eq side 'left) lhs rhs))
+        (should (= released 1))
+        (should (eq original (window-buffer edit)))
+        (should (equal (traceforge-workbench-tabs) (list original)))
+        (should-not (get-buffer-window (if (eq side 'left) rhs lhs)))))))
+
+(ert-deftest tf-workbench-preview-stop ()
+  (tf-workspace t
+    (tf-wb-preview
+      (let (blocked)
+        (traceforge-workbench-show-preview
+         "預覽" lhs rhs
+         (lambda ()
+           (funcall release)
+           (setq blocked (condition-case nil
+                             (traceforge-workbench-show-preview "停用" alt-l alt-r #'ignore)
+                           (user-error 'blocked)))
+           (signal 'quit nil)))
+        (traceforge-workbench-stop)
+        (should (eq blocked 'blocked))
+        (should (= released 1))
+        (should-not (get-buffer-window rhs))
+        (should (buffer-live-p original))
+        (traceforge-workbench-start root original)
+        (should (equal (traceforge-workbench-tabs) (list original)))
+        (should (= 1 (length (funcall tab-line-tabs-function))))))))
+
+(ert-deftest tf-workbench-preview-click ()
+  "原生分頁處理完滑鼠事件並還原點擊前的視窗後，仍須聚焦右側。"
+  (tf-workspace t
+    (tf-wb-preview
+      (traceforge-workbench-show-preview "差異測試" lhs rhs release)
+      (traceforge-workbench-open first)
+      (redisplay t)
+      (let* ((name (format-mode-line tab-line-format))
+             (at (string-search "差異測試" name))
+             (event (list 'mouse-1 (list edit 'tab-line '(20 . 10) 0
+                                        (cons (substring name at (+ at 3)) 0))))
+             (this-command 'tab-line-select-tab))
+        (should (get-text-property at 'tab name))
+        (tab-line-select-tab event)
+        (run-hooks 'post-command-hook)
+        (should (eq (selected-window) (get-buffer-window rhs)))
+        (should (eq rhs (current-buffer)))
+        ;; 按下時切到預覽，放開時使用重繪後的分頁列。
+        (redisplay t)
+        (let* ((line (format-mode-line (window-parameter edit 'tab-line-format) nil edit lhs))
+               (map (get-text-property (string-search "差異測試" line) 'keymap line)))
+          (should (eq (lookup-key map [tab-line mouse-1]) #'ignore))
+          (should (eq (lookup-key map [tab-line down-mouse-1]) #'tab-line-select-tab))
+          (should-not (lookup-key tab-line-tab-map [tab-line mouse-1])))))))
+
+(ert-deftest tf-workbench-preview-kill-owner ()
+  (tf-workspace t
+    (dolist (side '(left right))
+      (tf-wb-preview
+        (let ((target (if (eq side 'left) lhs rhs)) observed)
+          (with-current-buffer target
+            (add-hook 'kill-buffer-hook (lambda () (setq observed (current-buffer))) nil t))
+          (traceforge-workbench-show-preview "預覽" lhs rhs release)
+          (kill-buffer target)
+          (should (eq observed target))
+          (should (= released 1)))))))
+
+(ert-deftest tf-workbench-preview-native-bar ()
+  (tf-workspace t
+    (tf-wb-fields
+      (tf-wb-preview
+        (redisplay t)
+        (let ((tabs-height (window-tab-line-height edit))
+              (status-height (window-mode-line-height edit)))
+          (traceforge-workbench-show-preview "預覽" lhs rhs release)
+          (traceforge-workbench-open first)
+          (traceforge-workbench-show-bar query)
+          (set-window-buffer edit lhs)
+          (redisplay t)
+          (should-not (get-buffer-window query))
+          (tf-wb-preview-layout edit lhs rhs)
+          (traceforge-workbench-open first)
+          (redisplay t)
+          (should (= tabs-height (window-tab-line-height edit)))
+          (should (= status-height (window-mode-line-height edit))))))))
+
+(ert-deftest tf-workbench-preview-restore ()
+  (tf-workspace t
+    (tf-wb-preview
+      (let ((count (length (window-list))))
+        (traceforge-workbench-show-preview "預覽" lhs rhs release)
+        (save-window-excursion
+          (traceforge-workbench-open first)
+          (should-not (get-buffer-window rhs)))
+        (redisplay t)
+        (tf-wb-preview-layout edit lhs rhs)
+        (should (= (1+ count) (length (window-list))))
+        (traceforge-workbench-open first)
+        (should (= count (length (window-list))))))))
+
+(ert-deftest tf-workbench-preview-native-change ()
+  (tf-workspace t
+    (tf-wb-preview
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (ignore-errors (delete-window (get-buffer-window rhs)))
+      (should (get-buffer-window rhs))
+      (select-window edit)
+      (ignore-errors (delete-other-windows edit))
+      (should (get-buffer-window rhs))
+      (set-window-buffer edit original)
+      (redisplay t)
+      (should-not (get-buffer-window rhs))
+      (set-window-buffer edit lhs)
+      (redisplay t)
+      (tf-wb-preview-layout edit lhs rhs)
+      (should (= released 0)))))
+
+(ert-deftest tf-workbench-preview-width ()
+  (tf-workspace t
+    (tf-wb-preview
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (let ((right (get-buffer-window rhs)))
+        (dolist (width '(20 19))
+          (window-resize right (- width (window-body-width right)) t)
+          (redisplay t)
+          (should (= width (window-body-width right)))
+          (should (eq (traceforge-workbench--preview-space-p) (= width 20)))
+          (should (window-live-p right))
+          (should (= released 0)))))))
+
+(ert-deftest tf-workbench-preview-too-small ()
+  (tf-workspace t
+    (tf-wb-preview
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (traceforge-workbench-open first)
+      (cl-letf (((symbol-function 'traceforge-workbench--preview-space-p) #'ignore))
+        (tf-wb-key "C-<f4>"))
+      (should (eq major-mode 'traceforge-workbench-welcome-mode))
+      (should (= released 0))
+      (tf-wb-key "M-<right>")
+      (tf-wb-preview-layout edit lhs rhs))))
+
+(ert-deftest tf-workbench-preview-tools ()
+  (tf-wb-left
+    (tf-wb-preview
+      (tf-wb-register-left)
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (let ((width (frame-width)))
+        (unwind-protect
+            (progn
+              (traceforge-workbench-project)
+              (set-frame-width nil (+ 10 width))
+              (sit-for 0.1)
+              (tf-wb-preview-layout edit lhs rhs)
+              (traceforge-workbench-hide)
+              (traceforge-workbench-show-left tf-wb-left-id pane)
+              (tf-wb-preview-layout edit lhs rhs)
+              (should-error (traceforge-workbench-show-preview "占用" pane alt-r release) :type 'user-error)
+              (traceforge-workbench-show-tool "Output" output)
+              (tf-wb-preview-layout edit lhs rhs)
+              (should-error (traceforge-workbench-show-preview "占用" output alt-r release) :type 'user-error)
+              (traceforge-workbench-hide)
+              (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+              (tf-wb-preview-layout edit lhs rhs)
+              (should-error (traceforge-workbench-show-preview "占用" main alt-r release) :type 'user-error)
+              (traceforge-workbench-hide-bottom tf-wb-bottom-id)
+              (traceforge-workbench-open first)
+              (should-error (traceforge-workbench-show-left tf-wb-left-id lhs) :type 'user-error)
+              (should-error (traceforge-workbench-show-tool "Output" rhs) :type 'user-error)
+              (should-error (traceforge-workbench-show-bottom tf-wb-bottom-id lhs) :type 'user-error)
+              (should-error (traceforge-workbench-show-bar rhs) :type 'user-error)
+              (should (= released 0)))
+          (set-frame-width nil width))))))
+
+(ert-deftest tf-workbench-preview-save ()
+  (tf-workspace t
+    (tf-wb-preview
+      (require 'traceforge-editing)
+      (insert "更動")
+      (traceforge-workbench-show-preview "唯讀" lhs rhs release)
+      (let (saved)
+        (cl-letf (((symbol-function 'save-buffer)
+                   (lambda () (push (current-buffer) saved) (set-buffer-modified-p nil)))
+                  ((symbol-function 'buffer-list) (lambda (&rest _) (list original lhs rhs))))
+          (traceforge-editing-save-all))
+        (should (equal saved (list original))))
+      (traceforge-appearance-apply (traceforge-appearance-defaults))
+      (tf-wb-preview-layout edit lhs rhs))))
+
 (defun tf-workbench-run ()
   "在 Windows 原生 GUI 執行工作台測試並保存結果。"
   (prefer-coding-system 'utf-8)

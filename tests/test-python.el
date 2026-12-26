@@ -300,6 +300,43 @@ class Child(Ledger): pass
     (tf-py-buffer text
       (condition-case nil (traceforge-test-python-select) (user-error nil)))))
 
+(ert-deftest tf-py-neighbors ()
+  "方法之間的註解歸類別，後一方法的裝飾器及宣告行縮排歸該方法。"
+  (tf-py-buffer "class A(TestCase):\n\tdef test_a(self): pass\n\t# gap\n\t@skip(\n\t    42)\n\tasync def test_b(self): pass\n# outside\nclass B(A): pass"
+    (dolist (item '(("test_a" . "A/test_a") ("# gap" . "A") ("@skip" . "A/test_b")
+                    ("42" . "A/test_b") ("\tasync" . "A/test_b") ("# outside") ("B(A)" . "B")))
+      (should (equal (tf-py-pick (car item)) (tf-py-choice (cdr item)))))))
+
+(ert-deftest tf-py-continuations ()
+  "第零欄的續行不會遮掉後續方法或提早結束類別。"
+  (dolist (expr '("x = 1 + \\\n2" "x = (\n2)" "x = '''\n2\n'''"))
+    (tf-py-buffer (concat "class A(TestCase):\n    def test_a(self):\n        " expr
+                          "\n    def test_b(self): pass\n# end")
+      (should (equal (tf-py-pick "2") (tf-py-choice "A/test_a")))
+      (should (equal (tf-py-pick "test_b") (tf-py-choice "A/test_b")))
+      (should (equal (tf-py-pick "# end") (tf-py-choice nil))))))
+
+(ert-deftest tf-py-page-break ()
+  "換頁和回車空白行不截斷類別，換頁後的頂層敘述仍在類別外。"
+  (dolist (gap '("\f\n" "\r\n"))
+    (tf-py-buffer (concat "class A(TestCase):\n    def test_a(self): pass\n" gap
+                          "    def test_b(self): pass\n\foutside = 1\n")
+      (should (equal (tf-py-pick "test_b") (tf-py-choice "A/test_b")))
+      (should (= (- (point) 4) (traceforge-test-python-position "A/test_b")))
+      (should (equal (tf-py-pick "outside") (tf-py-choice nil))))))
+
+(ert-deftest tf-py-scan-cost ()
+  "在一千個單行測試的最後一項選取並定位，查詢語法狀態的次數應接近方法數。"
+  (tf-py-buffer "class A(TestCase):\n"
+    (goto-char (point-max))
+    (dotimes (n 1000) (insert (format "    def test%04d(self): pass\n" n)))
+    (let ((original (symbol-function 'syntax-ppss)) (calls 0))
+      (cl-letf (((symbol-function 'syntax-ppss)
+                 (lambda (&optional pos) (cl-incf calls) (funcall original pos))))
+        (should (equal (tf-py-pick "test0999") (tf-py-choice "A/test0999")))
+        (should (= (- (point) 4) (traceforge-test-python-position "A/test0999")))
+        (should (< calls 3000))))))
+
 (defun tf-py-run ()
   "在隔離的 Windows Emacs 視窗執行測試。"
   (prefer-coding-system 'utf-8)

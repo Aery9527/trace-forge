@@ -25,8 +25,7 @@
 (cl-defstruct (traceforge-tp-decl (:constructor traceforge-tp-new))
   name                       ; 類別名稱或類別與方法的全名。
   pos                        ; 跳轉到的宣告關鍵字。
-  start                      ; 第一個裝飾器或宣告行的起點。
-  end                        ; 最後一行正文的行尾。
+  end                        ; 類別最後一行正文的行尾，方法只記錄名稱與位置。
   shadowed)                  ; 較後的普通類別已覆蓋這個測試類別。
 
 (defun traceforge-tp--base-p (known)
@@ -67,13 +66,26 @@
         (setq start (line-beginning-position)))
       start)))
 
-(defun traceforge-tp--declaration (name)
-  "取得 NAME 的完整宣告資訊，游標在宣告關鍵字上。"
-  (traceforge-tp-new
-   :name name :pos (point) :start (traceforge-tp--start)
-   :end (save-excursion
-          (python-nav-end-of-defun)
-          (if (and (eobp) (not (bolp))) (point) (1- (point))))))
+(defun traceforge-tp--end ()
+  "由宣告關鍵字取得最後一行正文的行尾。"
+  (save-excursion
+    (python-nav-end-of-defun)
+    (if (and (eobp) (not (bolp))) (point) (1- (point)))))
+
+(defun traceforge-tp--class-end ()
+  "由頂層類別找到下一個頂層敘述，跨行內容交給 Python 模式判定。"
+  (save-excursion
+    (let ((start (point)))
+      (forward-line 1)
+      (if (re-search-forward "^[\f\r]*[^ \t\n\r\f#]" nil t)
+          (backward-char)
+        (goto-char (point-max)))
+      (let ((state (syntax-ppss)))
+        (if (or (nth 8 state) (not (zerop (car state)))
+                (save-excursion (forward-line -1) (python-info-line-ends-backslash-p)))
+            (progn (goto-char start) (traceforge-tp--end))
+          (python-util-forward-comment -1)
+          (line-end-position))))))
 
 (defun traceforge-tp--header (known)
   "若目前行是可辨認的頂層測試類別，傳回宣告並更新 KNOWN。"
@@ -81,7 +93,7 @@
              (not (nth 8 (syntax-ppss))))
     (let ((name (match-string-no-properties 1)) (after (match-end 1)))
       (if (save-excursion (goto-char after) (traceforge-tp--inherits-p known))
-          (let ((entry (traceforge-tp--declaration name)))
+          (let ((entry (traceforge-tp-new :name name :pos (point) :end (traceforge-tp--class-end))))
             (puthash name entry known)
             entry)
         (let ((old (gethash name known)))
@@ -97,8 +109,8 @@
     (back-to-indentation)
     (when (and (string-prefix-p "test" name)
                (= indent (current-indentation)) (not (looking-at-p "class\\_>"))
-               (zerop (car (syntax-ppss))) (not (nth 8 (syntax-ppss))))
-      (traceforge-tp--declaration (concat (traceforge-tp-decl-name entry) "/" name)))))
+               (let ((state (syntax-ppss))) (and (zerop (car state)) (not (nth 8 state)))))
+      (traceforge-tp-new :pos (point) :name (concat (traceforge-tp-decl-name entry) "/" name)))))
 
 (defun traceforge-tp--methods (entry)
   "列出 ENTRY 中由類別正文直接定義的方法。"
@@ -115,7 +127,7 @@
       rows)))
 
 (defun traceforge-tp--scan ()
-  "掃描整份文件，方法排在其類別之前。略過語法尚未完整的宣告。"
+  "掃描整份文件，依宣告位置反向排列。略過語法尚未完整的宣告。"
   (save-match-data
     (save-excursion
       (save-restriction
@@ -132,14 +144,39 @@
                 (setq rows (nconc (ignore-errors (traceforge-tp--methods entry)) rows)))))
           rows)))))
 
+(defun traceforge-tp--pick (pos class before after)
+  "以 POS 檢查 CLASS 中相鄰的 BEFORE 方法正文與 AFTER 方法裝飾器。"
+  (when after (goto-char (traceforge-tp-decl-pos after)))
+  (if (and after (<= (traceforge-tp--start) pos))
+      after
+    (when before (goto-char (traceforge-tp-decl-pos before)))
+    (if (and before (<= pos (traceforge-tp--end))) before class)))
+
+(defun traceforge-tp--at-point (rows)
+  "從反向排列的 ROWS 找出游標所屬宣告。"
+  (let ((pos (point)) before after)
+    (catch 'found
+      (dolist (row rows)
+        (cond
+         ((traceforge-tp-decl-end row)
+          (when (< (traceforge-tp-decl-end row) pos) (throw 'found nil))
+          (goto-char (traceforge-tp-decl-pos row))
+          (when (<= (traceforge-tp--start) pos)
+            (throw 'found (traceforge-tp--pick pos row before after)))
+          (setq before nil after nil))
+         ((> (traceforge-tp-decl-pos row) pos) (setq after row))
+         ((not before) (setq before row)))))))
+
 (defun traceforge-test-python-select ()
   "回傳目前游標所在的測試，普通腳本為 nil。"
   (when-let* ((file (traceforge-test-python--buffer))
               (rows (traceforge-tp--scan)))
-    (let ((entry (seq-find (lambda (row)
-                             (<= (traceforge-tp-decl-start row) (point) (traceforge-tp-decl-end row)))
-                           rows)))
-      (list :file file :test (and entry (traceforge-tp-decl-name entry))))))
+    (save-match-data
+      (save-excursion
+        (save-restriction
+          (widen)
+          (let ((entry (traceforge-tp--at-point rows)))
+            (list :file file :test (and entry (traceforge-tp-decl-name entry)))))))))
 
 (defun traceforge-test-python-position (name)
   "依 NAME 找出目前測試分頁的唯一宣告起點。"

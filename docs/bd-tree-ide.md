@@ -80,7 +80,7 @@
     - [終端操作介面](../lisp/sd-leaf-terminal-view.md): 管理單一終端的按鍵、標題、顯示尺寸與關閉確認。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md): 在受信任專案手動開啟互動式終端，切換工具窗並管理工作階段的存續。
     - [本機終端連線](../native/sd-leaf-conpty.md): 連接 Windows 虛擬主控台與 PowerShell，轉送輸入、輸出及尺寸變更。
-    - [Git 查詢](../lisp/sd-leaf-git-query.md) (planned): 非同步取得目前工作樹的變更及差異所需的原始版本。
+    - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
     - [版本控制](../lisp/sd-leaf-git.md) (planned): 在 Commit 工具窗列出變更、開啟差異及來源。後續整合提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。

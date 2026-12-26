@@ -1,0 +1,158 @@
+#requires -Version 7.6
+# code-mereology-leaf: lisp/sd-leaf-git-query.md
+[CmdletBinding()]
+param(
+    [string]$Runtime = (Join-Path $env:LOCALAPPDATA 'TraceForge'),
+    [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
+    [string]$Git = (Join-Path $env:ProgramFiles 'Git/cmd/git.exe'),
+    [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
+    [switch]$Compile
+)
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
+$emacs = "$EmacsHome/bin/emacs.exe"
+foreach ($tool in $Git,$emacs,$Python) {
+    if (![IO.Path]::IsPathFullyQualified($tool) -or ![IO.File]::Exists($tool)) {
+        throw "找不到測試工具 $tool"
+    }
+}
+$lab = [IO.Directory]::CreateTempSubdirectory('TF-Git-').FullName
+$lab
+$lib = [IO.Directory]::CreateDirectory("$lab/lisp").FullName
+$init = [IO.Directory]::CreateDirectory("$lab/init").FullName
+$digest = [IO.File]::ReadAllText("$root/native/runner.sha256").Trim()
+if ($digest -cnotmatch '^[A-F0-9]{64}$') { throw '執行器摘要不符' }
+$runner = "native/$digest/traceforge-runner.exe"
+if ((Get-FileHash -LiteralPath "$Runtime/$runner").Hash -cne $digest) { throw '執行器不符' }
+[void][IO.Directory]::CreateDirectory("$init/native/$digest")
+[void][IO.Directory]::CreateDirectory("$lab/native")
+[IO.File]::Copy("$Runtime/$runner", "$init/$runner")
+[IO.File]::Copy("$root/native/runner.sha256", "$lab/native/runner.sha256")
+foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','trust-ui','run-console','git-query') {
+    [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
+}
+
+function New-QueryProcess([string]$Tool, [string]$Folder) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Tool)
+    $info.WorkingDirectory = $Folder
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardError = $true
+    $info.Environment.Clear()
+    foreach ($key in 'SystemRoot','SystemDrive','WINDIR','ComSpec','PATHEXT','ProgramFiles','OS','USERNAME') {
+        $info.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    foreach ($key in 'HOME','APPDATA','LOCALAPPDATA','USERPROFILE','TEMP','TMP') { $info.Environment[$key] = $init }
+    $info.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    return $info
+}
+
+function Invoke-QueryGit([string[]]$Options, [int]$Exit = 0) {
+    $info = New-QueryProcess $Git $repo
+    $info.RedirectStandardOutput = $true
+    $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    foreach ($arg in @('-c','user.name=TraceForge','-c','user.email=test@example.invalid','-c','core.autocrlf=false') + $Options) {
+        $info.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    $log = $proc.StandardError.ReadToEndAsync()
+    $output = $proc.StandardOutput.ReadToEndAsync()
+    if (!$proc.WaitForExit(15000) -or $proc.ExitCode -ne $Exit) { throw "Git $Options 失敗 $($log.Result)" }
+    return $output.Result.Trim()
+}
+
+function New-QueryRepo([string]$Name, [string]$Format = 'sha1') {
+    $repo = [IO.Directory]::CreateDirectory("$lab/$Name").FullName
+    $null = Invoke-QueryGit @('init','-q','-b','main',"--object-format=$Format")
+    $null = Invoke-QueryGit @('config','core.autocrlf','false')
+    return $repo
+}
+
+$repo = New-QueryRepo '專案 [A] 😀'
+$old = "舊 '名稱.txt"
+foreach ($name in 'both','edit','index','delete','conflict',$old) { [IO.File]::WriteAllText("$repo/$name",$name) }
+[IO.File]::WriteAllBytes("$repo/all",[byte[]](0..255))
+[IO.File]::WriteAllBytes("$repo/limit",[byte[]]::new(1048576))
+[IO.File]::WriteAllBytes("$repo/large",[byte[]]::new(1048577))
+[IO.File]::WriteAllBytes("$repo/empty",[byte[]]::new(0))
+$null = Invoke-QueryGit @('add','.')
+$null = Invoke-QueryGit @('commit','-qm','initial')
+$null = Invoke-QueryGit @('worktree','add','--detach','-q',"$lab/linked",'HEAD')
+$null = Invoke-QueryGit @('switch','-qc','other')
+[IO.File]::WriteAllText("$repo/conflict",'theirs')
+$null = Invoke-QueryGit @('commit','-qam','other')
+$null = Invoke-QueryGit @('switch','-q','main')
+[IO.File]::WriteAllText("$repo/conflict",'ours')
+$null = Invoke-QueryGit @('commit','-qam','main')
+$null = Invoke-QueryGit @('merge','other') 1
+$null = Invoke-QueryGit @('mv',$old,'新 [A] 😀.txt')
+$null = Invoke-QueryGit @('rm','--','delete')
+foreach ($name in 'both','index','new') { [IO.File]::WriteAllText("$repo/$name",'staged') }
+$null = Invoke-QueryGit @('add','both','index','new')
+foreach ($name in 'both','edit','--空 白😀') { [IO.File]::WriteAllText("$repo/$name",'disk') }
+$null = Invoke-QueryGit @('init','-q','nested')
+$null = [IO.Directory]::CreateDirectory("$repo/sub")
+$oids = @{}
+foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGit @('rev-parse',"HEAD:$name") }
+$oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
+
+$repo = New-QueryRepo 'unborn' 'sha256'
+[IO.File]::WriteAllBytes("$repo/bytes",[byte[]](13,10,0,255))
+$null = Invoke-QueryGit @('add','bytes')
+$oids['wide'] = Invoke-QueryGit @('rev-parse',':bytes')
+$repo = New-QueryRepo 'stash'
+[IO.File]::WriteAllText("$repo/file",'original')
+$null = Invoke-QueryGit @('add','file')
+$null = Invoke-QueryGit @('commit','-qm','initial')
+[IO.File]::WriteAllText("$repo/file",'saved')
+$null = Invoke-QueryGit @('stash','push','--quiet')
+$null = Invoke-QueryGit @('config','status.showStash','true')
+[IO.File]::WriteAllText("$repo/file",'modified')
+$repo = New-QueryRepo 'wrong'
+$null = Invoke-QueryGit @('config','core.worktree',"$lab/init")
+$repo = New-QueryRepo 'slow'
+[IO.File]::WriteAllText("$repo/file",'ONE')
+$null = Invoke-QueryGit @('add','file')
+# 同長度、不同修改時間，讓 Git 實際呼叫 clean 過濾器判斷內容。
+[IO.File]::WriteAllText("$repo/file",'TWO')
+[IO.File]::SetLastWriteTimeUtc("$repo/file",[datetime]::UtcNow.AddMinutes(-10))
+[IO.File]::WriteAllText("$repo/.gitattributes",'file filter=wait')
+if ($Python.Contains("'")) { throw '試驗用 Python 路徑不能含單引號' }
+$null = Invoke-QueryGit @('config','filter.wait.clean',("'{0}' -I -S hold.py" -f $Python.Replace('\','/')))
+[IO.File]::WriteAllText("$repo/hold.py",@'
+import os, pathlib, sys, time
+assert pathlib.Path.cwd().resolve() == pathlib.Path(__file__).resolve().parent
+assert sys.argv == ['hold.py']
+print('FILTER-NOTICE', file=sys.stderr)
+if pathlib.Path('../hold').exists():
+    pathlib.Path('../pending').write_text(f'{os.getpid()} {os.getppid()} {int(time.time())}')
+    os.replace('../pending', '../marker')
+    time.sleep(15)
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+'@)
+
+function Invoke-QueryEmacs([string[]]$Options) {
+    $info = New-QueryProcess $emacs $lab
+    $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
+    $info.Environment['TRACEFORGE_GIT'] = $Git
+    $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
+    $info.Environment['GIT_INDEX_FILE'] = "$lab/wrong/.git/index"
+    $info.Environment['GIT_CONFIG_COUNT'] = '1'
+    $info.Environment['GIT_CONFIG_KEY_0'] = 'core.worktree'
+    $info.Environment['GIT_CONFIG_VALUE_0'] = $init
+    foreach ($name in $oids.Keys) { $info.Environment["TF_OID_$name"] = $oids[$name] }
+    foreach ($arg in @('-Q','--init-directory',$init,'-L',$lib,'--eval','(setq native-comp-jit-compilation nil)') + $Options) {
+        $info.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    $log = $proc.StandardError.ReadToEndAsync()
+    if (!$proc.WaitForExit(120000)) { throw "Emacs 測試逾時 $($proc.Id)" }
+    if ([IO.File]::Exists("$lab/result.log")) { Get-Content -LiteralPath "$lab/result.log" -Encoding utf8 }
+    if ($proc.ExitCode) { throw "Emacs 執行失敗 $($log.Result)" }
+}
+
+if ($Compile) {
+    Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
+    if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
+}
+Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el")

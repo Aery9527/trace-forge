@@ -3,7 +3,7 @@
 # 唯讀取得 Git 差異右側的磁碟內容。
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$PSHOME\Modules"
-. (Join-Path $PSScriptRoot 'workspace-paths.ps1')
+. "$PSScriptRoot/workspace-paths.ps1"
 
 # 在查詢任何目錄之前，先整體檢查專案根與 Git 相對路徑。
 function Test-GitFileName([string]$Base, [string]$Name) {
@@ -28,7 +28,11 @@ function Get-GitEntryProblem($Entry, [string]$Name, [bool]$Last, [bool]$InRoot) 
 
 # 以同一個控制代碼辨認最終位置並讀取內容。
 function Initialize-GitDisk {
-Add-Type -TypeDefinition @'
+    # 指定模組以縮短命令查找時間，兩組介面只編譯一次。
+    $source = Get-WorkspacePathSource
+    Microsoft.PowerShell.Utility\Add-Type -TypeDefinition ($source + @'
+
+namespace TraceForge {
 using System;
 using System.IO;
 using System.Text;
@@ -75,7 +79,9 @@ public static class GitDisk {
         return data;
     }
 }
+}
 '@
+    )
 }
 
 # 初檢與開啟之間可能發生替換，必須核對實際開啟的檔案。
@@ -86,7 +92,7 @@ function Test-GitHandleFlags([uint32]$Flags) {
 
 # 只交付讀取前後快照一致的完整內容。
 function Read-GitBytes($Handle, [long]$Length, [datetime]$Stamp) {
-    $bytes = [GitDisk]::Read($Handle, $Length)
+    $bytes = [TraceForge.GitDisk]::Read($Handle, $Length)
     if ($null -eq $bytes -or [IO.RandomAccess]::GetLength($Handle) -ne $Length -or
         [IO.File]::GetLastWriteTimeUtc($Handle) -ne $Stamp) { return '["changed"]' }
     return '["ok","' + [Convert]::ToBase64String($bytes) + '"]'
@@ -94,7 +100,7 @@ function Read-GitBytes($Handle, [long]$Length, [datetime]$Stamp) {
 
 # 核對控制代碼的檔案類別、最終位置與屬性，再決定是否讀取。
 function Read-GitHandle($Handle, [string]$Path) {
-    if (![GitDisk]::Matches($Handle, $Path) -or
+    if (![TraceForge.GitDisk]::Matches($Handle, $Path) -or
         !(Test-GitHandleFlags ([IO.File]::GetAttributes($Handle)))) { return '["changed"]' }
     $size = [IO.RandomAccess]::GetLength($Handle)
     if ($size -gt 1MB) { return '["large"]' }
@@ -103,7 +109,7 @@ function Read-GitHandle($Handle, [string]$Path) {
 
 # 只在逐段初檢通過後呼叫。此時即使找不到檔案也不能當成已刪除。
 function Read-GitFile([string]$Path) {
-    $handle = [GitDisk]::Open($Path)
+    $handle = [TraceForge.GitDisk]::Open($Path)
     try {
         if ($handle.IsInvalid) { return '["read"]' }
         return Read-GitHandle $handle $Path
@@ -134,7 +140,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($items.Length -ne 2 -or !(Test-GitFileName $items[0] $items[1])) { Stop-PathCheck path }
     } catch { Stop-PathCheck path }
     try {
-        Initialize-WorkspacePath
         Initialize-GitDisk
         $result = Get-GitDiskResult $items[0] $items[1]
     } catch { Stop-PathCheck read }

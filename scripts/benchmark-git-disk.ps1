@@ -1,17 +1,19 @@
 ﻿#requires -Version 7.6
+# code-mereology-leaf: scripts/sd-leaf-git-disk.md
 # 在隔離行程量測 Git 差異的唯讀檔案查詢。
-param([switch]$Probe)
+param([switch]$Probe, [string]$BaselineReader)
 $entry = [Diagnostics.Stopwatch]::GetTimestamp()
 $ErrorActionPreference = 'Stop'
-$reader = Join-Path $PSScriptRoot 'read-git-file.ps1'
+$reader = "$PSScriptRoot/read-git-file.ps1"
+# 基準腳本也會在本機執行，只傳入已核對版本的完整路徑。
+if ($BaselineReader -and (![IO.Path]::IsPathFullyQualified($BaselineReader) -or
+    ![IO.File]::Exists($BaselineReader))) { throw '基準腳本路徑不符' }
 
 # 拆測不改動正式腳本。用同一個高精度計時器回報各個時間點。
 if ($Probe) {
     $start = [Diagnostics.Stopwatch]::GetTimestamp()
     . $reader
     $loaded = [Diagnostics.Stopwatch]::GetTimestamp()
-    Initialize-WorkspacePath
-    $workspace = [Diagnostics.Stopwatch]::GetTimestamp()
     Initialize-GitDisk
     $disk = [Diagnostics.Stopwatch]::GetTimestamp()
     $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TRACEFORGE_GIT_FILE))
@@ -21,7 +23,7 @@ if ($Probe) {
     $result = Get-GitDiskResult $items[0] $items[1]
     $done = [Diagnostics.Stopwatch]::GetTimestamp()
     $peak = [Diagnostics.Process]::GetCurrentProcess().PeakWorkingSet64
-    [Console]::WriteLine((@($entry, $start, $loaded, $workspace, $disk, $ready, $done, $peak) -join ','))
+    [Console]::WriteLine((@($entry, $start, $loaded, $disk, $ready, $done, $peak) -join ','))
     [Console]::Write($result)
     exit 0
 }
@@ -43,7 +45,7 @@ function New-DiskCase([string]$Label, [string]$Name, [int]$Size) {
 }
 
 # 正式與拆測行程各自啟動，輸出及結束碼在停止計時後核對。
-function Invoke-DiskSample($Case, [bool]$Detail) {
+function Invoke-DiskSample($Case, [bool]$Detail, [string]$Script = $reader) {
     $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe")
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -54,7 +56,7 @@ function Invoke-DiskSample($Case, [bool]$Detail) {
         $info.ArgumentList.Add($PSCommandPath)
         $info.ArgumentList.Add('-Probe')
     } else {
-        $info.ArgumentList.Add($reader)
+        $info.ArgumentList.Add($Script)
     }
     $start = [Diagnostics.Stopwatch]::GetTimestamp()
     $process = [Diagnostics.Process]::Start($info)
@@ -69,7 +71,7 @@ function Invoke-DiskSample($Case, [bool]$Detail) {
         if ($Detail) {
             $header, $reply = $reply -split '\r?\n', 2
             $ticks = [long[]]$header.Split(',')
-            if ($ticks.Length -ne 8) { throw '拆測欄位錯誤' }
+            if ($ticks.Length -ne 7) { throw '拆測欄位錯誤' }
         }
         if (!$Case.expected.Equals($reply, [StringComparison]::Ordinal)) { throw "輸出不符 $($Case.label)" }
         if (!$Detail) { return [pscustomobject]@{ total = $total } }
@@ -77,10 +79,9 @@ function Invoke-DiskSample($Case, [bool]$Detail) {
         return [pscustomobject]@{
             startup = ($ticks[0] - $start) * $ms
             load = ($ticks[2] - $ticks[1]) * $ms
-            workspace = ($ticks[3] - $ticks[2]) * $ms
-            disk = ($ticks[4] - $ticks[3]) * $ms
-            read = ($ticks[6] - $ticks[5]) * $ms
-            peak = $ticks[7] / 1MB
+            compile = ($ticks[3] - $ticks[2]) * $ms
+            read = ($ticks[5] - $ticks[4]) * $ms
+            peak = $ticks[6] / 1MB
         }
     } finally { $process.Dispose() }
 }
@@ -88,15 +89,28 @@ function Invoke-DiskSample($Case, [bool]$Detail) {
 # 每組前兩次皆為暖機，正式二十次的第十九筆為 P95。
 function Measure-DiskGroup($Cases, [bool]$Detail) {
     $samples = @{}
-    foreach ($case in $Cases) { $samples[$case.label] = @() }
+    $compare = !$Detail -and $BaselineReader
+    $old = @{}
+    foreach ($case in $Cases) {
+        $samples[$case.label] = @()
+        $old[$case.label] = @()
+    }
     for ($round = 1; $round -le 22; ++$round) {
         $order = if ($round % 2) { 0..3 } else { 3..0 }
         foreach ($i in $order) {
             $case = $Cases[$i]
+            if ($compare -and $round % 2) { $old[$case.label] += Invoke-DiskSample $case $false $BaselineReader }
             $samples[$case.label] += Invoke-DiskSample $case $Detail
+            if ($compare -and !($round % 2)) { $old[$case.label] += Invoke-DiskSample $case $false $BaselineReader }
         }
     }
     foreach ($case in $Cases) {
+        if ($compare) {
+            $rows = $old[$case.label]
+            $sorted = $rows[2..21].total | Sort-Object
+            '{0} baseline {1:F3} {2:F3} {3:F3} {4:F3}' -f $case.label, $rows[0].total, $rows[1].total,
+                $sorted[18], $sorted[19]
+        }
         $rows = $samples[$case.label]
         foreach ($key in $rows[0].PSObject.Properties.Name) {
             $sorted = $rows[2..21].$key | Sort-Object

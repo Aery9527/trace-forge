@@ -92,9 +92,9 @@ function Test-ToolPath([string]$Name, [string]$Kind, [string]$Tool) {
     return $true
 }
 
-# 載入 Windows 原生路徑查詢介面。
-function Initialize-WorkspacePath {
-Add-Type -TypeDefinition @'
+# 回傳共用查詢的原始碼，讓需要額外介面的腳本可一次編譯。
+function Get-WorkspacePathSource {
+@'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -130,4 +130,9 @@ public static class WorkspacePath {
     }
 }
 '@
+}
+
+# 載入 Windows 原生路徑查詢介面。
+function Initialize-WorkspacePath {
+    Add-Type -TypeDefinition (Get-WorkspacePathSource)
 }

@@ -102,7 +102,6 @@ try {
 
     [void][IO.Directory]::CreateDirectory("$lab/other")
     [IO.File]::WriteAllBytes("$lab/other/sibling", $bytes)
-    Initialize-WorkspacePath
     Initialize-GitDisk
     foreach ($flags in 0x400, 0x10, 0x1000, 0x40000, 0x400000) {
         if (Test-GitHandleFlags $flags) { throw "開啟後屬性不符 $flags" }

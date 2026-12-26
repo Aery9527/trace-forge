@@ -8,7 +8,7 @@
   (available (make-hash-table :test #'equal))
   (checked (make-hash-table :test #'equal)))
 
-(defun traceforge-git-marks--kind (row)
+(defun traceforge-git-marks-kind (row)
   "依 ROW 狀態判斷變更種類。"
   (pcase (traceforge-git-entry-xy row)
     ((or ".M" "M." "MM") 'modify)
@@ -19,7 +19,7 @@
 (defun traceforge-git-marks-reason (row)
   "取得 ROW 不可勾選的原因，可勾選時回傳 nil。"
   (or (traceforge-git-entry-limited row)
-      (unless (traceforge-git-marks--kind row)
+      (unless (traceforge-git-marks-kind row)
         (pcase (traceforge-git-entry-xy row)
           ("??" "尚未支援勾選未追蹤檔案")
           ((or "DD" "AU" "UD" "UA" "DU" "AA" "UU") "請先解決合併衝突")
@@ -29,7 +29,7 @@
   "取得 ROW 跨清單的識別資料，保留大小寫與更名前的名稱。"
   (list (traceforge-git-entry-path row)
         (traceforge-git-entry-original row)
-        (traceforge-git-marks--kind row)))
+        (traceforge-git-marks-kind row)))
 
 (defun traceforge-git-marks-add (marks row before)
   "將可勾選的 ROW 加入 MARKS，沿用 BEFORE 中相符的勾選。"

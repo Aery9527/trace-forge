@@ -75,8 +75,9 @@
     (nreverse paths)))
 
 (defun traceforge-git-content--encode (paths)
-  "將 PATHS 轉成以 NUL 分隔及結尾的 UTF-8 位元組。"
-  (encode-coding-string (concat (string-join paths "\0") "\0") 'utf-8-unix))
+  "將 PATHS 轉成逐項指定字面比對、以 NUL 結尾的 UTF-8 路徑規格。"
+  (let ((prefix ":(top,literal)"))
+    (encode-coding-string (concat prefix (string-join paths (concat "\0" prefix)) "\0") 'utf-8-unix)))
 
 (defun traceforge-git-content-prepare (before rows message)
   "核對原勾選 BEFORE 與同一工作樹的最新查詢 ROWS，傳回路徑與 MESSAGE 位元組配對。"

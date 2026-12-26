@@ -1,10 +1,13 @@
 #requires -Version 7.6
 # code-mereology-leaf: lisp/sd-leaf-git-content.md
+# 另供 lisp/sd-leaf-git-command.md 的測試和量測共用隔離環境。
 [CmdletBinding()]
 param(
     [string]$EmacsHome = (Join-Path $env:LOCALAPPDATA 'TraceForge/emacs-31.1'),
     [switch]$Compile,
-    [switch]$Benchmark
+    [switch]$Benchmark,
+    [ValidateSet('git-content','git-command')]
+    [string]$Unit = 'git-content'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +30,7 @@ function Invoke-ContentEmacs([string[]]$Options) {
     foreach ($key in 'TEMP','TMP','HOME','APPDATA','USERPROFILE','LOCALAPPDATA') {
         $info.Environment[$key] = $init
     }
+    $info.Environment['TF_GIT_BENCH_COMPILE'] = [int]$Compile.IsPresent
     foreach ($arg in @('-Q','--batch','--init-directory',$init,'-L',$lib,
                        '--eval','(setq native-comp-jit-compilation nil)') + $Options) {
         $info.ArgumentList.Add($arg)
@@ -50,14 +54,14 @@ function Invoke-ContentEmacs([string[]]$Options) {
 }
 
 if ($Compile) {
-    $units = @('git-query','git-marks','git-content') | ForEach-Object { "$lib/traceforge-$_.el" }
+    $units = @('git-query','git-marks',$Unit) | ForEach-Object { "$lib/traceforge-$_.el" }
     Invoke-ContentEmacs (@('--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile') + $units)
-    foreach ($unit in $units) {
-        if (![IO.File]::Exists("${unit}c")) { throw "缺少編譯結果 $unit" }
+    foreach ($source in $units) {
+        if (![IO.File]::Exists("${source}c")) { throw "缺少編譯結果 $source" }
     }
 }
 if ($Benchmark) {
-    Invoke-ContentEmacs @('-l',"$root/lisp/benchmark-git-content.el")
+    Invoke-ContentEmacs @('-l',"$root/lisp/benchmark-$Unit.el")
 } else {
-    Invoke-ContentEmacs @('-l',"$PSScriptRoot/git-content.el",'-f','ert-run-tests-batch-and-exit')
+    Invoke-ContentEmacs @('-l',"$PSScriptRoot/$Unit.el",'-f','ert-run-tests-batch-and-exit')
 }

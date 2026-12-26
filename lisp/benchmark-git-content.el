@@ -34,8 +34,8 @@
           (encode-coding-string
            (mapconcat (lambda (row)
                         (concat (when-let* ((old (traceforge-git-entry-original row)))
-                                  (concat old "\0"))
-                                (traceforge-git-entry-path row) "\0")) rows "")
+                                  (concat ":(top,literal)" old "\0"))
+                                ":(top,literal)" (traceforge-git-entry-path row) "\0")) rows "")
            'utf-8-unix))
          full refresh check encode)
     (dolist (row (tf-content-bench--rows)) (traceforge-git-marks-add marks row nil))

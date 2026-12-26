@@ -203,7 +203,7 @@
   (append '("LC_ALL=C" "GIT_ALLOW_PROTOCOL=" "GIT_TERMINAL_PROMPT=0")
           (unless (eq phase 'root) '("GIT_REDIRECT_STDERR=NUL"))))
 
-(defun traceforge-git-query--excluded (environment)
+(defun traceforge-git-query-excluded (environment)
   "排除初始環境中的 Git 覆寫，保留由 ENVIRONMENT 直接取代的項目。"
   (let (names)
     (dolist (field initial-environment names)
@@ -383,7 +383,7 @@
     (traceforge-run-console-prepare
      (append settings
              (unless (plist-get settings :program) (list :program (traceforge-git-job-program job)))
-             (list :unset-environment (traceforge-git-query--excluded env)
+             (list :unset-environment (traceforge-git-query-excluded env)
                    :binary t :consume (lambda (bytes)
                                         (when (eq phase (traceforge-git-job-phase job))
                                           (traceforge-git-query--receive job bytes)))))

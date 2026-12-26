@@ -1,0 +1,43 @@
+;;; benchmark-git-command.el --- Git 試跑清單核對耗時 -*- lexical-binding: t; -*-
+(require 'traceforge-git-command)
+
+(defun tf-command-bench--fixture ()
+  "建立一萬筆勾選，反序列出試跑紀錄，另加入一千筆未勾選的修改。"
+  (let ((marks (traceforge-git-marks-create)) records)
+    (dotimes (offset 10000)
+      (let* ((i (1+ offset))
+             (name (format "專案/來源/檔案 %05d.txt" i))
+             (old (and (zerop (% i 5)) (format "專案/來源/原檔 %05d.txt" i)))
+             (entry (make-traceforge-git-entry :path name :original old :xy (if old "RM" ".M"))))
+        (traceforge-git-marks-add marks entry nil)
+        (when old (push (concat "D  " old "\0") records))
+        (push (concat (if old "A  " "M  ") name "\0") records)
+        (when (zerop (% i 10)) (push (format " M 保留 %05d.txt\0" i) records))))
+    (traceforge-git-marks-toggle marks 'changes)
+    (unless (and (= 10000 (traceforge-git-marks-count marks)) (length= records 13000))
+      (error "測試筆數不符"))
+    (cons marks (encode-coding-string (string-join records "") 'utf-8-unix))))
+
+(defun tf-command-bench--run ()
+  "暖機兩次，列出首次、正式二十次的最小、P95 與最大毫秒數。"
+  (let* ((gc-cons-threshold (* 32 1024 1024))
+         (fixture (tf-command-bench--fixture))
+         (marks (car fixture)) (bytes (cdr fixture))
+         (compiled (equal (getenv "TF_GIT_BENCH_COMPILE") "1"))
+         times first)
+    (dolist (name '(traceforge-git-query-excluded traceforge-git-marks-kind traceforge-git-command-verify))
+      (unless (eq compiled (byte-code-function-p (symbol-function name)))
+        (error "模組載入不符 %s" name)))
+    (dotimes (i 22)
+      (let* ((start (float-time))
+             (result (traceforge-git-command-verify marks bytes))
+             (elapsed (* 1000.0 (- (float-time) start))))
+        (unless (eq result t) (error "試跑清單核對失敗"))
+        (when (zerop i) (setq first elapsed))
+        (when (>= i 2) (push elapsed times))))
+    (setq times (sort times #'<))
+    (princ (format "verify %s %s %d %.3f %.3f %.3f %.3f\n" emacs-version compiled (length bytes)
+                   first (car times) (nth 18 times) (nth 19 times)))))
+
+(tf-command-bench--run)
+;;; benchmark-git-command.el ends here

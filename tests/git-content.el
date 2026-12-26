@@ -26,7 +26,7 @@
                              (list (tf-gc-row "--新 [1]😀" "RM" "原 名")
                                    (tf-gc-row "other") (tf-gc-row "中文 檔.txt" "MM"))
                              "修正\r\n#12\r結尾 \n\n")))
-    (should (equal (car result) (tf-gc-bytes "原 名\0--新 [1]😀\0中文 檔.txt\0")))
+    (should (equal (car result) (tf-gc-bytes ":(top,literal)原 名\0:(top,literal)--新 [1]😀\0:(top,literal)中文 檔.txt\0")))
     (should (equal (cdr result) (tf-gc-bytes "修正\n#12\n結尾 \n\n")))
     (should-not (multibyte-string-p (car result)))
     (should-not (multibyte-string-p (cdr result)))))
@@ -35,7 +35,7 @@
   (dolist (pair '(("A." "AM") ("AM" "A.") (".M" "M.") (".D" "D.") ("D." ".D")))
     (let ((old (tf-gc-row "a" (car pair))) (new (tf-gc-row "a" (cadr pair))))
       (setf (traceforge-git-entry-oid new) (make-string 40 ?a))
-      (should (equal (car (tf-gc-plan (list old) (list new))) "a\0")))))
+      (should (equal (car (tf-gc-plan (list old) (list new))) ":(top,literal)a\0")))))
 
 (ert-deftest tf-gc-stale ()
   (let ((a (tf-gc-row "a")) (b (tf-gc-row "b" "R." "c")))
@@ -70,7 +70,7 @@
     (traceforge-git-marks-toggle marks file)
     (let ((err (should-error (traceforge-git-content-prepare marks nil "a") :type 'user-error)))
       (should (string-search "%s/100%.txt" (error-message-string err))))
-    (should (equal "%s/100%.txt\0" (car (traceforge-git-content-prepare marks (list file) "a"))))
+    (should (equal ":(top,literal)%s/100%.txt\0" (car (traceforge-git-content-prepare marks (list file) "a"))))
     (should (equal (traceforge-git-marks-selected marks) (list file)))))
 
 (ert-deftest tf-gc-independent ()
@@ -78,7 +78,7 @@
     (should (equal (car (tf-gc-plan (list a)
                                     (list (tf-gc-row "a/x" "A.") a (tf-gc-row "b" "D.")
                                           (tf-gc-row "b/x" "A.") (tf-gc-row "ab2"))))
-                   "ab\0"))))
+                   ":(top,literal)ab\0"))))
 
 (ert-deftest tf-gc-message ()
   (let ((rows (list (tf-gc-row "a"))))

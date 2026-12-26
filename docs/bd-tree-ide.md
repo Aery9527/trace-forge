@@ -85,6 +85,7 @@
     - [Git 文字與差異區塊](../lisp/sd-leaf-git-patch.md): 辨認兩側文字與格式，逐行核對 Git 差異。
     - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
     - [Git 差異檢視](../lisp/sd-leaf-git-diff.md): 在唯讀雙欄預覽對齊文字、同步捲動與巡覽差異區塊。
+    - [Git 勾選](../lisp/sd-leaf-git-marks.md): 判斷可勾選的檔案，依路徑與變更種類保留勾選。
     - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異及開啟來源。後續整合提交、分支與歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
@@ -277,6 +278,14 @@ flowchart TB
 | Refresh | Ctrl+F5 |
 | NextDiff、PreviousDiff | F7、Shift+F7 |
 | Diff.NextChange、Diff.PrevChange | Alt+Shift+→、Alt+Shift+← |
+
+## Git 勾選與提交目標
+
+本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 在 `META-INF/plugin.xml` 將 `CheckinProject` 綁定 Ctrl+K。IDEA 與 GoLand 的 Windows copy 沒有覆寫它。Ctrl+K 用於開啟或聚焦 Commit，Alt+0 仍可收合。焦點與滑鼠操作待並排驗收。
+
+- 勾選與目前反白列各自獨立。按空白鍵或點核取方塊切換檔案或整組。初次全部不勾。更新保留相同路徑、原名及變更種類的勾選。勾選本身不寫入 Git。
+- 提交時只取勾選路徑的磁碟版本，更名包含新舊名稱。未勾選的暫存內容必須保留。送出前須重新核對專案信任、根目錄、變更與路徑範圍。例如暫存刪除後同名檔案又出現，或刪除 `a` 後暫存 `a/x`，須攔下並說明原因。不得以未核對的路徑直接執行提交。
+- 提交訊息、執行提交與未追蹤檔案的加入另行實作。首版不推送、不改寫歷史。
 
 ## Java 測試執行目標
 

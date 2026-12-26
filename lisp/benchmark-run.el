@@ -1,4 +1,4 @@
-;;; benchmark-run.el --- 量測 Go 測試操作與長輸出期間的反應 -*- lexical-binding: t; -*-
+;;; benchmark-run.el --- 量測 Go 和 Python 測試操作與長輸出期間的反應 -*- lexical-binding: t; -*-
 
 ;;; code-mereology-leaf: lisp/sd-leaf-run.md
 (require 'json)
@@ -41,9 +41,12 @@
 (defun tf-br-menu ()
   "修改測試檔，再以右鍵事件建立選單，攔下顯示動作並核對名稱。"
   (save-excursion (goto-char (point-max)) (insert "// change\n"))
+  (tf-br-context (concat "Run '" tf-br-quick " in demo'")))
+
+(defun tf-br-context (label)
+  "在游標位置建立右鍵選單，計時並核對 LABEL。"
   (redisplay t)
-  (let ((event (vector (list 'mouse-3 (posn-at-point (point)))))
-        (label (concat "Run '" tf-br-quick " in demo'")) found start)
+  (let ((event (vector (list 'mouse-3 (posn-at-point (point))))) found start)
     (cl-letf (((symbol-function 'x-popup-menu)
                (lambda (_ menu)
                  (map-keymap (lambda (_ item) (when (equal (cadr item) label) (setq found t))) menu)
@@ -154,6 +157,99 @@
       (tf-br-source t)
       (message "TF-BENCH %s" (json-encode (append ops (list :load (tf-br-load) :stop (tf-br-stop))))))))
 
+(defconst tf-br-method (concat "test" tf-br-last) "Python 量測檔的最後一個方法。")
+(defvar tf-br-passed nil "觀察到首筆方法通過結果的時間。")
+(defvar tf-br-stopped nil "觀察到主控台停止的時間。")
+
+(defun tf-br-python-source (many)
+  "建立 Python 測試檔。MANY 非空時，每 25 項長輸出後暫停。"
+  (erase-buffer)
+  (insert "import time, unittest\nclass Ledger(unittest.TestCase):\n")
+  (dotimes (i tf-br-size)
+    (insert (format "    def test%04d(self): print('marker-%04d '%s)" i i
+                    (if many " + 'x' * 700" ""))
+            (if (and many (zerop (% (1+ i) 25))) "; time.sleep(.15)" "") "\n"))
+  (save-buffer)
+  (tf-rt-point (unless many tf-br-method))
+  (recenter)
+  (redisplay t))
+
+(defun tf-br-python-menu (head)
+  "依 HEAD 決定在檔首或檔尾修改內容，建立最後一個方法的選單。"
+  (save-excursion (goto-char (if head (point-min) (point-max))) (insert "# change\n"))
+  (should (looking-back (regexp-quote tf-br-method) (line-beginning-position)))
+  (tf-br-context (format "Run 'Unittests for alpha.Ledger.%s'" tf-br-method)))
+
+(defun tf-br-result (events _)
+  "記錄 EVENTS 首次出現通過結果的時間。"
+  (when (and (not tf-br-passed)
+             (= 1 (plist-get (plist-get (traceforge-test-go-events-summary events) :counts) :pass)))
+    (setq tf-br-passed (current-time))))
+
+(defun tf-br-python-key (key)
+  "記錄 KEY 到重畫、觀察到方法通過、結束的時間，只允許執行最後一項。"
+  (let ((old traceforge-run--buffer) tf-br-passed tf-br-events)
+    (advice-add 'traceforge-test-go-events-feed :after #'tf-br-result)
+    (advice-add 'traceforge-test-go-events-finish :after #'tf-br-finish)
+    (unwind-protect
+        (let* ((start (current-time))
+               (paint (tf-br-key key))
+               (pair (tf-rt-done))
+               (end (tf-br-ms start))
+               (summary (traceforge-test-go-events-summary tf-br-events)))
+          (should-not (eq old traceforge-run--buffer))
+          (should tf-br-passed)
+          (should (eq (plist-get summary :status) 'passed))
+          (should (= 1 (plist-get (plist-get summary :counts) :pass)))
+          (should (string-search (concat "marker-" tf-br-last " ") (tf-rx-text (cdr pair))))
+          (vector paint (tf-br-ms start tf-br-passed) end))
+      (advice-remove 'traceforge-test-go-events-finish #'tf-br-finish)
+      (advice-remove 'traceforge-test-go-events-feed #'tf-br-result))))
+
+(defun tf-br-after-stop ()
+  "記錄主控台同步停止返回的時間。"
+  (setq tf-br-stopped (current-time)))
+
+(defun tf-br-python-stop ()
+  "在首段輸出後按停止，核對已收到的結果和程序。"
+  (let* ((owner (tf-rt-launch nil)) (proc (get-buffer-process owner)) tf-br-stopped)
+    ;; 執行中會自動追蹤目前方法，選取根後才看得到首項的輸出。
+    (execute-kbd-macro tf-rx-toggle)
+    (execute-kbd-macro [home])
+    (tf-rt-output tf-br-first)
+    (should (process-live-p proc))
+    (advice-add 'traceforge-run-console-stop :after #'tf-br-after-stop)
+    (unwind-protect
+        (let* ((start (current-time)) (paint (tf-br-key tf-rx-stop))
+               (right (cdr (tf-rt-panes))))
+          (should tf-br-stopped)
+          (should-not (process-live-p proc))
+          (should (string-search tf-rt-stop (tf-rt-title right)))
+          (should (string-search tf-br-first (tf-rx-text right)))
+          (vector (tf-br-ms start tf-br-stopped) paint))
+      (advice-remove 'traceforge-run-console-stop #'tf-br-after-stop))))
+
+(ert-deftest tf-br-python ()
+  (tf-rx-with 'trusted
+    (let* ((group (getenv "TF_RUN_BENCH"))
+           (head (equal group "python-head"))
+           (tf-rx-timeout 45))
+      (should-not (featurep 'traceforge-test-python))
+      (tf-br-python-source (member group '("python-load" "python-stop")))
+      (message "TF-BENCH %s"
+               (json-encode
+                (pcase group
+                  ((or "python-head" "python-tail")
+                   (list :cold (tf-br-python-menu head)
+                         :menu (vconcat (cl-loop repeat 20 collect (tf-br-python-menu head)))))
+                  ("python-run"
+                   (list :cold (tf-br-python-key tf-rx-current)
+                         :launch (vconcat (cl-loop repeat 20 collect (tf-br-python-key tf-rx-current)))
+                         :rerun (vconcat (cl-loop repeat 5 collect (tf-br-python-key tf-rx-rerun)))))
+                  ("python-load" (list :load (tf-br-load)))
+                  ("python-stop" (list :stop (tf-br-python-stop)))
+                  (_ (ert-fail group))))))))
+
 (defun tf-br-main ()
   "以與 Run 測試相同的環境執行一次量測。"
   (prefer-coding-system 'utf-8)
@@ -164,7 +260,7 @@
   (traceforge-appearance-apply (traceforge-appearance-defaults))
   (set-frame-size nil 145 40)
   (redisplay t)
-  (let ((stats (ert-run-tests-batch 'tf-br-run))
+  (let ((stats (ert-run-tests-batch (if (getenv "TF_RUN_BENCH") 'tf-br-python 'tf-br-run)))
         (coding-system-for-write 'utf-8-unix))
     (with-current-buffer "*Messages*"
       (write-region (point-min) (point-max) (getenv "TF_ERT_LOG") nil 'silent))

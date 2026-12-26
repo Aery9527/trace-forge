@@ -8,6 +8,7 @@ param(
     [string]$Go = $env:TRACEFORGE_GO,
     [switch]$ToolWindow,
     [switch]$Benchmark,
+    [switch]$PythonBenchmark,
     [switch]$Empty,
     [switch]$View,
     [switch]$Compile,
@@ -15,6 +16,7 @@ param(
     [string]$GoMode = (Join-Path $env:LOCALAPPDATA 'TraceForge/packages/go-mode-1.6.0/go-mode.el')
 )
 $ErrorActionPreference = 'Stop'
+if ($PythonBenchmark) { $Benchmark = $true }
 if ($Benchmark) {
     if ($Compile) { throw 'Run 量測只使用原始碼' }
     $ToolWindow = $true
@@ -246,12 +248,15 @@ if ($Compile) {
 $failed = $false
 $entry = if ($Benchmark) { "$root/lisp/benchmark-run.el" } else { "$PSScriptRoot/$suite.el" }
 $timeout = if ($Benchmark) { 300000 } else { 180000 }
-$rounds = if ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','test-python','test-cache','console' } else { 'console' }
+$rounds = if ($PythonBenchmark) {
+    'python-head','python-tail','python-run','python-load','python-stop'
+} elseif ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','test-python','test-cache','console' } else { 'console' }
 foreach ($round in $rounds) {
     $info = New-TestEmacs
     $logPath = "$lab/$round.log"
     $info.Environment['TF_ERT_LOG'] = $logPath
-    if ($round -ne 'console') { $info.Environment['TF_RUN_TEST_COLD'] = $round }
+    if ($PythonBenchmark) { $info.Environment['TF_RUN_BENCH'] = $round }
+    elseif ($round -ne 'console') { $info.Environment['TF_RUN_TEST_COLD'] = $round }
     foreach ($arg in '-l',$entry) { $info.ArgumentList.Add($arg) }
     $gui = [Diagnostics.Process]::Start($info)
     if (!$gui.WaitForExit($timeout)) { throw "測試逾時 Emacs PID $($gui.Id)" }

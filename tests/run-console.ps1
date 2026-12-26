@@ -95,8 +95,10 @@ if ($ToolWindow) {
         throw "需要已驗證的 go-mode.el 完整路徑 $GoMode"
     }
     $suite = 'run'
+    [void][IO.Directory]::CreateDirectory("$lab/scripts")
+    [IO.File]::Copy("$root/scripts/traceforge-unittest.py", "$lab/scripts/traceforge-unittest.py")
     $units = 'actions','appearance','popup','editing','plugins','workbench','trust','trust-ui','run-view','run-python','run-go','run-java','run-console',
-             'test-go','test-go-events','tests','test-tab','text-search','text-preview','find-window'
+             'test-python','test-go','test-go-events','tests','test-tab','text-search','text-preview','find-window'
 } elseif ($Empty -or $View) {
     $suite = if ($Empty) { 'run-empty' } else { 'run-view' }
     $units = 'actions','appearance','run-console'
@@ -244,7 +246,7 @@ if ($Compile) {
 $failed = $false
 $entry = if ($Benchmark) { "$root/lisp/benchmark-run.el" } else { "$PSScriptRoot/$suite.el" }
 $timeout = if ($Benchmark) { 300000 } else { 180000 }
-$rounds = if ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','test-cache','console' } else { 'console' }
+$rounds = if ($ToolWindow -and !$Benchmark) { 'test-cold','test-preview','test-python','test-cache','console' } else { 'console' }
 foreach ($round in $rounds) {
     $info = New-TestEmacs
     $logPath = "$lab/$round.log"

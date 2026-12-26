@@ -19,6 +19,11 @@
 (declare-function traceforge-test-go-preview "traceforge-test-go" (root choice))
 (declare-function traceforge-test-go-configuration "traceforge-test-go" (root choice))
 (declare-function traceforge-test-go-position "traceforge-test-go" (full-name))
+(declare-function traceforge-test-python-select "traceforge-test-python" ())
+(declare-function traceforge-test-python-label "traceforge-test-python" (choice))
+(declare-function traceforge-test-python-preview "traceforge-test-python" (root choice directory))
+(declare-function traceforge-test-python-configuration "traceforge-test-python" (root choice directory))
+(declare-function traceforge-test-python-position "traceforge-test-python" (name))
 (declare-function traceforge-tests-previous-failure "traceforge-tests" (left))
 (declare-function traceforge-tests-next-failure "traceforge-tests" (left))
 (declare-function traceforge-test-tab-prepare "traceforge-test-tab" (config source notify))
@@ -69,7 +74,7 @@
 (defvar-local traceforge-run--name nil "這個執行分頁的完整名稱。")
 (defvar-local traceforge-run--cleanup nil "這個執行分頁在程序停止後須呼叫的清理函式。")
 (defvar traceforge-run--last nil "本次信任期間上次成功啟動的檔案。")
-(defvar traceforge-run--choice nil "上次成功啟動的 Go 測試選擇，其他執行項目為 nil。")
+(defvar traceforge-run--choice nil "上次成功啟動的測試選擇，其他執行項目為 nil。")
 (defvar traceforge-run--token nil "執行記憶所屬的信任期間。")
 (defvar traceforge-run--pending nil "確認後要繼續的操作。")
 (defvar traceforge-run--frame nil "目前的確認窗。")
@@ -146,15 +151,30 @@
       (unless (featurep (car item))
         (traceforge-run--load (car item) (cdr item) chosen)))))
 
-(defun traceforge-run--load-selection ()
-  "先核對 Go 工具設定模組，再載入依賴它的測試設定。"
-  (traceforge-run--load 'traceforge-run-go 'traceforge-run-go-context)
-  (traceforge-run--load 'traceforge-test-go 'traceforge-test-go-select))
+(defun traceforge-run--python-p (file)
+  "FILE 是否為 Python 檔案。"
+  (and (stringp file) (string-suffix-p ".py" file t)))
+
+(defun traceforge-run--load-selection (python)
+  "依 PYTHON 選擇 Python 或 Go，先核對執行模組，再載入測試設定。"
+  (if python
+      (progn
+        (traceforge-run--load 'traceforge-run-python 'traceforge-run-python-configuration)
+        (traceforge-run--load 'traceforge-test-python 'traceforge-test-python-select))
+    (traceforge-run--load 'traceforge-run-go 'traceforge-run-go-context)
+    (traceforge-run--load 'traceforge-test-go 'traceforge-test-go-select)))
 
 (defun traceforge-run--test-name ()
   "依右鍵操作的分頁和游標組名，不預檢工具或啟動程序。"
-  (traceforge-run--load-selection)
-  (ignore-error user-error (traceforge-test-go-label (traceforge-test-go-select))))
+  (let ((python (traceforge-run--python-p buffer-file-name)))
+    (when (if python (eq major-mode 'python-mode)
+            (and buffer-file-name (string-suffix-p "_test.go" buffer-file-name)))
+      (traceforge-run--load-selection python)
+      (ignore-error user-error
+        (if python
+            (when-let* ((choice (traceforge-test-python-select)))
+              (traceforge-test-python-label choice))
+          (traceforge-test-go-label (traceforge-test-go-select)))))))
 
 (defun traceforge-run--running ()
   "目前分頁是否仍在執行。"
@@ -392,7 +412,9 @@
                  (file-in-directory-p file root))
       (user-error "測試來源不在目前專案內"))
     (traceforge-workbench-open file)
-    (let ((pos (traceforge-test-go-position name)))
+    (let ((pos (if (traceforge-run--python-p file)
+                   (traceforge-test-python-position name)
+                 (traceforge-test-go-position name))))
       (unless (<= (point-min) pos (point-max)) (widen))
       (goto-char pos)
       (deactivate-mark)
@@ -447,7 +469,7 @@
 (defun traceforge-run--configuration (root file)
   "取得 ROOT 內 FILE 的執行設定。"
   (cond
-   ((and (stringp file) (string-suffix-p ".py" file t))
+   ((traceforge-run--python-p file)
     (traceforge-run--load 'traceforge-run-python 'traceforge-run-python-configuration)
     (plist-put (traceforge-run-python-configuration root file) :name (file-name-base file)))
    ((and (stringp file) (string-suffix-p ".go" file))
@@ -519,19 +541,27 @@
   (or (traceforge-run--tab file) (user-error "請先開啟測試檔案 %s" file)))
 
 (defun traceforge-run--test-target (plan previous)
-  "為 PLAN 預檢 PREVIOUS 的測試選擇，沒有紀錄時依中央游標選取。"
-  (traceforge-run--load-selection)
-  (let* ((source (traceforge-run--test-source (traceforge-run-plan-file plan)))
+  "為 PLAN 預檢 PREVIOUS 的選擇，沒有紀錄時依中央游標選取。"
+  (let* ((root (traceforge-run-plan-root plan))
+         (source (traceforge-run--test-source (traceforge-run-plan-file plan)))
          (file (buffer-file-name source))
-         (choice (if previous
-                     (plist-put (copy-sequence previous) :file file)
-                   (with-selected-window (traceforge-workbench-editor-window)
-                     (unless (eq source (current-buffer)) (user-error "請在編輯區選擇測試"))
-                     (traceforge-test-go-select)))))
-    (setf (traceforge-run-plan-file plan) file
-          (traceforge-run-plan-source plan) source
-          (traceforge-run-plan-choice plan) choice)
-    (cons file (traceforge-test-go-preview (traceforge-run-plan-root plan) choice))))
+         (python (traceforge-run--python-p file)))
+    (if (and python (not previous) (not (eq (buffer-local-value 'major-mode source) 'python-mode)))
+        (traceforge-run--target root file)
+      (traceforge-run--load-selection python)
+      (let ((choice (if previous
+                        (plist-put (copy-sequence previous) :file file)
+                      (with-selected-window (traceforge-workbench-editor-window)
+                        (unless (eq source (current-buffer)) (user-error "請在編輯區選擇測試"))
+                        (if python (traceforge-test-python-select) (traceforge-test-go-select))))))
+        (if (and python (not choice))
+            (traceforge-run--target root file)
+          (setf (traceforge-run-plan-file plan) file
+                (traceforge-run-plan-source plan) source
+                (traceforge-run-plan-choice plan) choice)
+          (cons file (if python
+                         (traceforge-test-python-preview root choice traceforge-run-directory)
+                       (traceforge-test-go-preview root choice))))))))
 
 (defun traceforge-run--save (plan)
   "按 PLAN 的信任期間儲存全部文件，再確認原預檢結果仍然適用。"
@@ -568,7 +598,10 @@
   (traceforge-run--load-tests)
   (traceforge-run--load 'traceforge-test-tab 'traceforge-test-tab-prepare)
   (let* ((root (traceforge-run-plan-root plan))
-         (config (traceforge-test-go-configuration root (traceforge-run-plan-choice plan)))
+         (choice (traceforge-run-plan-choice plan))
+         (config (if (traceforge-run--python-p (traceforge-run-plan-file plan))
+                     (traceforge-test-python-configuration root choice traceforge-run-directory)
+                   (traceforge-test-go-configuration root choice)))
          (owner (traceforge-test-tab-prepare config traceforge-run-directory #'traceforge-run--notify)))
     (with-current-buffer owner
       (setq traceforge-run--name (plist-get config :name) traceforge-run--test-root root))
@@ -828,7 +861,8 @@
            (plan (traceforge-run--plan :root root :token token :file file :maven maven :gradle gradle))
            (target (cond
                     ((or maven gradle) (cons file (file-name-base file)))
-                    ((and (stringp file) (string-suffix-p "_test.go" file))
+                    ((or (and (stringp file) (string-suffix-p "_test.go" file))
+                         (and (traceforge-run--python-p file) (not (eq previous 'script))))
                      (traceforge-run--test-target plan previous))
                     (t (traceforge-run--target root file))))
            (launch (lambda () (traceforge-run--launch plan))))
@@ -850,10 +884,14 @@
   (when-let* ((editor (traceforge-workbench-editor-window)))
     (buffer-file-name (window-buffer editor))))
 
+(defun traceforge-run--previous ()
+  "回傳上次的測試選擇，以 script 區分已執行過的 Python 腳本和首次執行。"
+  (or traceforge-run--choice (and (traceforge-run--python-p traceforge-run--last) 'script)))
+
 (defun traceforge-run-start ()
   "執行上次成功啟動的檔案，首次使用中央編輯區檔案。"
   (interactive)
-  (traceforge-run--request (or traceforge-run--last (traceforge-run--current)) nil traceforge-run--choice))
+  (traceforge-run--request (or traceforge-run--last (traceforge-run--current)) nil (traceforge-run--previous)))
 
 (defun traceforge-run-current ()
   "執行目前編輯的檔案。"
@@ -866,7 +904,7 @@
   (unless (and (fboundp 'traceforge-find-window-rerun-here)
                (traceforge-find-window-rerun-here))
     (unless (or traceforge-run--file traceforge-run--preparing) (user-error "目前沒有可重跑的分頁"))
-    (traceforge-run--request traceforge-run--file t traceforge-run--choice)))
+    (traceforge-run--request traceforge-run--file t (traceforge-run--previous))))
 
 (defun traceforge-run-rerun-tests ()
   "只重跑目前測試分頁的原始選擇。"

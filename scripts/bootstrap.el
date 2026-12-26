@@ -12,6 +12,8 @@
   "啟動器隨附的跨檔編輯路徑檢查腳本完整路徑。")
 (defvar traceforge-run-directory nil
   "延後載入執行模組的原始碼目錄。")
+(defvar traceforge-run-cache-directory nil
+  "已驗證的位元組碼目錄，nil 表示延後載入時只讀原始碼。")
 (defvar traceforge-terminal-directory nil
   "延後載入終端機模組的原始碼目錄。")
 (defvar traceforge-lsp-directory nil
@@ -71,6 +73,10 @@
     "traceforge-maven.el" "traceforge-terminal.el" "traceforge-run.el")
   "核心原始碼檔名，依相依順序編譯與載入。")
 
+(defconst traceforge-launch--cache-modules
+  (append traceforge-launch--modules '("traceforge-test-go-events.el" "traceforge-tests.el"))
+  "共同編譯與驗證的清單，核心之後的模組只在需要時載入。")
+
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
 (defvar native-comp-jit-compilation)
 
@@ -82,11 +88,11 @@
     (buffer-string)))
 
 (defun traceforge-launch--snapshot (directory suffix)
-  "從 DIRECTORY 依序讀取加上 SUFFIX 的核心檔名與內容。"
+  "從 DIRECTORY 依序讀取加上 SUFFIX 的快取模組檔名與內容。"
   (mapcar (lambda (module)
             (let ((name (concat module suffix)))
               (cons name (traceforge-launch--bytes (expand-file-name name directory)))))
-          traceforge-launch--modules))
+          traceforge-launch--cache-modules))
 
 (defun traceforge-launch--digest (context files)
   "用 CONTEXT、FILES 的檔名、長度與內容摘要，計算整組 SHA-256。"
@@ -108,7 +114,7 @@
            (program (expand-file-name invocation-name invocation-directory))
            (command (append (list program "-Q" "--batch" "--init-directory" "." "-L" "."
                                   "-f" "batch-byte-compile")
-                            traceforge-launch--modules))
+                            traceforge-launch--cache-modules))
            (limit (+ (float-time) traceforge-launch--timeout))
            (child (make-process :name "TraceForge byte compiler" :buffer (current-buffer)
                                 :command command :connection-type 'pipe :noquery t :sentinel #'ignore)))
@@ -159,7 +165,7 @@
        nil))))
 
 (defun traceforge-launch--load-core (source)
-  "依固定順序載入 SOURCE 對應的整組模組並啟用各項功能。"
+  "依固定順序載入 SOURCE 對應的核心模組並啟用各項功能。"
   (let* ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024)))
          (cache (traceforge-launch--cache source))
          (directory (or cache source)))
@@ -194,7 +200,7 @@
          (setq traceforge-terminal-directory source)
          (traceforge-terminal-mode 1))
         ("traceforge-run.el"
-         (setq traceforge-run-directory source)
+         (setq traceforge-run-directory source traceforge-run-cache-directory cache)
          (traceforge-run-mode 1))))))
 
 (defun traceforge-launch--tool-directory-p (directory)

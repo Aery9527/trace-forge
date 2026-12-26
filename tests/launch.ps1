@@ -20,6 +20,7 @@ $privateDir = Join-Path $local 'TraceForge/emacs-31.1/bin'
 $privateExe = Join-Path $privateDir 'emacs.exe'
 $init = Join-Path $temp '.emacs'
 $failed = [Collections.Generic.List[string]]::new()
+$lazyModules = 'traceforge-test-go-events.el','traceforge-tests.el'
 
 # 建立與真實使用者設定分開的測試工作區。
 function Initialize-LaunchFixture {
@@ -59,6 +60,9 @@ function Initialize-LaunchFixture {
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
                           'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
+    }
+    foreach ($module in $lazyModules) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-go.el') -Destination "$temp/lisp"
@@ -1460,7 +1464,58 @@ Test-LaunchCache 'Go 位元組碼損壞時保留原文與錯誤原因' {
     }
 }
 
-Test-LaunchCache '首編只處理核心，忽略原始碼旁的舊位元組碼及未列入的檔案' {
+Test-LaunchCache 'Run 取得已驗證的快取，測試模組仍未載入' {
+    $view = Read-LaunchWindow $fromFile
+    $dir = Assert-LaunchCore $view $true
+    Assert-SamePath $view.run.cache $dir
+    Assert-RunEntry $view $false
+}
+
+Test-LaunchCache '測試樹原始碼改變時整組重編，保留舊鍵' {
+    $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+    $file = Join-Path $sourceDir $lazyModules[1]
+    $source = [IO.File]::ReadAllBytes($file)
+    try {
+        [IO.File]::AppendAllText($file, "`n;; 測試副本`n")
+        $next = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        if ($next -eq $dir -or ![IO.Directory]::Exists($dir)) { throw '沿用或移除舊鍵' }
+        Assert-CacheCount 2
+    } finally {
+        [IO.File]::WriteAllBytes($file, $source)
+    }
+}
+
+Test-LaunchCache '缺少事件原始碼仍可使用工作台，Run 沒有快取' {
+    $file = Join-Path $sourceDir $lazyModules[0]
+    [IO.File]::Move($file, "$file.old")
+    try {
+        $view = Read-LaunchWindow $fromFile
+        $null = Assert-LaunchCore $view $false
+        Assert-RunEntry $view $false
+        if ($view.run.cache) { throw "缺檔仍指定快取 $($view.run.cache)" }
+    } finally {
+        [IO.File]::Move("$file.old", $file)
+    }
+}
+
+foreach ($module in $lazyModules) {
+    Test-LaunchCache "延後載入的 $module 位元組碼異常時不混載，Run 沒有快取" {
+        $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        $file = Join-Path $dir "${module}c"
+        if (![IO.File]::Exists($file)) { throw "未編譯 $module" }
+        if ($module -eq $lazyModules[0]) {
+            [IO.File]::Move($file, "$file.old")
+        } else {
+            [IO.File]::AppendAllText($file, '損壞')
+        }
+        $view = Read-LaunchWindow $fromFile
+        $null = Assert-LaunchCore $view $false
+        if ($view.run.cache -or $view.core.log -notmatch '清除') { throw "快取退回狀態有誤 $($view.core.log)" }
+        Assert-CacheCount 1
+    }
+}
+
+Test-LaunchCache '首編只處理核心與兩個測試模組，忽略原始碼旁的舊位元組碼及未列入的檔案' {
     $other = Join-Path $sourceDir 'traceforge-other.el'
     try {
         [IO.File]::WriteAllText($other, '(error "不應載入")')
@@ -1469,8 +1524,14 @@ Test-LaunchCache '首編只處理核心，忽略原始碼旁的舊位元組碼�
         Assert-CacheCount 1
         if ([IO.File]::ReadAllText($firstCore + 'c') -ne '舊檔' -or
             @(Get-ChildItem -LiteralPath $sourceDir -Filter '*.elc').Count -ne 1 -or
-            @(Get-ChildItem -LiteralPath $dir -Filter '*.elc').Count -ne $coreNames.Count) {
+            @(Get-ChildItem -LiteralPath $dir -Filter '*.elc').Count -ne ($coreNames.Count + $lazyModules.Count)) {
             throw '編譯範圍錯誤'
+        }
+        foreach ($name in $lazyModules) {
+            if (![IO.File]::Exists("$dir/${name}c") -or
+                (Get-FileHash -LiteralPath "$dir/$name").Hash -ne (Get-FileHash -LiteralPath "$sourceDir/$name").Hash) {
+                throw "測試模組副本或位元組碼不符 $name"
+            }
         }
     } finally {
         [IO.File]::Delete($other)

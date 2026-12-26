@@ -14,6 +14,7 @@
   limited)                              ; 只能顯示狀態的原因，允許比較時為 nil。
 
 (defconst traceforge-git-query--invalid "Git 變更清單格式錯誤")
+(defvar traceforge-git-query--budget 0.012 "每批清單的目標處理秒數。")
 (defconst traceforge-git-query--max-rows 10000)
 ;; rx 的最外層選擇式不一定有括號，嵌入紀錄時須把兩種長度視為同一欄。
 (defconst traceforge-git-query--id
@@ -94,18 +95,34 @@
         (make-traceforge-git-entry :path (car name) :xy "??" :limited (cdr name)))
     (traceforge-git-query--tracked line old)))
 
-(defun traceforge-git-query--parse (bytes)
-  "依 NUL 邊界解析 BYTES，保留 Git 的順序，損壞時捨棄全部紀錄。"
-  (let ((case-fold-search nil) (at 0) (count 0) rows)
-    (while (< at (length bytes))
+(cl-defstruct traceforge-git-scan
+  "尚未交付的變更清單。"
+  bytes                                 ; 完整的原始輸出。
+  (at 0) (count 0) rows)                ; 下一筆位置、已解析筆數與反向排列的紀錄。
+
+(defun traceforge-git-query--batch (scan)
+  "從 SCAN 的下一筆開始解析，完成時回傳 t。最後一批才還原 Git 的順序。"
+  (let ((case-fold-search nil)
+        (deadline (+ (float-time) traceforge-git-query--budget))
+        (bytes (traceforge-git-scan-bytes scan))
+        (at (traceforge-git-scan-at scan))
+        (count (traceforge-git-scan-count scan))
+        (rows (traceforge-git-scan-rows scan))
+        (more t))
+    (while (and more (< at (length bytes)))
       (when (> (cl-incf count) traceforge-git-query--max-rows)
         (user-error "Git 變更超過 %d 筆" traceforge-git-query--max-rows))
       (let* ((line (traceforge-git-query--field bytes at))
              (next (+ at 1 (length line)))
              (old (and (= (aref line 0) ?2) (traceforge-git-query--field bytes next))))
         (push (traceforge-git-query--line line old) rows)
-        (setq at (if old (+ next 1 (length old)) next))))
-    (nreverse rows)))
+        (setq at (if old (+ next 1 (length old)) next)))
+      (setq more (< (float-time) deadline)))
+    (let ((done (= at (length bytes))))
+      (setf (traceforge-git-scan-at scan) at
+            (traceforge-git-scan-count scan) count
+            (traceforge-git-scan-rows scan) (if done (nreverse rows) rows))
+      done)))
 
 (defun traceforge-git-query--field (bytes at)
   "從 BYTES 的 AT 取得下一個非空欄位。"
@@ -119,6 +136,7 @@
   source program oid                    ; 安裝目錄、Git 完整路徑、選用的版本。
   callback timer                        ; 交付前先解除回呼及期限。
   owner phase                           ; 目前階段的專用緩衝區與命令種類。
+  scan resume                           ; 分批解析進度與下一批的計時器。
   (size 0) parts)                       ; 此階段已收到的位元組總數及片段，最新在前。
 
 (defvar traceforge-git-query--current nil "唯一仍可交付的查詢。")
@@ -212,7 +230,9 @@
     (setq traceforge-git-query--current nil)
     (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-query--recheck)
     (when-let* ((timer (traceforge-git-job-timer job))) (cancel-timer timer))
-    (setf (traceforge-git-job-timer job) nil (traceforge-git-job-callback job) nil)
+    (when-let* ((resume (traceforge-git-job-resume job))) (cancel-timer resume))
+    (setf (traceforge-git-job-timer job) nil (traceforge-git-job-callback job) nil
+          (traceforge-git-job-scan job) nil (traceforge-git-job-resume job) nil)
     (traceforge-git-query--release job)
     t))
 
@@ -278,6 +298,19 @@
         (traceforge-run-console-start
          request (lambda (code reason) (traceforge-git-query--done job code reason)))))))
 
+(defun traceforge-git-query--resume (job)
+  "處理 JOB 的一批變更，若未完成則交回事件迴圈。"
+  (when (eq job traceforge-git-query--current)
+    (setf (traceforge-git-job-resume job) nil)
+    (save-match-data
+      (condition-case err
+          (let ((scan (traceforge-git-job-scan job)))
+            (if (traceforge-git-query--batch scan)
+                (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)
+              (setf (traceforge-git-job-resume job)
+                    (run-at-time 0.001 nil #'traceforge-git-query--resume job))))
+        ((error quit) (traceforge-git-query--finish job nil (error-message-string err)))))))
+
 (defun traceforge-git-query--advance (job bytes)
   "依 JOB 目前階段解讀完整的 BYTES，再啟動下一階段或交付結果。"
   (let ((oid (traceforge-git-job-oid job)))
@@ -287,7 +320,11 @@
        (traceforge-git-query--release job)
        (traceforge-git-query--launch job (if oid 'blob 'status)))
       ('blob (traceforge-git-query--finish job (traceforge-git-query--verify oid bytes) nil))
-      ('status (traceforge-git-query--finish job (traceforge-git-query--parse bytes) nil)))))
+      ('status
+       (traceforge-git-query--release job)
+       (when (eq job traceforge-git-query--current)
+         (setf (traceforge-git-job-scan job) (make-traceforge-git-scan :bytes bytes))
+         (traceforge-git-query--resume job))))))
 
 (defun traceforge-git-query--done (job code reason)
   "只處理 JOB 目前程序的 CODE 和 REASON。"

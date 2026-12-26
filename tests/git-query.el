@@ -188,16 +188,22 @@
   (tf-gq-with tf-gq-slow
     (should (equal "AM" (traceforge-git-entry-xy (tf-gq-entry (tf-gq-get) "file"))))))
 
+(defun tf-gq-parse-bytes (bytes)
+  "在解析測試中逐批檢查 BYTES。"
+  (let ((scan (make-traceforge-git-scan :bytes bytes)))
+    (while (not (traceforge-git-query--batch scan)))
+    (traceforge-git-scan-rows scan)))
+
 (defun tf-gq-parse (text)
   "將 TEXT 轉為 Git 的 UTF-8 位元組後解析。"
-  (traceforge-git-query--parse (encode-coding-string text 'utf-8-unix)))
+  (tf-gq-parse-bytes (encode-coding-string text 'utf-8-unix)))
 
 (ert-deftest tf-gq-limited ()
   (dolist (path '("a/../x" "a//b" "C:/a" "/a" "a\\b" ".GIT/config" "a/aux.c" "COM1" "x:$DATA"
                   "x." "a /b" "a?" "a\nb" "bad|" "nested/"))
     (let ((row (car (tf-gq-parse (concat "? " path "\0")))))
       (should (traceforge-git-entry-limited row))))
-  (let ((row (car (traceforge-git-query--parse (concat "? " (unibyte-string 255 0))))))
+  (let ((row (car (tf-gq-parse-bytes (concat "? " (unibyte-string 255 0))))))
     (should (equal (traceforge-git-entry-path row) "�"))
     (should (traceforge-git-entry-limited row))))
 
@@ -325,6 +331,81 @@
            (with-current-buffer buffer
              (dolist (part parts) (funcall consume part))
              (when (buffer-live-p buffer) (funcall callback code nil)))))))))
+
+(defconst tf-gq-three "? a\0? b\0? c\0")
+(defmacro tf-gq-batches (payload hold &rest body)
+  "以 PAYLOAD 逐筆處理。HOLD 非空時延後執行續跑計時器，讓測試控制中止時機。"
+  (declare (indent 2))
+  `(tf-gq-with tf-gq-main
+     (let ((traceforge-git-query--budget 0)
+           (schedule (symbol-function 'run-at-time)) pending)
+       (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list ,payload) 0))
+                 ((symbol-function 'run-at-time)
+                  (lambda (delay repeat fn &rest args)
+                    (if (eq fn #'traceforge-git-query--resume)
+                        (car (push (apply schedule (if ,hold 60 delay) repeat fn args) pending))
+                      (apply schedule delay repeat fn args)))))
+         (let ((job (tf-gq-start)))
+           (tf-gq-wait (lambda () (or pending tf-gq-replies)))
+           (should pending)
+           ,@body
+           (should-not (traceforge-git-query-cancel job))
+           (dolist (timer pending) (should-not (memq timer timer-list))))))))
+
+(ert-deftest tf-gq-batch-order ()
+  (tf-gq-batches tf-gq-three nil
+    (should (equal (mapcar #'traceforge-git-entry-path (tf-gq-result)) '("a" "b" "c")))
+    (should (length= pending 2))))
+
+(ert-deftest tf-gq-batch-match-data ()
+  "計時器不得改寫其他命令正在使用的比對結果。"
+  (tf-gq-batches (concat "? a\0" tf-gq-record tf-gq-empty " " tf-gq-empty " b\0") t
+    (string-match "xy" "123xy")
+    (let ((before (match-data)))
+      (timer-event-handler (car pending))
+      (should (equal before (match-data))))
+    (should (length= (tf-gq-result) 2))))
+
+(ert-deftest tf-gq-batch-invalid-tail ()
+  (tf-gq-batches "? a\0? b\0? c" nil
+    (tf-gq-result tf-gq-invalid)
+    (should (length= pending 2))))
+
+(ert-deftest tf-gq-batch-cancel ()
+  (tf-gq-batches tf-gq-three t
+    (should-not tf-gq-replies)
+    (should (traceforge-git-query-cancel job))
+    (traceforge-git-query--resume job)
+    (should (length= pending 1))
+    (should-not tf-gq-replies)))
+
+(ert-deftest tf-gq-batch-timeout ()
+  (tf-gq-batches tf-gq-three t
+    (should (memq (traceforge-git-job-timer job) timer-list))
+    (traceforge-git-query--timeout job)
+    (traceforge-git-query--resume job)
+    (tf-gq-result "逾時")))
+
+(ert-deftest tf-gq-batch-revoke ()
+  (tf-gq-batches tf-gq-three t
+    (setq tf-gq-token nil)
+    (run-hooks 'traceforge-trust-ui-session-hook)
+    (should-not tf-gq-replies)))
+
+(ert-deftest tf-gq-batch-replace ()
+  (tf-gq-batches tf-gq-three t
+    (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake '("") 0)))
+      (let ((next (tf-gq-start tf-gq-empty)))
+        (traceforge-git-query--resume job)
+        (should (equal (tf-gq-result) ""))
+        (should-not (traceforge-git-query-cancel next))
+        (should (length= pending 1))))))
+
+(ert-deftest tf-gq-batch-before-delivery ()
+  (tf-gq-batches "? a\0? b\0" t
+    (setq tf-gq-locations nil)
+    (timer-event-handler (car pending))
+    (should-not tf-gq-replies)))
 
 (ert-deftest tf-gq-fragments ()
   (tf-gq-with tf-gq-main

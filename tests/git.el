@@ -1040,6 +1040,17 @@
     (run-hooks 'traceforge-trust-ui-session-hook)
     (should-not traceforge-git--marks)))
 
+(ert-deftest tf-git-hover-boundary ()
+  "相鄰列之間的換行不共用滑鼠反白。"
+  (tf-git
+    (tf-git-start)
+    (goto-char (point-min))
+    (while (not (eobp))
+      (should (eq (get-text-property (point) 'mouse-face) 'highlight))
+      (should-not (get-text-property (line-end-position) 'mouse-face))
+      (should (traceforge-git--item))
+      (forward-line 1))))
+
 (defun tf-git-run ()
   "在隔離的原生工作台驗證 Commit。"
   (setq vc-handled-backends nil message-log-max t)

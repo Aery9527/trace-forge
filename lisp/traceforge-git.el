@@ -453,6 +453,13 @@
                     (alist-get (aref xy 0) traceforge-git--states)
                     (alist-get (aref xy 1) traceforge-git--states))))))
 
+(defun traceforge-git--row-text (text &rest properties)
+  "使 TEXT 的滑鼠反白止於換行前，保留整列的 PROPERTIES。"
+  (let ((line (concat text "\n")))
+    (add-text-properties 0 (length line) properties line)
+    (put-text-property 0 (length text) 'mouse-face 'highlight line)
+    line))
+
 (defun traceforge-git--line (entry)
   "將 ENTRY 轉成單列，避免把未驗證路徑交給檔名處理器。"
   (let* ((path (replace-regexp-in-string "[[:cntrl:]]" "�" (traceforge-git-entry-path entry) t t))
@@ -461,10 +468,10 @@
          (style (traceforge-git--style xy))
          (reason (or (traceforge-git-marks-reason entry)
                      (and (member xy '("MM" "AM" "RM")) "提交會以磁碟版本取代先前暫存的內容"))))
-    (propertize
+    (traceforge-git--row-text
      (concat "      " (if slash (substring path (1+ slash)) path)
-             (when slash (concat "   " (substring path 0 slash))) "\n")
-     'face (car style) 'traceforge-git-item entry 'mouse-face 'highlight
+             (when slash (concat "   " (substring path 0 slash))))
+     'face (car style) 'traceforge-git-item entry
      'help-echo (concat xy "　" (cdr style) "　" path (and reason (concat "　" reason))))))
 
 (defun traceforge-git--clear ()
@@ -478,8 +485,8 @@
   "加入非空的 GROUP 和反向排列的 LINES。"
   (when lines
     (let ((name (if (eq group 'changes) "Changes" "Unversioned Files")))
-      (insert (propertize (format "▾   %s (%d)\n" name (length lines))
-                          'face 'bold 'mouse-face 'highlight 'traceforge-git-item group)))
+      (insert (traceforge-git--row-text (format "▾   %s (%d)" name (length lines))
+                                       'face 'bold 'traceforge-git-item group)))
     (let ((start (point)))
       (insert (apply #'concat (nreverse lines)))
       (push (cons group (make-overlay start (point))) traceforge-git--sections)

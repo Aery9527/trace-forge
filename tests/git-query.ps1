@@ -8,11 +8,12 @@ param(
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
     [switch]$Benchmark,
     [switch]$PanelBenchmark,
+    [switch]$DiffBenchmark,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if ($PanelBenchmark -and $Benchmark) { throw '請只指定 -PanelBenchmark 或 -Benchmark 其中之一' }
-if ($PanelBenchmark) { $Benchmark = $true }
+if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($PanelBenchmark -or $DiffBenchmark) { $Benchmark = $true }
 if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
@@ -39,7 +40,14 @@ foreach ($unit in 'actions','appearance','plugins','workbench','popup','trust','
 
 [void][IO.Directory]::CreateDirectory("$lab/scripts")
 foreach ($file in 'read-git-file.ps1', 'workspace-paths.ps1') { [IO.File]::Copy("$root/scripts/$file", "$lab/scripts/$file") }
-if ($PanelBenchmark) { [IO.File]::Copy("$root/lisp/traceforge-git.el", "$lib/traceforge-git.el") }
+if ($PanelBenchmark -or $DiffBenchmark) {
+    [IO.File]::Copy("$root/lisp/traceforge-git.el", "$lib/traceforge-git.el")
+}
+if ($DiffBenchmark) {
+    foreach ($unit in 'editing','git-diff') {
+        [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
+    }
+}
 
 function New-QueryProcess([string]$Tool, [string]$Folder) {
     $info = [Diagnostics.ProcessStartInfo]::new($Tool)
@@ -80,6 +88,11 @@ function New-QueryRepo([string]$Name, [string]$Format = 'sha1') {
 $repo = New-QueryRepo '專案 [A] 😀'
 $old = "舊 '名稱.txt"
 foreach ($name in 'both','edit','index','delete','conflict',$old) { [IO.File]::WriteAllText("$repo/$name",$name) }
+if ($DiffBenchmark) {
+    $lines = [string[]](1..10000 | ForEach-Object { '第{0:D5}行 測試資料 {1}' -f $_,('a' * 64) })
+    [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+    "左側 $((Get-Item -LiteralPath "$repo/edit").Length) 位元組"
+}
 [IO.File]::WriteAllBytes("$repo/all",[byte[]](0..255))
 [IO.File]::WriteAllBytes("$repo/limit",[byte[]]::new(1048576))
 [IO.File]::WriteAllBytes("$repo/large",[byte[]]::new(1048577))
@@ -99,6 +112,11 @@ $null = Invoke-QueryGit @('rm','--','delete')
 foreach ($name in 'both','index','new') { [IO.File]::WriteAllText("$repo/$name",'staged') }
 $null = Invoke-QueryGit @('add','both','index','new')
 foreach ($name in 'both','edit','--空 白😀') { [IO.File]::WriteAllText("$repo/$name",'disk') }
+if ($DiffBenchmark) {
+    foreach ($n in 99,9899) { $lines[$n] = $lines[$n].Replace('測試資料','變更資料') }
+    [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+    "右側 $((Get-Item -LiteralPath "$repo/edit").Length) 位元組"
+}
 $null = Invoke-QueryGit @('init','-q','nested')
 $null = [IO.Directory]::CreateDirectory("$repo/sub")
 $oids = @{}
@@ -181,4 +199,5 @@ $options = @('-l',"$PSScriptRoot/git-query.el")
 if (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
 if ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
+if ($DiffBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-diff.el") }
 Invoke-QueryEmacs $options

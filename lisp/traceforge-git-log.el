@@ -41,6 +41,17 @@
          (gap (make-string (- (+ width 2) (string-width label)) ?\s)))
     (concat label (propertize gap 'display (list 'space :align-to stop)))))
 
+(defun traceforge-git-log--columns ()
+  "依最窄的可見窗格顯示欄位，不重建已載入的提交。"
+  ;; 另一個窗格換掉清單時，本窗格的尺寸可能沒有改變。
+  (when-let* ((windows (get-buffer-window-list (current-buffer) nil 'visible)))
+    (let* ((width (apply #'min (mapcar #'window-body-width windows)))
+           (hidden (cond ((< width 84) '(traceforge-log-author traceforge-log-date))
+                         ((< width 108) '(traceforge-log-author)))))
+      (unless (equal hidden buffer-invisibility-spec)
+        (setq-local buffer-invisibility-spec hidden)
+        (force-window-update (current-buffer))))))
+
 (defun traceforge-git-log--insert (row)
   "在目前位置插入一列提交 ROW。"
   (let* ((subject (traceforge-git-revision-subject row))
@@ -50,7 +61,8 @@
          (hint (concat subject "\n" author "    " date "\n" (traceforge-git-revision-oid row))))
     (insert (propertize
              (concat "  " (traceforge-git-log--column (if (string-empty-p subject) "（無主旨）" subject) 64 68)
-                     (traceforge-git-log--column author 22 92) (or date "") "\n")
+                     (propertize (traceforge-git-log--column author 22 92) 'invisible 'traceforge-log-author)
+                     (propertize (or date "") 'invisible 'traceforge-log-date) "\n")
              'traceforge-git-log-row row
              'help-echo (propertize hint 'help-echo-inhibit-substitution t)))))
 
@@ -311,6 +323,13 @@
     (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
     (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
     (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
+    (remove-hook 'window-configuration-change-hook #'traceforge-git-log--columns t)
+    ;; 主模式切換後預設會隱藏所有帶 invisible 的字元，先還原專屬清單的文字。
+    (with-silent-modifications
+      (save-restriction
+        (widen)
+        (remove-list-of-text-properties (point-min) (point-max) '(invisible))))
+    (kill-local-variable 'buffer-invisibility-spec)
     (remove-hook 'window-scroll-functions #'traceforge-git-log--scroll t)
     (remove-hook 'kill-buffer-hook #'traceforge-git-log--detach t)
     (remove-hook 'change-major-mode-hook #'traceforge-git-log--detach t)
@@ -348,6 +367,8 @@
     (add-hook 'kill-buffer-hook #'traceforge-git-log--detach nil t)
     (add-hook 'change-major-mode-hook #'traceforge-git-log--detach nil t)
     (add-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach nil t)
+    (setq-local buffer-invisibility-spec nil)
+    (add-hook 'window-configuration-change-hook #'traceforge-git-log--columns nil t)
     (add-hook 'window-scroll-functions #'traceforge-git-log--scroll nil t)
     ;; 全域動作也使用優先鍵位表。只在清單給這個符號局部值，其他緩衝區維持原鍵位。
     (traceforge-git-log--prioritize t)

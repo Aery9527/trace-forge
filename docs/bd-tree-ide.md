@@ -93,7 +93,7 @@
     - [Git 提交內容](../lisp/sd-leaf-git-content.md): 依最新清單核對勾選，整理字面路徑與提交訊息。
     - [Git 提交命令](../lisp/sd-leaf-git-command.md): 準備提交各階段的命令，核對操作路徑與試跑結果。
     - [Git 提交流程](../lisp/sd-leaf-git-submit.md): 核對確認過的變更、執行本機提交並重查結果。
-    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看最新輸出，提供分支瀏覽入口。後續整合歷史。
+    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看本機歷史與最新輸出，提供分支瀏覽入口。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
 - `depends`:
@@ -286,6 +286,13 @@ flowchart TB
 | NextDiff、PreviousDiff | F7、Shift+F7 |
 | Diff.NextChange、Diff.PrevChange | Alt+Shift+→、Alt+Shift+← |
 
+## Git 工具窗
+
+本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 登記 `Vcs.Show.Log`。歷史模組的名稱範本為 `Show {0} Log`。工作台採用 Show Git Log，不設預設鍵。Alt+9 首次開啟 Log，之後記住本次工作階段手動選擇的分頁。首次分頁和分頁外觀仍待與四款產品並排驗收。
+
+- 從 Log 讀取本機 HEAD 歷史。捲到底部接續，按 Refresh 更新首頁。未授權時提示原因，仍可切到 Output。
+- 已顯示時，Alt+9 聚焦目前分頁，再按一次收合。加入或提交期間優先顯示 Output，不改分頁記憶。點已顯示的 Git 圖示直接收合。
+
 ## Git 分支瀏覽目標
 
 本機四款產品 2026.3.2 的 Git 外掛均在 `vcs-git.jar` 的 `META-INF/plugin.xml` 將 `Git.Branches` 綁定為 Ctrl+Shift+反引號，`Git.ShowBranches` 共用此快捷鍵。IDEA 與 GoLand 的 Windows copy 沒有覆寫。已在 Windows Emacs 31.1 的隔離測試視窗用桌面工具送鍵，收到 `C-~`。實體鍵盤、注音和各產品的畫面與操作仍待驗收。
@@ -316,7 +323,7 @@ flowchart LR
 
 - 勾選與目前反白列各自獨立。按空白鍵或點核取方塊切換檔案或整組。初次全部不勾。更新保留相同路徑、原名及變更種類的勾選。勾選本身不寫入 Git。
 - 提交時只取勾選路徑的磁碟版本，更名包含新舊名稱。未勾選的暫存內容必須保留。送出前須重新核對專案信任、根目錄、變更與路徑範圍。例如暫存刪除後同名檔案又出現，或刪除 `a` 後暫存 `a/x`，須攔下並說明原因。不得以未核對的路徑直接執行提交。
-- 可從 Commit 清單或草稿按 Ctrl+Enter，或按 Commit 進行本機提交。送出前儲存所有已修改的檔案，包含專案外。Alt+9 預設顯示 Git 工具窗的最近一次提交輸出。首版不推送、不改寫歷史。
+- 可從 Commit 清單或草稿按 Ctrl+Enter，或按 Commit 進行本機提交。送出前儲存所有已修改的檔案，包含專案外。Show Output 開啟 Git 工具窗的 Output，顯示最近一次加入或提交的輸出。首版不推送、不改寫歷史。
 
 ## 加入版本控制的目標
 

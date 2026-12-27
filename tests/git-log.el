@@ -487,6 +487,63 @@
           (should (equal hooks (list traceforge-trust-ui-session-hook traceforge-actions-keymap-hook
                                      traceforge-trust-changed-hook traceforge-workbench-stop-hook))))))))
 
+(ert-deftest tf-log-header ()
+  "只換分頁標頭不查詢，保留名稱字面值與選取。"
+  (tf-log-case
+    (tf-log-open (tf-log-id 3) "分支 %b")
+    (tf-log-wait-start)
+    (tf-log-reply (tf-log-page 3 5))
+    (execute-kbd-macro [down])
+    (should (eq log-buffer (traceforge-git-log-open source (tf-log-id 3) "分支 %b" "頁籤 ")))
+    (should (string-search "頁籤 分支 %b" (format-mode-line header-line-format)))
+    (traceforge-git-log-refresh-head)
+    (should-not traceforge-git-log--request)
+    (should-not traceforge-git-log--paused)
+    (should (= 1 (length calls)))
+    (should (string-search "0004" (tf-log-selected)))))
+
+(ert-deftest tf-log-after-commit ()
+  "可見時更新首頁，不搶焦點，新資料抵達前保留舊列。"
+  (tf-log-case
+    (traceforge-git-log-refresh-head)
+    (should-not traceforge-git-log--buffer)
+    (tf-log-open)
+    (tf-log-wait-start)
+    (tf-log-reply (tf-log-page 1 4))
+    (let ((other (split-window-below)))
+      (select-window other)
+      (switch-to-buffer (get-buffer-create "*scratch*"))
+      (traceforge-git-log-refresh-head)
+      (tf-log-wait-start)
+      (should (equal (butlast (car calls)) '(nil nil)))
+      (with-current-buffer log-buffer (should (string-search "0001" (tf-log-selected))))
+      (tf-log-reply (tf-log-page 5 4))
+      (should (eq (selected-window) other))
+      (with-current-buffer log-buffer (should (string-search "0005" (tf-log-selected)))))))
+
+(ert-deftest tf-log-commit-hidden ()
+  "隱藏時作廢舊回覆，重開後才請求首頁。"
+  (tf-log-case
+    (tf-log-open)
+    (tf-log-wait-start)
+    (let ((old active))
+      (switch-to-buffer (get-buffer-create "*scratch*"))
+      (traceforge-git-log-refresh-head)
+      (should (memq old cancelled))
+      (should-not traceforge-git-log--request)
+      (should (eq traceforge-git-log--paused 'first))
+      (funcall old (tf-log-page 1 1) nil)
+      (tf-log-open)
+      (tf-log-wait-start)
+      (should (= 2 (length calls)))
+      (should-not (string-search "主旨 0001" (buffer-string)))
+      (tf-log-reply (tf-log-page 5 4))
+      (should (string-search "0005" (tf-log-selected)))
+      (setq allowed nil)
+      (traceforge-git-log-refresh-head)
+      (should-not traceforge-git-log--request)
+      (should (string-search "授權失效" (buffer-string))))))
+
 (defun tf-log-run ()
   "在原生視窗執行歷史清單測試。"
   (prefer-coding-system 'utf-8)

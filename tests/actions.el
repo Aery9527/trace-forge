@@ -147,6 +147,12 @@
     (traceforge-actions-reset "CheckinProject")
     (should (equal (traceforge-actions-keys tf-action-git) '("M-9")))))
 
+(ert-deftest tf-actions-log-name ()
+  (tf-with-actions
+    (traceforge-actions-register "Vcs.Show.Log" #'forward-char nil)
+    (should (equal (traceforge-actions-name "Vcs.Show.Log") "Show Git Log"))
+    (should-not (traceforge-actions-keys "Vcs.Show.Log"))))
+
 (defconst tf-action-branches "Git.Branches")
 
 (ert-deftest tf-actions-git-branches-name ()

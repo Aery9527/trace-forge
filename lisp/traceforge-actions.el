@@ -72,6 +72,7 @@
     ("ActivateVersionControlToolWindow" . "Git")
     ("ChangesView.AddUnversioned" . "Add to VCS")
     ("Git.Branches" . "Branches…")
+    ("Vcs.Show.Log" . "Show Git Log")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")

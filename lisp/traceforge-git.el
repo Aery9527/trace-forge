@@ -9,6 +9,7 @@
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
+(declare-function traceforge-git-log-open "traceforge-git-log" (source &optional oid label header))
 (declare-function traceforge-git-branches-open "traceforge-git-branches" (source))
 (declare-function traceforge-git-message-text "traceforge-git-message" (draft))
 (declare-function traceforge-git-message-clear "traceforge-git-message" (draft))
@@ -64,6 +65,12 @@
 
 (defconst traceforge-git--id "ActivateCommitToolWindow")
 (defconst traceforge-git--output-id "ActivateVersionControlToolWindow")
+(defconst traceforge-git--log-id "Vcs.Show.Log")
+(defvar traceforge-git--pane nil "Git 工具窗最近一次顯示的窗格與緩衝區。")
+(defvar traceforge-git--tab 'log "上次手動選擇的分頁。")
+(defvar traceforge-git--log-notice nil "無法開啟歷史時的提示。")
+(defvar traceforge-git--reset-log nil "核對過來源的清理函式。")
+(defvar traceforge-git--refresh-log nil "核對過來源的提交後更新函式。")
 (defconst traceforge-git--add-id "ChangesView.AddUnversioned")
 (defconst traceforge-git--refresh "Refresh")
 (defconst traceforge-git--branches-id "Git.Branches")
@@ -920,20 +927,86 @@
       (goto-char (point-min))
       (special-mode)
       (buffer-disable-undo)
-      (setq-local header-line-format "  Git Output" truncate-lines nil)
+      (setq-local header-line-format (traceforge-git--tabs 'output) truncate-lines nil)
       (use-local-map (copy-keymap (current-local-map)))
       (local-set-key [escape] #'traceforge-workbench-focus)))
   traceforge-git--output)
 
+(defun traceforge-git--tabs (active)
+  "產生分頁標頭，標示 ACTIVE。"
+  (let ((log (traceforge-git--control "  Log  " #'traceforge-git--show-log "Show Git Log"))
+        (output (traceforge-git--control "  Output  " #'traceforge-git--show-output "Show Output")))
+    (put-text-property 0 (length log) 'face (if (eq active 'log) 'tab-line-tab-current 'tab-line-tab-inactive) log)
+    (put-text-property 0 (length output) 'face (if (eq active 'output) 'tab-line-tab-current 'tab-line-tab-inactive) output)
+    (concat " " log " " output "    ")))
+
+(defun traceforge-git--discard-notice ()
+  "釋放仍由工具窗管理的歷史提示。"
+  (when (and (buffer-live-p traceforge-git--log-notice) (not (buffer-file-name traceforge-git--log-notice)))
+    (kill-buffer traceforge-git--log-notice))
+  (setq traceforge-git--log-notice nil))
+
+(defun traceforge-git--log-error (reason)
+  "在獨立的唯讀分頁顯示 REASON。"
+  (unless (and (buffer-live-p traceforge-git--log-notice) (not (buffer-file-name traceforge-git--log-notice)))
+    (setq traceforge-git--log-notice (generate-new-buffer "*TraceForge Git Log Notice*"))
+    (with-current-buffer traceforge-git--log-notice
+      (special-mode)
+      (buffer-disable-undo)
+      (setq-local header-line-format (traceforge-git--tabs 'log))
+      (use-local-map (copy-keymap (current-local-map)))
+      (local-set-key [escape] #'traceforge-workbench-focus)))
+  (with-current-buffer traceforge-git--log-notice
+    (let ((inhibit-read-only t))
+      (erase-buffer)
+      (insert reason)
+      (goto-char (point-min))))
+  traceforge-git--log-notice)
+
+(defun traceforge-git--ensure-log ()
+  "授權後才載入歷史清單，保留核對過的清理與更新入口。"
+  (condition-case err
+      (progn
+        (traceforge-git-query-authorize traceforge-git--root (traceforge-trust-ui-session))
+        (dolist (entry '(traceforge-git-log-open traceforge-git-log-reset traceforge-git-log-refresh-head))
+          (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
+        (setq traceforge-git--reset-log (symbol-function 'traceforge-git-log-reset)
+              traceforge-git--refresh-log (symbol-function 'traceforge-git-log-refresh-head))
+        (traceforge-git-log-open traceforge-git-directory nil nil (traceforge-git--tabs 'log)))
+    (error (traceforge-git--log-error (error-message-string err)))))
+
+(defun traceforge-git--display-tab (tab &optional remember)
+  "顯示並聚焦 TAB，手動選擇時以 REMEMBER 記住分頁。"
+  (when (member traceforge-git--output-id traceforge-git--installed)
+    (let* ((buffer (if (eq tab 'log) (traceforge-git--ensure-log) (traceforge-git--ensure-output)))
+           (window (traceforge-workbench-show-bottom traceforge-git--output-id buffer)))
+      (setq traceforge-git--pane (cons window buffer))
+      (when remember (setq traceforge-git--tab tab))
+      (unless (eq buffer traceforge-git--log-notice) (traceforge-git--discard-notice))
+      window)))
+
 (defun traceforge-git--toggle-output ()
-  "切換底部 Git 工具窗。"
+  "切換底部 Git 工具窗，寫入期間優先顯示輸出。"
   (interactive)
-  (traceforge-workbench-toggle-bottom traceforge-git--output-id (traceforge-git--ensure-output)))
+  (let* ((window (car traceforge-git--pane))
+         (buffer (cdr traceforge-git--pane))
+         (visible (and (window-live-p window) (eq (window-buffer window) buffer)))
+         (current (and visible (not (buffer-file-name buffer))
+                       (if (eq buffer traceforge-git--output) 'output 'log))))
+    (if (and visible (eq window (selected-window))
+             (or (not traceforge-git--sending) (eq current 'output)))
+        (traceforge-workbench-hide-bottom traceforge-git--output-id)
+      (traceforge-git--display-tab (if traceforge-git--sending 'output (or current traceforge-git--tab))))))
+
+(defun traceforge-git--show-log ()
+  "顯示並聚焦提交歷史。"
+  (interactive)
+  (traceforge-git--display-tab 'log t))
 
 (defun traceforge-git--show-output ()
-  "由訊息欄開啟或聚焦最近的 Git 輸出。"
+  "顯示並聚焦最近的 Git 輸出。"
   (interactive)
-  (traceforge-workbench-show-bottom traceforge-git--output-id (traceforge-git--ensure-output)))
+  (traceforge-git--display-tab 'output t))
 
 (defun traceforge-git--record (result summary)
   "只在專用緩衝區保留 SUMMARY 與本次 RESULT 的輸出。"
@@ -992,6 +1065,8 @@
             (unless traceforge-git--head (traceforge-git--hint summary))
             (traceforge-git--record result summary))
         (traceforge-git--release request)
+        (when (and (memq outcome '(committed unknown)) traceforge-git--refresh-log)
+          (condition-case nil (funcall traceforge-git--refresh-log) ((error quit) nil)))
         (message "%s" summary)))))
 
 (defun traceforge-git--begin (inputs addition)
@@ -1289,6 +1364,10 @@
   (traceforge-git--withdraw)
   (when (member traceforge-git--output-id traceforge-git--installed)
     (traceforge-workbench-unregister-bottom traceforge-git--output-id))
+  (when traceforge-git--reset-log (funcall traceforge-git--reset-log))
+  (traceforge-git--discard-notice)
+  (setq traceforge-git--reset-log nil traceforge-git--refresh-log nil
+        traceforge-git--pane nil traceforge-git--tab 'log)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (remove-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
   (remove-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)
@@ -1321,6 +1400,8 @@
   (push traceforge-git--id traceforge-git--installed)
   (traceforge-actions-register traceforge-git--output-id #'traceforge-git--toggle-output '(:keys ("M-9")))
   (push traceforge-git--output-id traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--log-id #'traceforge-git--show-log nil)
+  (push traceforge-git--log-id traceforge-git--installed)
   (traceforge-actions-register "CheckinProject" #'traceforge-git-show '(:keys ("C-k")))
   (push "CheckinProject" traceforge-git--installed)
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh

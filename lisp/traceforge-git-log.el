@@ -289,8 +289,7 @@
   (with-current-buffer traceforge-git-log--buffer
     (special-mode)
     (buffer-disable-undo)
-    (setq-local truncate-lines t cursor-type nil bidi-paragraph-direction 'left-to-right
-                header-line-format '("  Log    " traceforge-git-log--label))
+    (setq-local truncate-lines t cursor-type nil bidi-paragraph-direction 'left-to-right)
     (setq traceforge-git-log--selection (make-overlay (point-min) (point-min)))
     (overlay-put traceforge-git-log--selection 'face '(:inherit highlight :extend t))
     (setq-local buffer-display-table (make-display-table))
@@ -305,18 +304,28 @@
     (add-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
     (traceforge-git-log--keys)))
 
-(defun traceforge-git-log-open (source &optional oid label)
-  "回傳從 SOURCE 查詢 OID 的唯讀歷史清單，LABEL 僅供顯示。"
+(defun traceforge-git-log-refresh-head ()
+  "更新已開啟的 HEAD 歷史，收合時延至再次顯示才查詢。"
+  (when (and (not traceforge-git-log--oid) (traceforge-git-log--authorized))
+    (with-current-buffer traceforge-git-log--buffer
+      (if (get-buffer-window traceforge-git-log--buffer t)
+          (traceforge-git-log--begin 'first)
+        (traceforge-git-log--stop)
+        (setq traceforge-git-log--paused 'first)))))
+
+(defun traceforge-git-log-open (source &optional oid label header)
+  "回傳從 SOURCE 查詢 OID 的唯讀歷史清單，HEADER 與 LABEL 僅供顯示。"
   (let ((root (traceforge-workbench-root)) (token (traceforge-trust-ui-session))
         (name (or label "HEAD")))
     (unless (buffer-live-p traceforge-git-log--buffer) (traceforge-git-log--create))
     (with-current-buffer traceforge-git-log--buffer
+      (setq-local header-line-format (list (or header "  Log    ") 'traceforge-git-log--label))
+      (force-mode-line-update)
       (unless (and (equal root traceforge-git-log--root) (eq token traceforge-git-log--token) (equal source traceforge-git-log--source)
                    (equal oid traceforge-git-log--oid) (equal name traceforge-git-log--label))
         (traceforge-git-log--stop)
         (traceforge-git-log--clear)
-        (setq traceforge-git-log--root root traceforge-git-log--token token traceforge-git-log--source source traceforge-git-log--oid oid traceforge-git-log--label name)
-        (force-mode-line-update))
+        (setq traceforge-git-log--root root traceforge-git-log--token token traceforge-git-log--source source traceforge-git-log--oid oid traceforge-git-log--label name))
       (when (and (traceforge-git-log--authorized) (not traceforge-git-log--request))
         (cond (traceforge-git-log--paused (traceforge-git-log--begin traceforge-git-log--paused))
               ((not traceforge-git-log--start) (traceforge-git-log--begin 'first)))))

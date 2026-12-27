@@ -29,6 +29,7 @@ flowchart TB
     Action["啟動與快捷鍵"] --> Show["切換 Commit"]
     Show -->|首次顯示| Request["更新清單"]
     Action -->|Branches…| Branches["核對授權並開啟分支彈窗"]
+    Branches -->|選定分支並關窗| Authorize["再次核對授權"] -->|通過| Log["顯示分支歷史"]
     Action --> Request
     Request --> Query["Git 查詢"]
     Query --> Build["分批整理"]
@@ -56,6 +57,7 @@ flowchart TB
 
 - 啟用時在 `Refresh` 之後登記全域動作 `Git.Branches`，預設 Ctrl+Shift+反引號（`C-~`）。可從 Find Action 執行 Branches…，或在 Settings 的 Keymap 改鍵。沿用全域預設鍵讓出規則。
 - 執行時先核對工作台與信任。從指定的 Lisp 來源目錄按需載入 `traceforge-git-branches.el`，核對開啟與關閉入口的來源。未授權或無法載入時提示原因，不開窗。開窗不切換 Commit 或底部 Git 工具窗。關閉時由共用彈窗歸還焦點。
+- 按 Enter 或雙擊有效分支後，核對模式仍啟用，再以開窗時的根目錄與工作階段識別核對授權。通過後以所選分支開啟 Log，成功顯示工具窗才記住分頁。空間不足時提示原因。查看歷史不會切換分支。
 - 停用時先關閉由本模式開啟的分支彈窗，再撤回本次登記。提交進行中若拒絕停用，保留彈窗與登記。啟動不載入分支彈窗，也不將它加入快取。
 
 ## 分支與版本

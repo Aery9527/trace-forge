@@ -25,15 +25,15 @@
   "檢查彈窗含有 PART。"
   (string-search part (tf-branches-text)))
 
-(defun tf-branches-click (part)
-  "點擊含 PART 的第一列。"
+(defun tf-branches-click (part &optional kind)
+  "以 KIND 點擊含 PART 的第一列。"
   (let ((window (seq-find (lambda (w) (string-search part (tf-branches-text w))) (window-list))))
     (should window)
     (with-current-buffer (window-buffer window)
       (let* ((point (1+ (string-search part (buffer-string))))
-             (binding (key-binding [mouse-1])))
+             (key (or kind 'mouse-1)) (binding (key-binding (vector key))))
         (should (commandp binding))
-        (funcall binding (list 'mouse-1 (list window point '(8 . 8) 0)))))))
+        (funcall binding (list key (list window point '(8 . 8) 0)))))))
 
 (defun tf-branches-wait (predicate)
   "等候 PREDICATE 成立。"
@@ -88,6 +88,72 @@
      (setq active nil)
      (funcall callback ,refs ,failure)))
 
+(ert-deftest tf-branches-enter-history ()
+  (tf-br
+    (let (got)
+      (traceforge-git-branches-open source (lambda (ref) (push (list (selected-window) traceforge-git-branches--frame ref) got)))
+      (tf-branches-wait (lambda () active))
+      (execute-kbd-macro (kbd "<return>"))
+      (should-not got)
+      (tf-branches-done (tf-branches-sample))
+      (should (tf-branches-has "Enter 查看歷史"))
+      (execute-kbd-macro "zzz")
+      (execute-kbd-macro (kbd "<return>"))
+      (should-not got)
+      (should-not (tf-branches-has "Enter 查看歷史"))
+      (execute-kbd-macro (kbd "DEL DEL DEL f i x <down>"))
+      (let ((choose (key-binding [return])))
+        (execute-kbd-macro (kbd "<return>"))
+        (call-interactively choose))
+      (should (length= got 1))
+      (should (eq (caar got) home))
+      (should-not (cadar got))
+      (should (equal (traceforge-git-ref-name (caddar got)) "refs/remotes/origin/fix/修正.%b")))))
+
+(ert-deftest tf-branches-double-history ()
+  (tf-br
+    (let (got)
+      (traceforge-git-branches-open source (lambda (ref) (push ref got)))
+      (tf-branches-wait (lambda () active))
+      (tf-branches-done (tf-branches-sample))
+      (tf-branches-click "first")
+      (tf-branches-click "Remote Branches" 'double-mouse-1)
+      (tf-branches-click "main" 'triple-mouse-1)
+      (should (tf-branches-has "refs/heads/main"))
+      (should-not got)
+      (tf-branches-click "first" 'double-mouse-1)
+      (should (eq (selected-window) home))
+      (should (length= got 1))
+      (should (equal (traceforge-git-ref-name (car got)) "refs/heads/first")))))
+
+(ert-deftest tf-branches-invalid-history ()
+  (tf-br
+    (let (got)
+      (traceforge-git-branches-open source (lambda (ref) (push ref got)))
+      (tf-branches-wait (lambda () active))
+      (tf-branches-done nil "讀取失敗")
+      (execute-kbd-macro (kbd "<return>"))
+      (should (tf-branches-has "讀取失敗"))
+      (tf-branches-click "重新整理")
+      (tf-branches-wait (lambda () active))
+      (tf-branches-done (make-traceforge-git-refs :rows (list (tf-branches-ref "refs/heads/�" nil nil "解碼失敗"))))
+      (execute-kbd-macro (kbd "RET"))
+      (should (tf-branches-has "解碼失敗"))
+      (should-not (tf-branches-has "Enter 查看歷史"))
+      (should-not got))))
+
+(ert-deftest tf-branches-history-close ()
+  (dolist (revoke '(t nil))
+    (tf-br
+      (let (got)
+        (traceforge-git-branches-open source (lambda (ref) (push ref got) (user-error "開啟失敗")))
+        (tf-branches-wait (lambda () active))
+        (tf-branches-done (tf-branches-sample))
+        (setq allowed (not revoke))
+        (execute-kbd-macro (kbd "RET"))
+        (should (eq (selected-window) home))
+        (should (length= got (if revoke 0 1)))))))
+
 (ert-deftest tf-branches-selection ()
   (tf-br
     (tf-branches-open)
@@ -98,6 +164,8 @@
                  (string-search "first" text) (string-search "Remote Branches" text)))
       (dolist (value '("唯讀" "refs/heads/main" "refs/remotes/origin/main" "b123456"))
         (should (tf-branches-has value))))
+    (should-not (tf-branches-has "Enter 查看歷史"))
+    (tf-branches-click "main" 'double-mouse-1)
     (tf-branches-click "Remote Branches")
     (should (tf-branches-has "refs/heads/main"))
     (run-hooks 'traceforge-trust-changed-hook)
@@ -301,6 +369,40 @@
       (should (equal hooks (list traceforge-trust-ui-session-hook traceforge-trust-changed-hook
                                  traceforge-workbench-stop-hook)))
       (should (eq home (selected-window))))))
+
+(ert-deftest tf-branches-double-bottom ()
+  "同一個畫面位置連按兩次，須交付第一擊的分支。"
+  (dolist (group '(local middle end mixed))
+    (tf-br
+      (let (got)
+        (traceforge-git-branches-open source (lambda (ref) (push (traceforge-git-ref-name ref) got)))
+        (tf-branches-wait (lambda () active))
+        (let* ((window (get-buffer-window traceforge-git-branches--list))
+               (capacity (/ (window-body-height window t) (traceforge-popup-px 24)))
+               (locals (pcase group ('end (1- capacity)) ('mixed 2) (_ 100)))
+               (rows (cl-loop for i below 100
+                              collect (tf-branches-ref (format (if (< i locals) "refs/heads/test%02d"
+                                                                "refs/remotes/origin/test%02d") i)))))
+          (tf-branches-done (make-traceforge-git-refs :current (car rows) :rows rows))
+          (when (eq group 'middle)
+            (traceforge-git-branches--move 50)
+            (should (> traceforge-git-branches--first 0)))
+          (let ((first traceforge-git-branches--first) line name)
+            (with-current-buffer (window-buffer window)
+              (goto-char (point-max))
+              (forward-line -1)
+              (setq line (line-number-at-pos) name (get-text-property (point) 'help-echo))
+              (should (string-prefix-p (if (eq group 'mixed) "refs/remotes/" "refs/heads/") name)))
+            (dolist (event '(mouse-1 double-mouse-1))
+              (with-current-buffer (window-buffer window)
+                (goto-char (point-min))
+                (forward-line (1- line))
+                (funcall (key-binding (vector event)) (list event (list window (point) '(8 . 8) 0))))
+              (when (eq event 'mouse-1)
+                (should-not got)
+                (should (= first traceforge-git-branches--first))))
+            (should (equal got (list name)))
+            (should (eq (selected-window) home))))))))
 
 (ert-deftest tf-branches-boundary ()
   (tf-br

@@ -426,7 +426,8 @@ TARGET 可為 head、分支物件或 nil。省略時沿用目前的目標。"
           (traceforge-git-log--begin 'first oid))
          (traceforge-git-log--request nil)
          (traceforge-git-log--paused (traceforge-git-log--begin traceforge-git-log--paused))
-         ((not traceforge-git-log--start) (traceforge-git-log--begin 'first oid)))))
+         ((or (not traceforge-git-log--start) (and oid (eq traceforge-git-log--retry 'first)))
+          (traceforge-git-log--begin 'first oid)))))
     traceforge-git-log--buffer))
 
 (provide 'traceforge-git-log)

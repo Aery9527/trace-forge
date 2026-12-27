@@ -10,7 +10,7 @@
 (require 'traceforge-editing)
 
 (declare-function traceforge-git-log-open "traceforge-git-log" (source &optional target header))
-(declare-function traceforge-git-branches-open "traceforge-git-branches" (source))
+(declare-function traceforge-git-branches-open "traceforge-git-branches" (source &optional callback))
 (declare-function traceforge-git-message-text "traceforge-git-message" (draft))
 (declare-function traceforge-git-message-clear "traceforge-git-message" (draft))
 (declare-function traceforge-git-marks-selected "traceforge-git-marks" (marks))
@@ -963,8 +963,8 @@
       (goto-char (point-min))))
   traceforge-git--log-notice)
 
-(defun traceforge-git--ensure-log ()
-  "授權後才載入歷史清單，保留核對過的清理與更新入口。"
+(defun traceforge-git--ensure-log (&optional target)
+  "授權後才載入 TARGET 的歷史清單，保留核對過的清理與更新入口。"
   (condition-case err
       (progn
         (traceforge-git-query-authorize traceforge-git--root (traceforge-trust-ui-session))
@@ -972,13 +972,13 @@
           (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
         (setq traceforge-git--reset-log (symbol-function 'traceforge-git-log-reset)
               traceforge-git--refresh-log (symbol-function 'traceforge-git-log-refresh-current))
-        (traceforge-git-log-open traceforge-git-directory nil (traceforge-git--tabs 'log)))
+        (traceforge-git-log-open traceforge-git-directory target (traceforge-git--tabs 'log)))
     (error (traceforge-git--log-error (error-message-string err)))))
 
-(defun traceforge-git--display-tab (tab &optional remember)
-  "顯示並聚焦 TAB，手動選擇時以 REMEMBER 記住分頁。"
+(defun traceforge-git--display-tab (tab &optional remember target)
+  "顯示並聚焦 TAB，以 REMEMBER 記住分頁，TARGET 指定歷史目標。"
   (when (member traceforge-git--output-id traceforge-git--installed)
-    (let* ((buffer (if (eq tab 'log) (traceforge-git--ensure-log) (traceforge-git--ensure-output)))
+    (let* ((buffer (if (eq tab 'log) (traceforge-git--ensure-log target) (traceforge-git--ensure-output)))
            (window (traceforge-workbench-show-bottom traceforge-git--output-id buffer)))
       (setq traceforge-git--pane (cons window buffer))
       (when remember (setq traceforge-git--tab tab))
@@ -1349,12 +1349,18 @@
 (defun traceforge-git--branches ()
   "開啟唯讀分支彈窗。"
   (interactive)
-  (traceforge-git-query-authorize traceforge-git--root (traceforge-trust-ui-session))
-  (dolist (entry '(traceforge-git-branches-open traceforge-git-branches-close))
-    (traceforge-git-query-load traceforge-git-directory 'traceforge-git-branches entry))
-  (let ((close (symbol-function 'traceforge-git-branches-close)))
-    (traceforge-git-branches-open traceforge-git-directory)
-    (setq traceforge-git--close-branches close)))
+  (let ((root traceforge-git--root) (token (traceforge-trust-ui-session)))
+    (traceforge-git-query-authorize root token)
+    (dolist (entry '(traceforge-git-branches-open traceforge-git-branches-close))
+      (traceforge-git-query-load traceforge-git-directory 'traceforge-git-branches entry))
+    (let ((close (symbol-function 'traceforge-git-branches-close)))
+      (traceforge-git-branches-open
+       traceforge-git-directory
+       (lambda (ref)
+         (when (bound-and-true-p traceforge-git-mode)
+           (traceforge-git-query-authorize root token)
+           (traceforge-git--display-tab 'log t ref))))
+      (setq traceforge-git--close-branches close))))
 
 (defun traceforge-git--disable ()
   "只撤回本次登記和建立的資源。"

@@ -14,6 +14,7 @@
 (defvar traceforge-git-branches--source nil "工作台 Lisp 來源目錄。")
 (defvar traceforge-git-branches--root nil "開窗時的專案根目錄。")
 (defvar traceforge-git-branches--token nil "開窗時的授權識別。")
+(defvar traceforge-git-branches--callback nil "確認分支後的回呼。")
 (defvar traceforge-git-branches--timer nil "等候空閒或偵測取代的計時器。")
 (defvar traceforge-git-branches--request nil "本次查詢識別，完成後清除。")
 (defvar traceforge-git-branches--job nil "本窗尚在等候交付的工作。")
@@ -54,7 +55,8 @@
                (name (traceforge-git-ref-name ref))
                (reason (traceforge-git-ref-reason ref))
                (upstream (or (traceforge-git-ref-upstream ref) "—"))
-               (info (concat "   唯讀    ·    " oid (and reason (concat "    " reason)) "    上游   " upstream))
+               (hint (if (and traceforge-git-branches--callback (not reason)) "Enter 查看歷史" "唯讀"))
+               (info (concat "   " hint "    ·    " oid (and reason (concat "    " reason)) "    上游   " upstream))
                (details (concat "   " name "\n" info)))
           (insert (propertize details 'help-echo details 'face 'shadow))))
       (goto-char (point-min)))))
@@ -67,17 +69,25 @@
      ((not (traceforge-git-ref-oid traceforge-git-branches--current))
       (concat "目前分支未列出    " (traceforge-git-ref-name traceforge-git-branches--current))))))
 
+(defun traceforge-git-branches--group (index)
+  "回傳篩選結果第 INDEX 筆的群組標題。"
+  (let ((ref (aref traceforge-git-branches--matches index)))
+    (if (string-prefix-p "refs/heads/" (traceforge-git-ref-name ref)) "Local Branches" "Remote Branches")))
+
 (defun traceforge-git-branches--rows (capacity)
   "顯示至多 CAPACITY 行，群組標題不佔選取索引。"
   (let* ((count (length traceforge-git-branches--matches))
-         (room (max 1 (- capacity 2)))
+         (room (max 1 (1- capacity)))
          (i (max 0 (min traceforge-git-branches--index (max traceforge-git-branches--first (1+ (- traceforge-git-branches--index room))))))
          previous)
+    ;; 本機分支在遠端追蹤分支之前。只有跨組且滿頁才需空出第二個標題。
+    (when (and (= (1+ (- traceforge-git-branches--index i)) room)
+               (not (equal (traceforge-git-branches--group i) (traceforge-git-branches--group traceforge-git-branches--index))))
+      (cl-incf i))
     (setq traceforge-git-branches--first i)
     (cl-loop while (and (< i count) (> capacity 0)) do
       (let* ((ref (aref traceforge-git-branches--matches i))
-             (group (if (string-prefix-p "refs/heads/" (traceforge-git-ref-name ref))
-                        "Local Branches" "Remote Branches")))
+             (group (traceforge-git-branches--group i)))
         (unless (equal group previous)
           (when (and previous (= capacity 1)) (cl-return))
           (setq previous group)
@@ -204,13 +214,29 @@
   (interactive)
   (when traceforge-git-branches--frame (select-window (get-buffer-window traceforge-git-branches--input traceforge-git-branches--frame))))
 
+(defun traceforge-git-branches--choose ()
+  "關閉彈窗並交付有效選取。"
+  (interactive)
+  (let ((callback traceforge-git-branches--callback)
+        (ref (when (length> traceforge-git-branches--matches 0)
+               (aref traceforge-git-branches--matches traceforge-git-branches--index))))
+    (if (and callback ref (not (traceforge-git-ref-reason ref)) (traceforge-git-branches--authorized))
+        (progn
+          (traceforge-git-branches-close)
+          (condition-case err
+              (funcall callback ref)
+            (error (message "%s" (error-message-string err)))))
+      (traceforge-git-branches--focus))))
+
 (defun traceforge-git-branches--click (event)
   "處理清單中的點擊 EVENT。"
   (interactive "e")
   (let* ((pos (event-start event)) (window (posn-window pos)) (point (posn-point pos)))
     (when (and (window-live-p window) (eq (window-buffer window) traceforge-git-branches--list) (integerp point))
       (let ((index (get-text-property point 'traceforge-git-branches-index traceforge-git-branches--list)))
-        (cond (index (traceforge-git-branches--move (- index traceforge-git-branches--index)))
+        (cond (index
+               (traceforge-git-branches--move (- index traceforge-git-branches--index))
+               (when (memq 'double (event-modifiers (car event))) (traceforge-git-branches--choose)))
               ((get-text-property point 'traceforge-git-branches-retry traceforge-git-branches--list) (traceforge-git-branches--refresh))))))
   (traceforge-git-branches--focus))
 
@@ -221,10 +247,12 @@
                             "<down>" (lambda () (interactive) (traceforge-git-branches--move 1))
                             "<wheel-up>" (lambda () (interactive) (traceforge-git-branches--move -3))
                             "<wheel-down>" (lambda () (interactive) (traceforge-git-branches--move 3))
-                            "<return>" #'traceforge-git-branches--focus)))
+                            "RET" #'traceforge-git-branches--choose
+                            "<return>" #'traceforge-git-branches--choose)))
     (if editable
         (set-keymap-parent map (traceforge-editing-single-line-map))
       (keymap-set map "<down-mouse-1>" #'ignore)
+      (keymap-set map "<double-down-mouse-1>" #'ignore)
       (keymap-set map "<mouse-1>" #'traceforge-git-branches--click)
       (keymap-set map "<double-mouse-1>" #'traceforge-git-branches--click)
       (keymap-set map "<triple-mouse-1>" #'traceforge-git-branches--click)
@@ -281,7 +309,7 @@
 
 (defun traceforge-git-branches--cleanup ()
   "釋放這次開窗的資源。"
-  (setq traceforge-git-branches--frame nil traceforge-git-branches--token nil traceforge-git-branches--root nil traceforge-git-branches--source nil)
+  (setq traceforge-git-branches--frame nil traceforge-git-branches--callback nil traceforge-git-branches--token nil traceforge-git-branches--root nil traceforge-git-branches--source nil)
   (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-branches--authorized)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-branches--authorized)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-branches-close)
@@ -292,14 +320,15 @@
     (when (buffer-live-p buffer) (kill-buffer buffer)))
   (setq traceforge-git-branches--input nil traceforge-git-branches--list nil traceforge-git-branches--footer nil))
 
-(defun traceforge-git-branches-open (source)
-  "開啟分支彈窗，使用工作台 Lisp 目錄 SOURCE。"
+(defun traceforge-git-branches-open (source &optional callback)
+  "以工作台 Lisp 目錄 SOURCE 開啟彈窗，可指定 CALLBACK 接收所選分支。"
   (let ((root (traceforge-workbench-root)) (token (traceforge-trust-ui-session)) ready)
     (traceforge-git-query-authorize root token)
     (setq traceforge-git-branches--frame (traceforge-popup-create "Branches" #'traceforge-git-branches--cleanup #'traceforge-git-branches--resize))
     (unwind-protect
         (progn
           (setq traceforge-git-branches--root root traceforge-git-branches--token token traceforge-git-branches--source source
+                traceforge-git-branches--callback callback
                 traceforge-git-branches--input (generate-new-buffer " *Branches Search*")
                 traceforge-git-branches--list (generate-new-buffer " *Branches List*")
                 traceforge-git-branches--footer (generate-new-buffer " *Branches Details*"))

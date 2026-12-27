@@ -1,7 +1,9 @@
 # code-mereology-leaf: lisp/sd-leaf-git-submit.md
 # 只由 git-query.ps1 -Submit 載入。所有提交只在本次隔離的儲存庫進行。
 
+$mixCases = 'mix-new','mix-edit','mix-block','mix-rename','mix-deny','mix-empty'
 $submitCases = 'success','first','reject','lock','merge','again','pre','post','fake','panel','panel-pre'
+$submitCases += $mixCases
 
 $addCases = 'add-panel','add-first','add-many','add-lock','add-merge','add-stale','add-dir','add-link','add-partial','add-filter','add-rename'
 
@@ -95,6 +97,12 @@ function New-SubmitFixtures {
             $null = Invoke-QueryGit @('add','new')
             [IO.File]::WriteAllText("$repo/new","latest")
         }
+        if ($name -in $mixCases) {
+            $rename = $name -in 'mix-block','mix-rename'
+            if ($rename) { $null = Invoke-QueryGit @('rm','old') }
+            [IO.File]::WriteAllText("$repo/want", $(if ($rename) { 'old' } else { 'added' }))
+            [IO.File]::WriteAllText("$repo/other",'other')
+        }
         switch ($name) {
             'success' {
                 $null = Invoke-QueryGit @('mv','old','renamed')
@@ -108,7 +116,7 @@ git -c core.quotepath=false diff --cached --name-only -- '*.txt' > .git/checked
 '@.Replace("`r",""))
                 [IO.File]::WriteAllText("$repo/.git/hooks/post-commit","#!/bin/sh`necho post-failed >&2`nexit 1`n")
             }
-            'reject' {
+            {$_ -in 'reject','mix-deny'} {
                 [IO.File]::WriteAllText("$repo/.git/hooks/pre-commit","#!/bin/sh`necho rejected >&2`nexit 1`n")
             }
             'lock' { [IO.File]::WriteAllText("$repo/.git/index.lock","foreign") }
@@ -139,16 +147,41 @@ function Test-SubmitFixtures {
     foreach ($name in $submitCases) {
         $repo = "$lab/$name"
         $changed = (Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids[$name]
-        if ($changed -ne ($name -in 'success','first','post','panel')) { throw "HEAD 不符 $name" }
+        if ($changed -ne ($name -in 'success','first','post','panel','mix-new','mix-edit','mix-rename')) { throw "HEAD 不符 $name" }
         if ((Invoke-QueryGit @('show',':keep')) -cne 'staged') { throw "未勾選的暫存被更動 $name" }
         if ($changed) {
             if ((Invoke-QueryGit @('log','-1','--format=%B')) -cne "修正`n`n#12") { throw "提交訊息不符 $name" }
-            if ($name -ne 'first' -and (Invoke-QueryGit @('show','HEAD:edit')) -cne 'modified') { throw "修改沒送出 $name" }
+            if ($name -notin 'first','mix-new','mix-rename' -and (Invoke-QueryGit @('show','HEAD:edit')) -cne 'modified') { throw "修改沒送出 $name" }
         }
         if ($name -in 'success','first') {
             if ((Invoke-QueryGit @('show','HEAD:new')) -cne 'latest') { throw "新增內容不符 $name" }
             if ($name -eq 'first' -and (Invoke-QueryGit @('ls-tree','--name-only','HEAD')) -cne 'new') {
                 throw '首次提交納入未勾選內容'
+            }
+        }
+        if ($name -in $mixCases) {
+            if ((Invoke-QueryGit @('status','--short','--','other')) -cne '?? other' -or
+                (Invoke-QueryGit @('show','HEAD:keep')) -cne 'keep' -or
+                [IO.File]::ReadAllText("$repo/keep") -cne 'working') { throw "未選檔案改變 $name" }
+            if ($name -eq 'mix-empty') {
+                if ((Invoke-QueryGit @('status','--short','--','want')) -cne '?? want') { throw '空訊息仍加入' }
+            } else {
+                $want = if ($name -in 'mix-block','mix-rename') { 'old' } else { 'added' }
+                if ((Invoke-QueryGit @('show',':want')) -cne $want) { throw "加入未保留 $name" }
+            }
+            if ($changed) {
+                $paths = Invoke-QueryGit @('diff-tree','--no-commit-id','-r','--no-renames','--name-only','HEAD')
+                $expected = switch ($name) {
+                    'mix-new' { 'want' }
+                    'mix-edit' { "edit`nwant" }
+                    'mix-rename' { "old`nwant" }
+                }
+                if ($paths.Replace("`r",'') -cne $expected -or
+                    (Invoke-QueryGit @('show','HEAD:want')) -cne $want) { throw "提交範圍不符 $name" }
+            }
+            if ($name -eq 'mix-block' -and
+                (Invoke-QueryGit @('diff','--cached','--no-renames','--name-only','--diff-filter=D')) -cne 'old') {
+                throw '未確認的刪除未保留'
             }
         }
         if ($name -eq 'success') {

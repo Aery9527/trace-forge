@@ -2,6 +2,8 @@
 (require 'traceforge-git-marks)
 
 (declare-function traceforge-git-content-add "traceforge-git-content" (before rows))
+(declare-function traceforge-git-content-stage "traceforge-git-content" (before rows message))
+(declare-function traceforge-git-content-added "traceforge-git-content" (before rows))
 (declare-function traceforge-git-files-add "traceforge-git-files" (temp bytes authorize))
 (declare-function traceforge-git-files-check "traceforge-git-files" (source root temp))
 (declare-function traceforge-git-files-checked "traceforge-git-files" (bytes paths))
@@ -19,7 +21,7 @@
 (cl-defstruct traceforge-git-send
   "一次加入或提交的輸入副本、目前階段與待交付的結果。"
   root token source program before marks message selected callback reservation
-  (phase 'status) timer query starting pending owner flags content files paths
+  (phase 'status) (step 0) staged timer query starting pending owner flags content files paths
   (size 0) parts (output "") truncated head rows success reason revoked)
 
 (defvar traceforge-git-submit--current nil)
@@ -90,15 +92,28 @@
         (setf (traceforge-git-send-pending job) (cons outcome reason))
       (traceforge-git-submit--deliver job outcome reason))))
 
+(defun traceforge-git-submit--mixed-result (job outcome trusted)
+  "只為混合提交補上 JOB 的加入結果與 OUTCOME 不明的來源，TRUSTED 為空時不附勾選。"
+  (let ((staged (traceforge-git-send-staged job)) (marks (traceforge-git-send-marks job)))
+    (append (when staged (list :staged t))
+            (when (and staged trusted marks) (list :marks marks))
+            (when (and (eq outcome 'unknown)
+                       (or staged (and marks (traceforge-git-send-selected job))))
+              (list :unknown-source (if staged 'commit 'add))))))
+
 (defun traceforge-git-submit--deliver (job outcome reason)
   "整理 JOB 的 OUTCOME 和 REASON，清理後通知。"
   (when (traceforge-git-submit-active-p job)
     (let* ((inhibit-quit t)
            (lock (car (traceforge-git-send-flags job)))
-           (result (append (list :outcome outcome :reason reason
+           (trusted (traceforge-git-submit--trusted-p job))
+           (detail (if (and (traceforge-git-send-staged job) (not (eq outcome 'committed)))
+                       (concat reason "。檔案已加入暫存區") reason))
+           (result (append (list :outcome outcome :reason detail
                                  :output (traceforge-git-send-output job)
                                  :truncated (traceforge-git-send-truncated job))
-                           (when (and (traceforge-git-send-head job) (traceforge-git-submit--trusted-p job))
+                           (traceforge-git-submit--mixed-result job outcome trusted)
+                           (when (and (traceforge-git-send-head job) trusted)
                              (list :head (traceforge-git-send-head job) :rows (traceforge-git-send-rows job)))
                            (when (and lock (not (memq outcome '(committed added)))
                                       (ignore-errors (traceforge-git-submit--exists lock)))
@@ -128,6 +143,27 @@
              wanted)
     result))
 
+(defun traceforge-git-submit--continue (job)
+  "在 JOB 加入成功後，仍用同一份預約核對勾選並準備提交。"
+  (let ((before (traceforge-git-send-marks job))
+        (rows (traceforge-git-send-rows job)))
+    ;; 先離開重查，避免準備下一步的錯誤沿用加入命令的成功狀態。
+    (setf (traceforge-git-send-phase job) 'inspect
+          (traceforge-git-send-success job) nil
+          (traceforge-git-send-reason job) nil
+          (traceforge-git-send-staged job) t
+          (traceforge-git-send-selected job) nil
+          (traceforge-git-send-marks job) nil)
+    (traceforge-git-query-cleanup (traceforge-git-send-files job))
+    (setf (traceforge-git-send-files job) nil
+          (traceforge-git-send-paths job) nil)
+    (traceforge-git-submit--authorize job)
+    (setf (traceforge-git-send-marks job) (traceforge-git-content-added before rows)
+          (traceforge-git-send-content job)
+          (traceforge-git-content-prepare (traceforge-git-send-marks job) rows
+                                          (traceforge-git-send-message job)))
+    (traceforge-git-submit--launch job 'inspect)))
+
 (defun traceforge-git-submit--added (job problem)
   "即使 JOB 失敗也可能已有部分寫入，依重查與 PROBLEM 回報。"
   (let* ((reason (traceforge-git-send-reason job))
@@ -137,7 +173,9 @@
                                                         (traceforge-git-send-rows job)))))
     (cond
      ((and (eq state 'added) (traceforge-git-send-success job))
-      (traceforge-git-submit--finish job 'added nil))
+      (if (traceforge-git-send-marks job)
+          (traceforge-git-submit--continue job)
+        (traceforge-git-submit--finish job 'added nil)))
      ((eq state 'failed)
       (traceforge-git-submit--finish job 'failed (or reason "所選檔案仍未追蹤")))
      (t (traceforge-git-submit--finish job 'unknown
@@ -174,7 +212,7 @@
   "只取消仍在寫入前的 JOB。"
   (when (and (memq (traceforge-git-submit-phase job) '(status inspect check trial diagnose))
              (not (traceforge-git-send-pending job)))
-    (traceforge-git-submit--finish job 'cancelled (if (traceforge-git-send-selected job) "已取消加入" "已取消提交"))
+    (traceforge-git-submit--finish job 'cancelled (if (traceforge-git-send-marks job) "已取消提交" "已取消加入"))
     t))
 
 (defun traceforge-git-submit--guard (job action)
@@ -200,12 +238,21 @@
         (traceforge-git-submit--report job nil)
       (unless (equal head (traceforge-git-send-before job))
         (user-error "版本或分支已變更，請重新確認"))
-      (setf (traceforge-git-send-content job)
-            (if-let* ((selected (traceforge-git-send-selected job)))
-                (traceforge-git-content-add selected rows)
-              (traceforge-git-content-prepare (traceforge-git-send-marks job) rows
-                                              (traceforge-git-send-message job))))
+      (let ((marks (traceforge-git-send-marks job)) (message (traceforge-git-send-message job)))
+        (setf (traceforge-git-send-content job)
+              (cond
+               ((not marks) (traceforge-git-content-add (traceforge-git-send-selected job) rows))
+               ((eq (traceforge-git-marks-state marks 'untracked) 'all)
+                (let ((plan (traceforge-git-content-stage marks rows message)))
+                  (setf (traceforge-git-send-selected job) (car plan))
+                  (cdr plan)))
+               (t (traceforge-git-content-prepare marks rows message)))))
       (traceforge-git-submit--launch job 'inspect))))
+
+(defun traceforge-git-submit--current-step-p (job phase step)
+  "確認 JOB 仍在 PHASE 的同一次 STEP，不接受第一輪遲到的事件。"
+  (and (eq phase (traceforge-git-submit-phase job))
+       (= step (traceforge-git-send-step job))))
 
 (defun traceforge-git-submit--status (job)
   "以 JOB 的預約查詢工作樹。"
@@ -213,14 +260,14 @@
    job
    (lambda ()
      (traceforge-git-submit--authorize job)
-     (let ((phase (traceforge-git-submit-phase job)))
+     (let ((phase (traceforge-git-submit-phase job)) (step (cl-incf (traceforge-git-send-step job))))
        (setf (traceforge-git-send-starting job) t)
        (unwind-protect
            (setf (traceforge-git-send-query job)
                  (traceforge-git-query-status
                   (traceforge-git-send-source job)
                   (lambda (rows reason)
-                    (when (eq phase (traceforge-git-submit-phase job))
+                    (when (traceforge-git-submit--current-step-p job phase step)
                       (traceforge-git-submit--guard
                        job (lambda () (traceforge-git-submit--listed job rows reason)))))
                   (traceforge-git-send-reservation job)))
@@ -338,10 +385,13 @@
 (defun traceforge-git-submit--launch (job phase)
   "核對 JOB 的授權和暫存檔後啟動 PHASE。"
   (let* ((root (traceforge-git-send-root job))
+         (step (cl-incf (traceforge-git-send-step job)))
          (settings (traceforge-git-submit--settings job phase))
          (request (traceforge-run-console-prepare
                    (append settings (list :binary t
-                                          :consume (lambda (bytes) (traceforge-git-submit--receive job phase bytes))))
+                                          :consume (lambda (bytes)
+                                                     (when (traceforge-git-submit--current-step-p job phase step)
+                                                       (traceforge-git-submit--receive job phase bytes)))))
                    (traceforge-git-send-source job))))
     (unless (file-exists-p (expand-file-name ".git" root)) (user-error "找不到本次操作的 Git 儲存庫"))
     (when (memq phase '(commit add)) (traceforge-git-submit--check job))
@@ -355,18 +405,22 @@
       ;; 正式命令啟動途中即使報錯，也可能已經改變 HEAD 或暫存區。
       (when (memq phase '(commit add))
         (setf (traceforge-git-send-rows job) nil (traceforge-git-send-head job) nil))
+      (when (memq phase '(commit diagnose))
+        (setf (traceforge-git-send-output job) "" (traceforge-git-send-truncated job) nil))
       (setf (traceforge-git-send-phase job) phase)
       (traceforge-run-console-start
        request (lambda (code reason)
-                 (when (eq phase (traceforge-git-submit-phase job))
+                 (when (traceforge-git-submit--current-step-p job phase step)
                    (traceforge-git-submit--guard job (lambda () (traceforge-git-submit--done job code reason)))))))))
 
 (defun traceforge-git-submit--copy (marks)
   "保留 MARKS 已勾選的路徑、原名及狀態副本。"
-  (let ((copy (traceforge-git-marks-create)))
+  (let ((copy (traceforge-git-marks-create t)))
     (dolist (row (traceforge-git-marks-selected marks))
       (traceforge-git-marks-add copy (traceforge-git-submit--copy-entry row) nil))
-    (unless (zerop (traceforge-git-marks-count marks)) (traceforge-git-marks-toggle copy 'changes))
+    (dolist (group '(changes untracked))
+      (when (eq 'none (traceforge-git-marks-state copy group))
+        (traceforge-git-marks-toggle copy group)))
     (unless (= (traceforge-git-marks-count marks) (traceforge-git-marks-count copy)) (user-error "勾選已失效"))
     copy))
 

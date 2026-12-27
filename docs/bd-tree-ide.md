@@ -84,7 +84,8 @@
     - [Git 加入前的路徑檢查](../scripts/sd-leaf-git-paths.md): 攔截工作樹內改指其他位置的路徑。
     - [Git 差異的磁碟內容](../scripts/sd-leaf-git-disk.md): 逐段檢查路徑，從同一控制代碼核對並讀取目前檔案。
     - [Git 文字與差異區塊](../lisp/sd-leaf-git-patch.md): 辨認兩側文字與格式，逐行核對 Git 差異。
-    - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
+    - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更、差異所需的原始版本與分支清單。
+    - [Git 分支瀏覽](../lisp/sd-leaf-git-branches.md) (planned): 在唯讀彈窗篩選與選取本機及遠端追蹤分支。
     - [Git 差異檢視](../lisp/sd-leaf-git-diff.md): 在唯讀雙欄預覽對齊文字、同步捲動與巡覽差異區塊。
     - [Git 勾選](../lisp/sd-leaf-git-marks.md): 判斷可勾選的檔案，依路徑與變更種類保留勾選。
     - [Git 提交訊息](../lisp/sd-leaf-git-message.md): 在 Commit 清單下方編輯、還原及保存專案草稿。
@@ -266,7 +267,7 @@ flowchart TB
 
 ## Git 變更檢視目標
 
-在受信任的本機專案手動開啟 Commit 工具窗。第一階段只讀取狀態及比較內容，不儲存編輯、不加入暫存區、不提交。為配合 IDE 的清單與差異操作，工具窗直接查詢 Windows 原生 Git。Log、Diff、Blame 仍保留 [README](../README.md) 規劃的 Magit 入口。只有工作台根目錄本身是工作樹根時才列出變更，避免列出專案外的變更。
+在受信任的本機專案手動開啟 Commit 工具窗。第一階段只讀取狀態及比較內容，不儲存編輯、不加入暫存區、不提交。為配合 IDE 的清單與差異操作，工具窗直接查詢 Windows 原生 Git。分支瀏覽與首版歷史查詢也規劃使用原生 Git。保留 [README](../README.md) 規劃的 Magit 入口，供進階歷史、差異與逐行追查使用。只有工作台根目錄本身是工作樹根時才列出變更，避免列出專案外的變更。
 
 - **變更清單**　列出新增、修改、刪除、更名、未追蹤及衝突。區分暫存區與磁碟的狀態。重新整理盡量保留所選檔案，撤銷信任時取消查詢並清除結果。
 - **檢視差異**　以所選檔案的 HEAD 版本及磁碟內容左右對照。更名時使用原名稱的版本。衝突時左側改用索引第 2 階段的版本，標為 ours，缺少時留白。缺少 HEAD 版本或磁碟檔案時，對應側留白。須明示比較不含未儲存的編輯及一般暫存區內容。兩側相同但仍有暫存變更時須提示。二進位檔、過大檔案、子模組、Git LFS 指標檔、符號連結及其他重新分析點只顯示狀態。
@@ -283,6 +284,26 @@ flowchart TB
 | Refresh | Ctrl+F5 |
 | NextDiff、PreviousDiff | F7、Shift+F7 |
 | Diff.NextChange、Diff.PrevChange | Alt+Shift+→、Alt+Shift+← |
+
+## Git 分支瀏覽目標
+
+本機四款產品 2026.3.2 的 Git 外掛均在 `vcs-git.jar` 的 `META-INF/plugin.xml` 將 `Git.Branches` 綁定為 Ctrl+Shift+反引號，`Git.ShowBranches` 共用此快捷鍵。IDEA 與 GoLand 的 Windows copy 沒有覆寫。已在 Windows Emacs 31.1 的隔離測試視窗用桌面工具送鍵，收到 `C-~`。實體鍵盤、注音和各產品的畫面與操作仍待驗收。
+
+```mermaid
+flowchart LR
+    accTitle: 唯讀分支瀏覽
+    accDescr: 分支彈窗等候 Git 空閒後查詢本機資料，顯示可篩選的分支清單。
+    Entry["Branches…"] --> Panel["分支彈窗"]
+    Panel -->|受信任且 Git 空閒| Query["Git 查詢"]
+    Query -->|本機與遠端追蹤分支| Panel
+    Panel -->|Esc 或信任失效| Close["關閉並停止等候"]
+```
+
+- 從動作搜尋或快捷鍵開啟 Branches…，先顯示載入狀態。限受信任的工作樹根目錄。等候現有 Git 操作結束，不打斷 Commit 查詢或提交。
+- 用 Local Branches 與 Remote Branches 分組。本機目前分支置頂，其餘依名稱排列。同名的本機與遠端追蹤分支各自保留。另標明未列出的目前分支或分離 HEAD。
+- 輸入文字時以子字串篩選，忽略大小寫。可用上下鍵或滑鼠選取，顯示完整名稱、上游及短版本號。無符合項目時顯示提示。
+- 首版只供瀏覽。點擊與 Enter 不切換分支或關閉彈窗。Esc 關閉並還原焦點。撤銷信任或切換工作階段時關閉並清除結果。若查詢遭取代，提示可重試。
+- 只讀取本機已有的分支資料，不擷取遠端內容。後續再從所選分支進入 Git 工具窗查看歷史。
 
 ## Git 勾選與提交目標
 

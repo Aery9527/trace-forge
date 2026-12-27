@@ -131,6 +131,36 @@ $oids = @{ linked = Invoke-QueryGit @('rev-parse','HEAD~1') }
 foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGit @('rev-parse',"HEAD:$name") }
 $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
 
+if (!$Benchmark -and !$Submit) {
+    $repo = New-QueryRepo 'case-name'
+    $null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
+    $oids['case'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $null = Invoke-QueryGit @('symbolic-ref','HEAD','refs/heads/Main')
+    if ([IO.File]::Exists("$repo/.git/refs/heads/Main") -and
+        (Invoke-QueryGit @('rev-parse','--verify','HEAD')) -cne $oids['case']) {
+        throw '大小寫不同的 HEAD 未解析到原提交'
+    }
+    $repo = New-QueryRepo 'orphan'
+    $null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
+    $null = Invoke-QueryGit @('symbolic-ref','HEAD','refs/heads/draft')
+    $repo = New-QueryRepo 'refs'
+    [IO.File]::WriteAllText("$repo/file",'initial')
+    $null = Invoke-QueryGit @('add','file')
+    $null = Invoke-QueryGit @('commit','-qm','initial')
+    [IO.File]::WriteAllText("$repo/file",'working')
+    $null = Invoke-QueryGit @('branch','origin/main')
+    $null = Invoke-QueryGit @('symbolic-ref','refs/heads/alias','refs/heads/main')
+    $null = Invoke-QueryGit @('symbolic-ref','HEAD','refs/heads/alias')
+    foreach ($name in 'origin/main','origin/HEAD','team/a/main') {
+        $null = Invoke-QueryGit @('update-ref',"refs/remotes/$name",'HEAD')
+    }
+    $null = Invoke-QueryGit @('symbolic-ref','refs/remotes/team/a/HEAD','refs/remotes/team/a/main')
+    $null = Invoke-QueryGit @('symbolic-ref','refs/remotes/origin/alias','refs/remotes/origin/main')
+    $null = Invoke-QueryGit @('tag','hidden')
+    $oids['refs'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $refsBefore = Invoke-QueryGit @('for-each-ref','--format=%(refname) %(objectname) %(symref)')
+    $indexBefore = (Get-FileHash -LiteralPath "$repo/.git/index").Hash
+}
 $repo = New-QueryRepo 'named'
 $null = Invoke-QueryGit @('branch','-m','(detached)')
 $null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
@@ -295,12 +325,20 @@ $options = @()
 if ($cachedMix) { $options += @('-l',"$lab/scripts/bootstrap.el",'-l',"$PSScriptRoot/git-benchmark-cache.el") }
 $options += @('-l',"$PSScriptRoot/git-query.el")
 if ($Submit -or $SubmitBenchmark) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
-elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
+elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el",'-l',"$PSScriptRoot/git-branches-query.el") }
 if ($SubmitBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-submit.el") }
 elseif ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 if ($DiffBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-diff.el") }
 Invoke-QueryEmacs $options
+if (!$Benchmark -and !$Submit) {
+    $repo = "$lab/refs"
+    if ((Invoke-QueryGit @('for-each-ref','--format=%(refname) %(objectname) %(symref)')) -cne $refsBefore -or
+        (Invoke-QueryGit @('symbolic-ref','--no-recurse','HEAD')) -cne 'refs/heads/alias' -or
+        (Get-FileHash -LiteralPath "$repo/.git/index").Hash -cne $indexBefore -or
+        [IO.File]::ReadAllText("$repo/file") -cne 'working' -or
+        (Invoke-QueryGit @('status','--porcelain')) -cne 'M file') { throw '分支查詢改變了測試儲存庫' }
+}
 if ($Submit) {
     Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el",'-l',"$PSScriptRoot/git-panel-submit.el")
     Test-SubmitFixtures

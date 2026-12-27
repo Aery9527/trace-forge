@@ -2833,16 +2833,18 @@
   "在工作台中控制歷史與提交資料，保留正式的 Git 預約判斷。"
   (declare (indent 0))
   `(let ((traceforge-git-query--current nil) (traceforge-git-query--reservation nil)
-         (oids (list tf-git-oid1 tf-git-oid2 tf-git-oid3)) requests pages cancelled)
+         (oids (list tf-git-oid1 tf-git-oid2 tf-git-oid3)) requests pages cancelled file-calls)
      (cl-letf (((symbol-function 'traceforge-git-query-log)
-                (lambda (_dir reply &optional oid _skip)
+                (lambda (_dir reply &optional oid _skip file)
+                  (push file file-calls)
                   (push oid pages)
                   (funcall reply
                            (make-traceforge-git-page
                             :start (or oid (car oids))
                             :rows (mapcar (lambda (id)
                                             (make-traceforge-git-revision
-                                             :oid id :author "甲" :subject (concat "主旨" id)))
+                                             :oid id :author "甲" :subject (concat "主旨" id)
+                                             :path (and file (if (equal id tf-git-oid1) file "old"))))
                                           oids))
                            nil)
                   'done))
@@ -2940,6 +2942,161 @@
   (should tf-gi-requests)
   (tf-hist-answer)
   (should (derived-mode-p 'traceforge-git-diff-mode)))
+
+(defconst tf-git-file-id "Vcs.ShowTabbedFileHistory")
+
+(defun tf-git-file-show ()
+  "執行檔案歷史動作。"
+  (traceforge-actions-execute tf-git-file-id))
+
+(defun tf-git-file-error (reason)
+  "確認只顯示 REASON 並保留焦點。"
+  (let* ((before (selected-window))
+         (err (should-error (tf-git-file-show) :type 'user-error)))
+    (should (string-search reason (error-message-string err)))
+    (should (eq before (selected-window)))))
+
+(ert-deftest tf-git-file-editor ()
+  (tf-git
+    (tf-git-inspect
+      (should (equal (traceforge-actions-name tf-git-file-id) "Show History"))
+      (should-not (traceforge-actions-keys tf-git-file-id))
+      (traceforge-workbench-open path)
+      (let ((source (current-buffer)))
+        (insert "尚未儲存")
+        (unwind-protect
+            (progn
+              (traceforge-actions-copy "History")
+              (traceforge-actions-bind tf-git-file-id '("C-j"))
+              (tf-git-key "C-j")
+              (tf-git-until (lambda () (traceforge-git-log-selected-oid)))
+              (should (eq (window-buffer) traceforge-git-log--buffer))
+              (should (eq traceforge-git--tab 'log))
+              (should (equal file-calls (list tf-git-name)))
+              (should (buffer-modified-p source))
+              (should (equal "磁碟" (with-temp-buffer (insert-file-contents path) (buffer-string))))
+              (traceforge-git-log--head)
+              (tf-git-until (lambda () (length= pages 2)))
+              (should-not (car file-calls)))
+          (with-current-buffer source (set-buffer-modified-p nil))))
+      (traceforge-git-mode -1)
+      (should-not (assoc tf-git-file-id (traceforge-actions-catalog))))))
+
+(ert-deftest tf-git-file-project ()
+  (require 'traceforge-search)
+  (tf-git
+    (tf-git-inspect
+      (tf-git-file-error "檔案")
+      (tf-git-key "<down>")
+      (tf-git-key "<right>")
+      (tf-git-key "<down>")
+      (should (equal (traceforge-workbench-selected-file) path))
+      (let ((home (selected-frame)))
+        (unwind-protect
+            (progn
+              (traceforge-search-mode 1)
+              (tf-git-key "C-S-a")
+              (should (eq (current-buffer) traceforge-search--query))
+              (erase-buffer)
+              (insert "Show History")
+              (tf-git-until (lambda () (not (or traceforge-search--process traceforge-search--timer))))
+              (tf-git-key "<return>")
+              (tf-git-until (lambda () file-calls))
+              (should (equal file-calls (list tf-git-name)))
+              (should (eq (window-buffer) traceforge-git-log--buffer))
+              (should-not (traceforge-workbench-tabs)))
+          (traceforge-search-mode -1)
+          (select-frame home))))))
+
+(ert-deftest tf-git-file-reject ()
+  (tf-git
+    (tf-git-inspect
+      (tf-git-three)
+      (tf-git-inspect-reply tf-git-oid1)
+      (tf-git-file-error "檔案")
+      (traceforge-workbench-focus)
+      (tf-git-file-error "檔案")
+      (traceforge-workbench-open path)
+      (let ((old (traceforge-git-log-selected-oid)))
+        (dolist (pair (list (cons nil "檔案") (cons "/ssh:example.invalid:file" "本機")
+                            (cons "//example.invalid/share/file" "本機")
+                            (cons (file-name-directory path) "目錄")
+                            (cons (concat root "missing") "磁碟")))
+          (let ((buffer-file-name (car pair))) (tf-git-file-error (cdr pair))))
+        (let ((sibling (make-temp-file (concat (directory-file-name root) "2"))))
+          (unwind-protect
+              (let ((buffer-file-name sibling)) (tf-git-file-error "專案外"))
+            (delete-file sibling)))
+        (let ((tf-git-token nil)) (tf-git-file-error "信任"))
+        (should (equal (traceforge-git-log-selected-oid) old))
+        (should (equal file-calls '(nil)))
+        (should-not traceforge-git-log--file))
+      (tf-git-key "M-0")
+      (tf-git-file-error "檔案"))))
+
+(ert-deftest tf-git-file-names ()
+  (tf-git
+    (tf-git-inspect
+      (traceforge-workbench-open path)
+      (let* ((name "~Temp/Name 中文 Long File.txt")
+             (actual (concat root name)))
+        (make-directory (file-name-directory actual))
+        (with-temp-file actual (insert "sample"))
+        (dolist (form (delete-dups (delq nil (list (downcase actual) (w32-short-file-name actual)))))
+          (traceforge-workbench-focus)
+          (let ((buffer-file-name form))
+            (tf-git-file-show))
+          (tf-git-until (lambda () (traceforge-git-log-selected-oid)))
+          (should (equal traceforge-git-log--file name))
+          (should (equal file-calls (list name))))))))
+
+(ert-deftest tf-git-file-trust ()
+  (tf-git
+    (tf-git-inspect
+      (traceforge-workbench-open path)
+      (setq tf-git-token nil)
+      (run-hooks 'traceforge-trust-ui-session-hook)
+      (tf-git-file-error "信任")
+      (should-not pages)
+      (setq tf-git-token (list t))
+      (run-hooks 'traceforge-trust-ui-session-hook)
+      (tf-git-file-show)
+      (tf-git-until (lambda () pages))
+      (should (equal file-calls (list tf-git-name))))))
+
+(ert-deftest tf-git-file-busy ()
+  (tf-git
+    (tf-git-inspect
+      (traceforge-workbench-open path)
+      (let ((traceforge-git--sending (make-traceforge-git-submission :job 'active))
+            (reservation (traceforge-git-query-reserve)))
+        (unwind-protect
+            (progn
+              (tf-git-file-show)
+              (should (eq (window-buffer) traceforge-git-log--buffer))
+              (tf-git-until (lambda () (string-search "等候 Git 空閒" (buffer-string))))
+              (should-not file-calls))
+          (traceforge-git-query-release reservation)))
+      (tf-git-until (lambda () file-calls))
+      (should (equal file-calls (list tf-git-name))))))
+
+(ert-deftest tf-git-file-diff ()
+  (tf-git
+    (tf-hist
+      (traceforge-workbench-open path)
+      (tf-git-file-show)
+      (tf-git-until (lambda () (equal tf-git-name (traceforge-git-log-selected-path))))
+      (tf-hist-reply tf-git-oid1 (reverse rows) (list tf-git-oid2))
+      (should (eq (nth 2 (traceforge-git-inspector-selection)) (car rows)))
+      (tf-git-key "<down>")
+      (tf-hist-reply tf-git-oid2 rows (list tf-git-oid3))
+      (should (equal (traceforge-git-log-selected-path) "old"))
+      (select-window files)
+      (tf-git-key tf-gi-open)
+      (should (eq (caar tf-gi-requests) (nth 3 rows)))
+      (tf-hist-answer)
+      (should (derived-mode-p 'traceforge-git-diff-mode))
+      (tf-git-file-error "檔案"))))
 
 (ert-deftest tf-git-history-open ()
   (tf-git
@@ -3368,7 +3525,8 @@
                      (push entry entries)
                      (funcall load-module dir feature entry))))
           (tf-git-three)
-          (dolist (entry '(traceforge-git-log-selected-oid traceforge-git-log-set-refresh-buffers
+          (dolist (entry '(traceforge-git-log-selected-oid traceforge-git-log-selected-path
+                           traceforge-git-log-set-refresh-buffers
                            traceforge-git-inspector-open traceforge-git-inspector-select
                            traceforge-git-inspector-selection traceforge-git-inspector-adjacent
                            traceforge-git-inspector-hide traceforge-git-inspector-reset))

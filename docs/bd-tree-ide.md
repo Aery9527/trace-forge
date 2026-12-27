@@ -291,6 +291,8 @@ flowchart TB
 
 本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 登記 `Vcs.Show.Log`。歷史模組的名稱範本為 `Show {0} Log`。工作台採用 Show Git Log，不設預設鍵。Alt+9 首次開啟 Log，之後記住本次工作階段手動選擇的分頁。首次分頁和分頁外觀仍待與四款產品並排驗收。
 
+- 本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 登記 `Vcs.ShowTabbedFileHistory`，`messages/ActionsBundle.properties` 的動作名稱為 Show History。四份 `keymaps/$default.xml` 與 IDEA、GoLand 的 Windows copy 均未替它指定快捷鍵。
+- 從編輯區或 Project 對單一檔案執行 Show History，沿用 Log 分頁追溯檔案歷史。提交檢視保留其餘檔案，優先選取該版本對應的檔案。獨立分頁、版面、檔案選取及比較操作仍待並排驗收。
 - 從 Log 讀取本機 HEAD 歷史。捲到底部接續，按 Refresh 更新首頁。未授權時提示原因，仍可切到 Output。
 - 已顯示時，Alt+9 聚焦目前分頁，再按一次收合。加入或提交期間優先顯示 Output，不改分頁記憶。點已顯示的 Git 圖示直接收合。
 - 本機四款產品的 `messages/VcsLogBundle.properties` 將 `Vcs.Log.ShowDetailsAction` 命名為 Show Details。四份 `keymaps/$default.xml` 及 IDEA、GoLand 的 Windows copy 均未列出此動作。工作台不設預設鍵。

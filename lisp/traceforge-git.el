@@ -68,10 +68,11 @@
 (defconst traceforge-git--id "ActivateCommitToolWindow")
 (defconst traceforge-git--output-id "ActivateVersionControlToolWindow")
 (defconst traceforge-git--log-id "Vcs.Show.Log")
+(defconst traceforge-git--history-id "Vcs.ShowTabbedFileHistory")
 (defconst traceforge-git--details-id "Vcs.Log.ShowDetailsAction")
 (cl-defstruct traceforge-git-inspection
   "附屬窗格與已核對安裝來源的入口。"
-  files info selected select hide reset selection adjacent)
+  files info selected path select hide reset selection adjacent)
 (defvar traceforge-git--inspection nil "最近一次開啟的提交檢視。")
 (defvar traceforge-git--details t "本次工作階段是否偏好顯示提交詳情。")
 (defvar traceforge-git--pane nil "Git 工具窗最近一次顯示的窗格與緩衝區。")
@@ -1073,7 +1074,9 @@
   (when-let* ((view traceforge-git--inspection))
     ;; 儲存期間尚未取得 Git 預約，不能讓背景查詢占用位置。
     (unless (and oid traceforge-git--sending (not (traceforge-git-submission-job traceforge-git--sending)))
-      (funcall (traceforge-git-inspection-select view) oid))))
+      (if-let* ((path (and oid (funcall (traceforge-git-inspection-path view)))))
+          (funcall (traceforge-git-inspection-select view) oid path)
+        (funcall (traceforge-git-inspection-select view) oid)))))
 
 (defun traceforge-git--sync-inspection ()
   "在窗格就緒後交付目前選取，不讓畫面錯誤中斷其他工作。"
@@ -1091,7 +1094,8 @@
   "按需載入兩個附屬窗格。來源有誤時仍可閱讀歷史。"
   (condition-case err
       (progn
-        (dolist (entry '(traceforge-git-log-selected-oid traceforge-git-log-set-refresh-buffers))
+        (dolist (entry '(traceforge-git-log-selected-oid traceforge-git-log-selected-path
+                         traceforge-git-log-set-refresh-buffers))
           (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
         (dolist (entry '(traceforge-git-inspector-open traceforge-git-inspector-select
                          traceforge-git-inspector-selection traceforge-git-inspector-adjacent
@@ -1105,6 +1109,7 @@
                  :selection (symbol-function 'traceforge-git-inspector-selection)
                  :adjacent (symbol-function 'traceforge-git-inspector-adjacent)
                  :selected (symbol-function 'traceforge-git-log-selected-oid)
+                 :path (symbol-function 'traceforge-git-log-selected-path)
                  :select (symbol-function 'traceforge-git-inspector-select)
                  :hide (symbol-function 'traceforge-git-inspector-hide)
                  :reset (symbol-function 'traceforge-git-inspector-reset)))
@@ -1192,6 +1197,31 @@
   "顯示並聚焦提交歷史。"
   (interactive)
   (traceforge-git--display-tab 'log t))
+
+(defun traceforge-git--show-history ()
+  "顯示編輯區或 Project 所選檔案的提交歷史。"
+  (interactive)
+  (let ((file (or (traceforge-workbench-selected-file)
+                  (and (eq (selected-window) (traceforge-workbench-editor-window))
+                       (buffer-local-value 'buffer-file-name (window-buffer)))
+                  (user-error "請先選取檔案")))
+        (token (traceforge-trust-ui-session)))
+    (setq file (subst-char-in-string ?\\ ?/ file))
+    (unless (string-match-p (rx bos (in "a-zA-Z") ":/") file)
+      (user-error "只能查詢本機檔案"))
+    (traceforge-git-query-authorize traceforge-git--root token)
+    (when (file-directory-p file) (user-error "無法查詢目錄的檔案歷史"))
+    (unless (file-regular-p file) (user-error "磁碟上找不到這個檔案"))
+    ;; 依 Windows 實際檔名取相對路徑，保留接合點名稱與開頭的 ~。
+    (let* ((root (w32-long-file-name (directory-file-name traceforge-git--root)))
+           (base (and root (file-name-as-directory root)))
+           (name (w32-long-file-name file)))
+      (unless (and base name) (user-error "無法取得專案或檔案的實際名稱"))
+      (unless (string-prefix-p base name t) (user-error "無法查詢專案外的檔案"))
+      (let ((path (substring name (length base))))
+        (unless (traceforge-git-query-valid-path-p path) (user-error "Git 不支援此檔案路徑"))
+        (traceforge-git-query-authorize traceforge-git--root token)
+        (traceforge-git--display-tab 'log t (cons 'file path))))))
 
 (defun traceforge-git--show-output ()
   "顯示並聚焦最近的 Git 輸出。"
@@ -1602,6 +1632,8 @@
   (push traceforge-git--output-id traceforge-git--installed)
   (traceforge-actions-register traceforge-git--log-id #'traceforge-git--show-log nil)
   (push traceforge-git--log-id traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--history-id #'traceforge-git--show-history nil)
+  (push traceforge-git--history-id traceforge-git--installed)
   (traceforge-actions-register traceforge-git--details-id #'traceforge-git--toggle-details nil)
   (push traceforge-git--details-id traceforge-git--installed)
   (traceforge-actions-register "CheckinProject" #'traceforge-git-show '(:keys ("C-k")))

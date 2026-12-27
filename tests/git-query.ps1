@@ -12,6 +12,7 @@ param(
     [switch]$LogWindowBenchmark,
     [switch]$LogBranchBenchmark,
     [switch]$InspectorBenchmark,
+    [switch]$HistoryDiffBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -21,8 +22,8 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$InspectorBenchmark.IsPresent + [int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
-if ($LogBranchBenchmark -or $InspectorBenchmark) { $LogWindowBenchmark = $true }
+if (([int]$HistoryDiffBenchmark.IsPresent + [int]$InspectorBenchmark.IsPresent + [int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($LogBranchBenchmark -or $InspectorBenchmark -or $HistoryDiffBenchmark) { $LogWindowBenchmark = $true }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($LogWindowBenchmark -or $BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
@@ -32,7 +33,7 @@ if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
 $tools = @($Git,$emacs)
-if (!$InspectorBenchmark) { $tools += $Python }
+if (!$InspectorBenchmark -and !$HistoryDiffBenchmark) { $tools += $Python }
 foreach ($tool in $tools) {
     if (![IO.Path]::IsPathFullyQualified($tool) -or ![IO.File]::Exists($tool)) {
         throw "找不到測試工具 $tool"
@@ -182,6 +183,31 @@ function New-LogBenchmarkRepo {
     return $repo
 }
 
+function Write-DiffFixture([switch]$Changed) {
+    $lines = [string[]](1..10000 | ForEach-Object { '第{0:D5}行 測試資料 {1}' -f $_,('a' * 64) })
+    if ($Changed) {
+        foreach ($n in 99,9899) { $lines[$n] = $lines[$n].Replace('測試資料','變更資料') }
+    }
+    [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+}
+
+if ($HistoryDiffBenchmark) {
+    $repo = New-QueryRepo 'history-diff'
+    $oids = @{}
+    foreach ($version in 'first','second') {
+        Write-DiffFixture -Changed:($version -eq 'second')
+        $null = Invoke-QueryGit @('add','edit')
+        $null = Invoke-QueryGit @('commit','-qm',$version)
+        $oids[$version] = Invoke-QueryGit @('rev-parse','HEAD')
+    }
+    [IO.File]::WriteAllText("$repo/edit",'uncommitted')
+    Initialize-QueryWorkbench
+    [IO.File]::Copy("$root/lisp/benchmark-git-history-diff.el","$lib/benchmark-git-history-diff.el")
+    Invoke-QueryEmacs @('-l',"$lab/scripts/bootstrap.el",'-l',"$lib/benchmark-git-history-diff.el")
+    if (![IO.File]::Exists("$lab/result.log")) { throw '缺少歷史差異量測結果' }
+    return
+}
+
 if ($InspectorBenchmark) {
     $repo = New-QueryRepo 'inspector'
     $data = [Text.StringBuilder]::new()
@@ -254,8 +280,7 @@ $repo = New-QueryRepo '專案 [A] 😀'
 $old = "舊 '名稱.txt"
 foreach ($name in 'both','edit','index','delete','conflict',$old) { [IO.File]::WriteAllText("$repo/$name",$name) }
 if ($DiffBenchmark) {
-    $lines = [string[]](1..10000 | ForEach-Object { '第{0:D5}行 測試資料 {1}' -f $_,('a' * 64) })
-    [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+    Write-DiffFixture
     "左側 $((Get-Item -LiteralPath "$repo/edit").Length) 位元組"
 }
 [IO.File]::WriteAllBytes("$repo/all",[byte[]](0..255))
@@ -278,8 +303,7 @@ foreach ($name in 'both','index','new') { [IO.File]::WriteAllText("$repo/$name",
 $null = Invoke-QueryGit @('add','both','index','new')
 foreach ($name in 'both','edit','--空 白😀') { [IO.File]::WriteAllText("$repo/$name",'disk') }
 if ($DiffBenchmark) {
-    foreach ($n in 99,9899) { $lines[$n] = $lines[$n].Replace('測試資料','變更資料') }
-    [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+    Write-DiffFixture -Changed
     "右側 $((Get-Item -LiteralPath "$repo/edit").Length) 位元組"
 }
 $null = Invoke-QueryGit @('init','-q','nested')

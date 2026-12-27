@@ -640,26 +640,30 @@
       (set-char-table-range table range ?�))
     table))
 
-(defun traceforge-git-query--log-text (bytes)
-  "只解碼 BYTES 可顯示的前綴，避免單筆文字占滿視窗。"
-  (let* ((cut (> (length bytes) 4000))
-         (text (decode-coding-string (if cut (substring bytes 0 4000) bytes) 'utf-8-unix)))
-    (when (> (length text) 1000)
-      (setq text (substring text 0 1000) cut t))
-    (when (string-match-p traceforge-git-query--log-unsafe text)
-      (setq text (apply #'string
-                        (mapcar (lambda (ch) (or (aref traceforge-git-query--log-translation ch) ch))
-                                text))))
+(defun traceforge-git-query--log-text (bytes start end)
+  "只解碼 BYTES 從 START 到 END 可顯示的前綴。"
+  (let* ((limit (min end (+ start 4000)))
+         (text (decode-coding-string (substring bytes start limit) 'utf-8-unix))
+         (cut (or (< limit end) (> (length text) 1000))))
+    (when (> (length text) 1000) (setq text (substring text 0 1000)))
+    (when-let* ((pos (string-match-p traceforge-git-query--log-unsafe text)))
+      ;; 搜尋已核對前面的文字，只轉換剩餘字元。
+      (setq text (concat (substring text 0 pos)
+                         (apply #'string
+                                (mapcar (lambda (ch) (or (aref traceforge-git-query--log-translation ch) ch))
+                                        (substring text pos))))))
     (if cut (concat text "…") text)))
 
 (defun traceforge-git-query--log-page (start skip bytes)
   "核對從 START 略過 SKIP 筆後的歷史 BYTES，只保留下一頁的首筆版本號。"
   (let ((pos 0) (count 0) (total 0) (width (length start)) rows next)
     (cl-labels
-        ((field ()
+        ((field (&optional display)
            (let ((end (string-search "\0" bytes pos)))
              (unless end (user-error "Git 歷史欄位不完整"))
-             (prog1 (substring bytes pos end) (setq pos (1+ end)))))
+             (prog1 (if display (traceforge-git-query--log-text bytes pos end)
+                      (substring bytes pos end))
+               (setq pos (1+ end)))))
          (version (id)
            (unless (length= id width) (user-error "Git 歷史版本長度不符"))
            (traceforge-git-query--oid id))
@@ -677,9 +681,9 @@
         (when (> (cl-incf count) 101) (user-error "Git 歷史超過單頁筆數"))
         (let* ((oid (version (field)))
                (parents (parents (field)))
-               (author (traceforge-git-query--log-text (field)))
+               (author (field t))
                (stamp (field))
-               (subject (traceforge-git-query--log-text (field))))
+               (subject (field t)))
           (if (= count 101) (setq next oid)
             (push (make-traceforge-git-revision
                    :oid oid :parents parents :author author :subject subject

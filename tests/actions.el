@@ -107,6 +107,46 @@
     (should (eq (key-binding (kbd "C-k C-p")) #'backward-char))
     (should-not (traceforge-actions-keys "CheckinProject"))))
 
+(defconst tf-action-git "ActivateVersionControlToolWindow")
+
+(ert-deftest tf-actions-git-restore ()
+  "既有方案可用 Alt+9 或由它開始的連續鍵，Git 預設鍵只在沒有衝突時生效。"
+  (dolist (key '("M-9" "M-9 C-h"))
+    (tf-with-actions
+      (traceforge-actions-register "Prev" #'backward-char nil)
+      (traceforge-actions-register tf-action-git #'forward-char '(:keys ("M-9")))
+      (let ((state (vector "舊方案" (vector (vector "舊方案" [] (vector (vector "Prev" key)))))))
+        (traceforge-actions-restore state)
+        (should (equal (traceforge-actions-snapshot) state))
+        (should (eq (key-binding (kbd key)) #'backward-char))
+        (should-not (traceforge-actions-keys tf-action-git))
+        (should-error (traceforge-actions-bind tf-action-git '("M-9")) :type 'user-error)
+        (traceforge-actions-bind "Prev" nil)
+        (should (equal (traceforge-actions-name tf-action-git) "Git"))
+        (should (eq (key-binding (kbd "M-9")) #'forward-char))
+        (traceforge-actions-bind tf-action-git nil)
+        (traceforge-actions-unregister "Prev")
+        (should-not (traceforge-actions-keys tf-action-git))
+        (traceforge-actions-reset tf-action-git)
+        (should (equal (traceforge-actions-find "M-9") (list tf-action-git)))))))
+
+(ert-deftest tf-actions-git-register ()
+  "較早登記的編輯區前綴不受影響，兩個版本控制預設鍵互不干擾。"
+  (tf-with-actions
+    (tf-actions-register-commit)
+    (traceforge-actions-register "Plugin" #'backward-char '(:context editor :keys ("M-9 C-p")))
+    (traceforge-actions-register tf-action-git #'beginning-of-buffer '(:keys ("M-9")))
+    (should-not (traceforge-actions-keys tf-action-git))
+    (should (eq (key-binding (kbd "M-9 C-p")) #'backward-char))
+    (should (equal (traceforge-actions-keys "CheckinProject") '("C-k")))
+    (traceforge-actions-unregister "Plugin")
+    (should (equal (traceforge-actions-keys tf-action-git) '("M-9")))
+    (traceforge-actions-copy tf-action-copy)
+    (traceforge-actions-bind "CheckinProject" '("M-9"))
+    (should-not (traceforge-actions-keys tf-action-git))
+    (traceforge-actions-reset "CheckinProject")
+    (should (equal (traceforge-actions-keys tf-action-git) '("M-9")))))
+
 (defun tf-register-completion ()
   "建立 Windows 版預設補全動作。"
   (traceforge-actions-register tf-action-complete #'completion-at-point

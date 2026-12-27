@@ -69,6 +69,7 @@
     ("ActivateFindToolWindow" . "Find")
     ("ActivateCommitToolWindow" . "Commit")
     ("CheckinProject" . "Commit…")
+    ("ActivateVersionControlToolWindow" . "Git")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")
@@ -210,7 +211,7 @@
   (mapcar (lambda (scheme) (copy-sequence (car scheme)))
           (append traceforge-actions--builtins traceforge-actions--copies)))
 
-(defconst traceforge-actions--yielding '("CheckinProject")
+(defconst traceforge-actions--yielding '("CheckinProject" "ActivateVersionControlToolWindow")
   "個人方案和外掛已有的同鍵或前綴可優先於這些動作的預設鍵。")
 
 (defun traceforge-actions--override (id scheme)

@@ -12,7 +12,7 @@ Windows NT 10.0.26300、AMD Ryzen 9 9950X3D、PowerShell 7.6.11、原生 GNU Ema
 ./lisp/benchmark-optimize-imports.ps1 -Jdk $jdkHome -Go $goExe -Gopls $goplsExe
 ```
 
-[量測程式](benchmark-optimize-imports.el)搭配[工作台初始化檔](../scripts/bootstrap.el)，每輪使用新的 Windows Emacs 程序、獨立設定與已信任的本機專案，停用本機外掛。核對 24 個核心模組使用位元組快取，首次操作前尚未載入整理及語言檢查模組。操作後核對整理模組、對應的語言檢查與五個共用編輯模組的原始碼路徑。未清除作業系統快取。
+[量測程式](benchmark-optimize-imports.el)搭配[工作台初始化檔](../scripts/bootstrap.el)，每輪使用新的 Windows Emacs 程序、獨立設定與已信任的本機專案，停用本機外掛。核對啟動清單中的所有核心模組使用位元組快取，首次操作前尚未載入整理及語言檢查模組。操作後核對整理模組、對應的語言檢查與五個共用編輯模組的原始碼路徑。未清除作業系統快取。
 
 - Go 有 200 個本機套件，匯入區按 `p200` 到 `p001` 倒序排列，每行一筆。正文只引用 `p001.N`。先等齊目前版本的 199 筆未使用匯入診斷。
 - 純 Java 有 200 個本機類別，按 `data.C200` 到 `data.C001` 倒序匯入，正文只引用 `C001`。先確認能定位至 `data/C001.java` 且來源分頁沒有錯誤診斷。

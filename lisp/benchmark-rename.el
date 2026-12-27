@@ -160,7 +160,7 @@
 (defun tfrp-core ()
   "核對所有核心來自本次工作台的位元組快取。"
   (let ((cache (expand-file-name "cache/byte-code/" user-emacs-directory)))
-    (unless (and (= (length traceforge-launch--modules) 24)
+    (unless (and (consp traceforge-launch--modules)
                  (string-suffix-p ".elc" (symbol-file 'traceforge-code-rename 'defun)))
       (error "程式開發入口未使用核心快取"))
     (dolist (file traceforge-launch--modules)

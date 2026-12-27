@@ -32,7 +32,7 @@
 (defun traceforge-git-diff--status (state xy conflict)
   "依比較狀態 STATE、清單狀態 XY 及衝突標記 CONFLICT 說明差異。"
   (pcase state
-    ('same (if (or conflict (memq (aref xy 0) '(?. ??))) "相同" "相同，仍有暫存變更"))
+    ('same (if (or (not xy) conflict (memq (aref xy 0) '(?. ??))) "相同" "相同，仍有暫存變更"))
     ('format "僅格式不同")
     ('absent "兩側不存在")))
 
@@ -43,26 +43,40 @@
    ((zerop (traceforge-git-side-lines side)) "空檔")
    (t (upcase (symbol-name (traceforge-git-side-eol side))))))
 
-(defun traceforge-git-diff--header (entry pair right)
-  "產生 ENTRY 在 PAIR 的單行表頭。RIGHT 非空時使用磁碟側。"
-  (let* ((xy (traceforge-git-entry-xy entry))
+(defun traceforge-git-diff--path (entry revisions right)
+  "取得 ENTRY 的顯示路徑。REVISIONS 表示提交內比較，RIGHT 表示右側。"
+  (if revisions
+      (traceforge-git-query-display-path
+       (or (and (not right) (traceforge-git-change-old entry)) (traceforge-git-change-path entry)))
+    (or (and (not right) (traceforge-git-entry-original entry)) (traceforge-git-entry-path entry))))
+
+(defun traceforge-git-diff--name (path)
+  "取得 Git 路徑 PATH 的末段。反斜線在歷史檔名中是普通字元。"
+  (substring path (1+ (or (cl-position ?/ path :from-end t) -1))))
+
+(defun traceforge-git-diff--header (entry pair right revisions)
+  "產生 ENTRY 在 PAIR 的單行表頭。RIGHT 表示右側，REVISIONS 指定比較的版本。"
+  (let* ((xy (unless revisions (traceforge-git-entry-xy entry)))
+         (oid (if right (cdr revisions) (car revisions)))
          (conflict (member xy '("DD" "AU" "UD" "UA" "DU" "AA" "UU")))
-         (path (or (and (not right) (traceforge-git-entry-original entry))
-                   (traceforge-git-entry-path entry)))
+         (path (traceforge-git-diff--path entry revisions right))
          (side (if right (traceforge-git-patch-right pair) (traceforge-git-patch-left pair)))
-         (parts (list (cond (right "Disk (saved)") (conflict "ours") (t "HEAD"))
+         (parts (list (cond (revisions (if oid (substring oid 0 8) "空樹"))
+                            (right "Disk (saved)") (conflict "ours") (t "HEAD"))
                       (traceforge-git-diff--format side)
                       (traceforge-git-diff--status (traceforge-git-patch-state pair) xy conflict)
-                      (file-name-nondirectory path)))
+                      (traceforge-git-diff--name path)))
          (title (concat "  " (string-join (delq nil parts) "   ")))
          (tip (concat path "\n"
                       (if (traceforge-git-side-bom side) "含 BOM" "無 BOM")
                       (when (and (> (traceforge-git-side-lines side) 0)
                                  (not (string-suffix-p "\n" (traceforge-git-side-text side))))
                         "，末尾無換行")
-                      "\n不含未儲存編輯，"
-                      (if conflict "左側使用索引第 2 階段。" "不含一般暫存區內容。"))))
-    (list (list :propertize (string-replace "%" "%%" title) 'help-echo tip))))
+                      (cond (revisions (concat "\n" (or oid "空樹")))
+                            (conflict "\n不含未儲存編輯，左側使用索引第 2 階段。")
+                            (t "\n不含未儲存編輯，不含一般暫存區內容。")))))
+    (list (list :propertize (string-replace "%" "%%" title)
+                'help-echo (propertize tip 'help-echo-inhibit-substitution t)))))
 
 (defun traceforge-git-diff--copy (beg end delete)
   "複製 BEG 和 END 之間的原文，略過補列和額外換行。不允許 DELETE。"
@@ -153,8 +167,8 @@
       (goto-char end)
       (traceforge-editing-temporary-selection)))))
 
-(defun traceforge-git-diff--render (view entry pair)
-  "在 VIEW 的目前側呈現 ENTRY 與 PAIR，須先由呼叫端核對比較結果。"
+(defun traceforge-git-diff--render (view entry pair revisions)
+  "在 VIEW 的目前側呈現 ENTRY、PAIR 與選用版本 REVISIONS。"
   (traceforge-git-diff-mode)
   (let* ((right (eq (current-buffer) (traceforge-gv-right view)))
          (side (if right (traceforge-git-patch-right pair) (traceforge-git-patch-left pair)))
@@ -162,7 +176,7 @@
          (inhibit-read-only t))
     (setq traceforge-git-diff--view view
           traceforge-git-diff--lines (and (traceforge-git-side-exists side) (traceforge-git-side-lines side))
-          header-line-format (traceforge-git-diff--header entry pair right))
+          header-line-format (traceforge-git-diff--header entry pair right revisions))
     (insert text)
     (unless (or (bobp) (bolp)) (insert (propertize "\n" 'traceforge-extra t)))
     (let ((starts (traceforge-git-diff--align (traceforge-git-patch-hunks pair) right)))
@@ -312,21 +326,23 @@
     (traceforge-workbench-close-preview (traceforge-gv-left view))
     t))
 
-(defun traceforge-git-diff-show (entry pair release)
+(defun traceforge-git-diff-show (entry pair release &optional revisions)
   "為 ENTRY 開啟已核對的 PAIR，成功回傳預覽，關閉時呼叫 RELEASE。
+比較提交內變更時，ENTRY 為提交變更，REVISIONS 為父版本與本次版本的序對。
 呼叫前須確認專案持續受信任，撤銷信任時須由呼叫端關閉。"
-  (unless (and (functionp release) (memq (traceforge-git-patch-state pair)
-                                         '(changed format same empty absent)))
+  (unless (and (functionp release)
+               (if revisions (traceforge-git-change-p entry) (traceforge-git-entry-p entry))
+               (memq (traceforge-git-patch-state pair) '(changed format same empty absent)))
     (user-error "差異預覽資料不完整"))
   (let* ((left (generate-new-buffer " *Git base*"))
          (right (generate-new-buffer " *Git disk*"))
          (view (make-traceforge-git-view :left left :right right))
-         (title (concat "Diff  " (file-name-nondirectory (traceforge-git-entry-path entry))))
+         (title (concat "Diff  " (traceforge-git-diff--name (traceforge-git-diff--path entry revisions t))))
          ready)
     (unwind-protect
         (progn
           (dolist (b (list left right))
-            (with-current-buffer b (traceforge-git-diff--render view entry pair)))
+            (with-current-buffer b (traceforge-git-diff--render view entry pair revisions)))
           (traceforge-workbench-show-preview
            title left right (lambda () (traceforge-git-diff--release view)))
           ;; 舊預覽的釋放函式可再次開啟預覽，這次要求可能已經被取代。

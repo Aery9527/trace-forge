@@ -44,6 +44,11 @@
           (seq string-start "/") "//"))
   "不能從變更清單開啟的 Windows 路徑。")
 
+(defun traceforge-git-query-display-path (name)
+  "以單行顯示 NAME，不讓控制字元影響後續欄位。"
+  (replace-regexp-in-string
+   (rx (in "\0-\37\177-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f")) "�" name t t))
+
 (defun traceforge-git-query--path (bytes)
   "解碼 BYTES，回傳可顯示的名稱和只允許顯示狀態的原因。"
   (when (string-empty-p bytes) (user-error "%s" traceforge-git-query--invalid))

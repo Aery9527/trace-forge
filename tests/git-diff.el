@@ -110,6 +110,49 @@
         (should (string-search "未儲存" help))
         (unless rename (should (string-search "第 2 階段" help)))))))
 
+(defconst tf-dv-parent (make-string 40 ?a))
+(defconst tf-dv-commit (make-string 40 ?b))
+
+(ert-deftest tf-dv-history ()
+  (tf-dv
+    (dolist (sample '(("a" "b" "aaaaaaaa" "bbbbbbbb")
+                      (nil "" "不存在" "空檔")
+                      ("a" nil "NONE" "不存在")
+                      ("a" "a" "相同" "相同")
+                      (nil "c" "空樹" "bbbbbbbb")))
+      (let* ((old (nth 0 sample)) (new (nth 1 sample))
+             (initial (equal "空樹" (nth 2 sample)))
+             (pair (tf-dv-pair old new (when (equal new "b") '((0 1 0 1)))))
+             (view (traceforge-git-diff-show (make-traceforge-git-change :path "x") pair #'ignore
+                                              (cons (unless initial tf-dv-parent) tf-dv-commit)))
+             (a (tf-dv-header (traceforge-gv-left view))) (b (tf-dv-header (traceforge-gv-right view))))
+        (should (string-search (nth 2 sample) a))
+        (should (string-search (nth 3 sample) b))
+        (should (string-search (if initial "空樹" "aaaaaaaa") a))
+        (should (string-search "bbbbbbbb" b))
+        (should (string-search (if initial "空樹" tf-dv-parent) (get-text-property 1 'help-echo a)))
+        (should (string-search tf-dv-commit (get-text-property 1 'help-echo b)))
+        (dolist (header (list a b))
+          (should-not (string-match-p "HEAD\\|Disk\\|暫存\\|未儲存\\|ours"
+                                      (concat header (get-text-property 1 'help-echo header)))))))))
+
+(ert-deftest tf-dv-history-paths ()
+  (tf-dv
+    (let* ((change (make-traceforge-git-change :path "dir/new%b\n\\[save-buffer]\u202e.txt"
+                                               :old "from/old%f\t\\file\u2066.txt"))
+           (view (traceforge-git-diff-show change (tf-dv-pair "a" "a") #'ignore
+                                            (cons tf-dv-parent tf-dv-commit)))
+           (file "new%b�\\[save-buffer]�.txt")
+           (old "old%f�\\file�.txt"))
+      (should (equal (concat "Diff  " file) (traceforge-wb-preview-title traceforge-workbench--preview)))
+      (pcase-dolist (`(,buffer ,prefix ,name) (list (list (traceforge-gv-left view) "from/" old)
+                                                 (list (traceforge-gv-right view) "dir/" file)))
+        (let* ((header (tf-dv-header buffer)) (tip (get-text-property 1 'help-echo header)))
+          (should (string-search name header))
+          (should-not (string-search prefix header))
+          (should (string-search (concat prefix name) tip))
+          (should (get-text-property 0 'help-echo-inhibit-substitution tip)))))))
+
 (defmacro tf-dv-copy-keys (&rest body)
   "在隔離的動作方案和剪貼簿測試 BODY。"
   (declare (indent 0))

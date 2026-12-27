@@ -265,6 +265,7 @@ $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
 if ($LogBenchmark) {
     $repo = New-LogBenchmarkRepo
     $oids['logbench'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $oids['logsecond'] = Invoke-QueryGit @('rev-parse','HEAD~1')
     $oids['lognext'] = Invoke-QueryGit @('rev-parse','HEAD~100')
     $oids['loglast'] = Invoke-QueryGit @('rev-parse','HEAD~9900')
     $oids['logcompiled'] = [int]$Compile.IsPresent

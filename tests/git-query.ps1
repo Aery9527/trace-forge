@@ -8,6 +8,7 @@ param(
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
     [switch]$Benchmark,
     [switch]$BranchesBenchmark,
+    [switch]$LogBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -17,11 +18,11 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if (([int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
-if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
+if ($Submit -and ($Benchmark -or $LogBenchmark)) { throw '提交測試不可搭配其他量測' }
 $cachedMix = $MixedBenchmark -and $Compile
 if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測可指定編譯快取' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
@@ -118,7 +119,7 @@ function Invoke-QueryEmacs([string[]]$Options) {
     }
     $proc = [Diagnostics.Process]::Start($info)
     $log = $proc.StandardError.ReadToEndAsync()
-    if ($Benchmark) { Write-QueryPeak $proc }
+    if ($Benchmark -or ($LogBenchmark -and '--batch' -notin $Options)) { Write-QueryPeak $proc }
     if (!$proc.WaitForExit(120000)) { throw "Emacs 測試逾時 $($proc.Id)" }
     if ($BranchesBenchmark -and ![IO.File]::Exists("$lab/result.log")) { throw '缺少分支量測結果' }
     if ([IO.File]::Exists("$lab/result.log")) { Get-Content -LiteralPath "$lab/result.log" -Encoding utf8 }
@@ -134,6 +135,11 @@ function Write-QueryPeak([Diagnostics.Process]$Process) {
         if (!$Process.HasExited) { $peak = [Math]::Max($peak,$Process.PeakWorkingSet64) }
     }
     'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
+}
+
+function Build-QueryModule {
+    Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
+    if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
 }
 
 function Initialize-QueryWorkbench {
@@ -198,6 +204,36 @@ $null = [IO.Directory]::CreateDirectory("$repo/sub")
 $oids = @{ linked = Invoke-QueryGit @('rev-parse','HEAD~1') }
 foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGit @('rev-parse',"HEAD:$name") }
 $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
+
+if ($LogBenchmark) {
+    $repo = New-QueryRepo 'logbench'
+    $info = New-QueryProcess $Git $repo
+    $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    $info.RedirectStandardInput = $true
+    $info.StandardInputEncoding = [Text.Encoding]::ASCII
+    foreach ($arg in 'fast-import','--quiet','--date-format=raw') { $info.ArgumentList.Add($arg) }
+    $inputData = [Text.StringBuilder]::new()
+    for ($i = 1; $i -le 10000; $i++) {
+        $stamp = 1700000000 + $i
+        $null = $inputData.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 7`nmessage`n`n")
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    $errors = $proc.StandardError.ReadToEndAsync()
+    $proc.StandardInput.Write($inputData.ToString())
+    $proc.StandardInput.Close()
+    if (!$proc.WaitForExit(30000)) { throw "匯入歷史逾時 $($proc.Id)" }
+    if ($proc.ExitCode) { throw "匯入歷史失敗 $($errors.Result)" }
+    if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
+    $oids['logbench'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $oids['lognext'] = Invoke-QueryGit @('rev-parse','HEAD~100')
+    $oids['loglast'] = Invoke-QueryGit @('rev-parse','HEAD~9900')
+    $oids['logcompiled'] = [int]$Compile.IsPresent
+    if ($Compile) { Build-QueryModule }
+    Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el",'-l',"$PSScriptRoot/git-log-query.el",
+                        '-l',"$root/lisp/benchmark-git-log.el")
+    if (![IO.File]::Exists("$lab/result.log")) { throw '缺少歷史量測結果' }
+    return
+}
 
 if (!$Benchmark -and !$Submit) {
     $repo = New-QueryRepo 'history'
@@ -346,8 +382,7 @@ if ($Submit -or $SubmitBenchmark) {
 if ($cachedMix) {
     Initialize-QueryWorkbench
 } elseif ($Compile) {
-    Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
-    if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
+    Build-QueryModule
     if ($Submit) {
         Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-submit.el","$lib/traceforge-git.el")
         if (![IO.File]::Exists("$lib/traceforge-git.elc")) { throw '未編譯 Commit 工具窗' }

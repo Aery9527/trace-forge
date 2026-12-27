@@ -9,6 +9,7 @@ param(
     [switch]$Benchmark,
     [switch]$BranchesBenchmark,
     [switch]$LogBenchmark,
+    [switch]$LogWindowBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -18,10 +19,10 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if (([int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
-if ($BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
+if ($LogWindowBenchmark -or $BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
 if ($Submit -and ($Benchmark -or $LogBenchmark)) { throw '提交測試不可搭配其他量測' }
 $cachedMix = $MixedBenchmark -and $Compile
 if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測可指定編譯快取' }
@@ -100,7 +101,7 @@ function Invoke-QueryEmacs([string[]]$Options) {
     $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
     $info.Environment.Remove('TF_BULK_ADD') | Out-Null
     if ($bulk) { $info.Environment['TF_BULK_ADD'] = $(if ($MixedBenchmark) { 'commit' } else { '1' }) }
-    if ($cachedMix -or $BranchesBenchmark) {
+    if ($cachedMix -or $BranchesBenchmark -or $LogWindowBenchmark) {
         $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo))
         $info.Environment['TRACEFORGE_FILE'] = ''
         $info.Environment['TRACEFORGE_NO_PLUGINS'] = '1'
@@ -148,6 +149,41 @@ function Initialize-QueryWorkbench {
     [IO.File]::Copy("$root/scripts/bootstrap.el","$lab/scripts/bootstrap.el")
     $trust = @(1, @(,@(($repo.Replace('\','/').TrimEnd('/') + '/'),'trusted')))
     [IO.File]::WriteAllText("$init/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
+}
+
+function New-LogBenchmarkRepo {
+    $repo = New-QueryRepo 'logbench'
+    $info = New-QueryProcess $Git $repo
+    $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    $info.RedirectStandardInput = $true
+    $info.StandardInputEncoding = [Text.Encoding]::ASCII
+    foreach ($arg in 'fast-import','--quiet','--date-format=raw') { $info.ArgumentList.Add($arg) }
+    $inputData = [Text.StringBuilder]::new()
+    for ($i = 1; $i -le 10000; $i++) {
+        $stamp = 1700000000 + $i
+        $null = $inputData.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 7`nmessage`n`n")
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    $errors = $proc.StandardError.ReadToEndAsync()
+    $proc.StandardInput.Write($inputData.ToString())
+    $proc.StandardInput.Close()
+    if (!$proc.WaitForExit(30000)) { throw "匯入歷史逾時 $($proc.Id)" }
+    if ($proc.ExitCode) { throw "匯入歷史失敗 $($errors.Result)" }
+    if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
+    return $repo
+}
+
+if ($LogWindowBenchmark) {
+    $repo = New-LogBenchmarkRepo
+    $oids = @{
+        logbench = Invoke-QueryGit @('rev-parse','HEAD')
+        logsecond = Invoke-QueryGit @('rev-parse','HEAD~1')
+    }
+    Initialize-QueryWorkbench
+    [IO.File]::Copy("$root/lisp/benchmark-git-window.el","$lib/benchmark-git-window.el")
+    Invoke-QueryEmacs @('-l',"$lab/scripts/bootstrap.el",'-l',"$lib/benchmark-git-window.el")
+    if (![IO.File]::Exists("$lab/result.log")) { throw '缺少 Git 工具窗量測結果' }
+    return
 }
 
 if ($BranchesBenchmark) {
@@ -206,24 +242,7 @@ foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGi
 $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
 
 if ($LogBenchmark) {
-    $repo = New-QueryRepo 'logbench'
-    $info = New-QueryProcess $Git $repo
-    $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
-    $info.RedirectStandardInput = $true
-    $info.StandardInputEncoding = [Text.Encoding]::ASCII
-    foreach ($arg in 'fast-import','--quiet','--date-format=raw') { $info.ArgumentList.Add($arg) }
-    $inputData = [Text.StringBuilder]::new()
-    for ($i = 1; $i -le 10000; $i++) {
-        $stamp = 1700000000 + $i
-        $null = $inputData.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 7`nmessage`n`n")
-    }
-    $proc = [Diagnostics.Process]::Start($info)
-    $errors = $proc.StandardError.ReadToEndAsync()
-    $proc.StandardInput.Write($inputData.ToString())
-    $proc.StandardInput.Close()
-    if (!$proc.WaitForExit(30000)) { throw "匯入歷史逾時 $($proc.Id)" }
-    if ($proc.ExitCode) { throw "匯入歷史失敗 $($errors.Result)" }
-    if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
+    $repo = New-LogBenchmarkRepo
     $oids['logbench'] = Invoke-QueryGit @('rev-parse','HEAD')
     $oids['lognext'] = Invoke-QueryGit @('rev-parse','HEAD~100')
     $oids['loglast'] = Invoke-QueryGit @('rev-parse','HEAD~9900')

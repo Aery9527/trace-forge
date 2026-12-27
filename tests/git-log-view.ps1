@@ -44,5 +44,6 @@ if ($lines.Count -ne 1) { throw "缺少唯一的量測結果 $lab" }
 $json = $lines[0].Substring(9)
 $data = $json | ConvertFrom-Json
 if ($data.compiled -ne $Compile.IsPresent -or $data.normal.Count -ne 99 -or
-    $data.move.Count -ne 100 -or $data.extreme.Count -ne 21) { throw "版本或樣本數錯誤 $lab" }
+    $data.move.Count -ne 100 -or $data.extreme.Count -ne 21 -or
+    $data.widths.Count -ne 126 -or $null -eq $data.detach) { throw "版本或樣本數錯誤 $lab" }
 $json

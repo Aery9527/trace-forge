@@ -23,6 +23,42 @@
     (prog1 (apply fn args)
       (setq tf-log-view--callback (* 1000 (- (float-time) start))))))
 
+(defun tf-log-view--resize (columns)
+  "記錄調至 COLUMNS 的尺寸調整與重畫時間，重畫包含欄位判斷。"
+  (let ((window-resize-pixelwise t)
+        (count gcs-done) (elapsed gc-elapsed) (start (float-time)))
+    (window-resize (selected-window) (* (frame-char-width) (- columns (window-body-width))) t nil t)
+    (let ((split (float-time)))
+      (redisplay t)
+      (let ((end (float-time)))
+        (vector columns (* 1000 (- split start)) (* 1000 (- end split))
+                (* 1000 (- end start)) (* 1000 (- gc-elapsed elapsed)) (- gcs-done count))))))
+
+(defun tf-log-view--widths ()
+  "在既有量測後另建萬筆清單，核對每次換欄的資料與位置。"
+  (dotimes (i 100)
+    (traceforge-git-log--render (tf-log-page (1+ (* 100 i)) 100 nil 1) (> i 0)))
+  (should (= traceforge-git-log--count 10000))
+  (set-window-buffer (split-window-right) (get-buffer-create "*scratch*"))
+  (tf-log-fit 108)
+  (let ((tick (buffer-modified-tick)) (top (window-start))
+        (selection (overlay-start traceforge-git-log--selection))
+        times)
+    (dotimes (_ 21)
+      (dolist (columns '(107 84 83 84 107 108))
+        (push (tf-log-view--resize columns) times)
+        (should (= columns (window-body-width)))
+        (should (= tick (buffer-modified-tick)))
+        (should (= top (window-start)))
+        (should (= selection (overlay-start traceforge-git-log--selection)))
+        (tf-log-check-columns (>= columns 108) (>= columns 84))))
+    (let ((start (float-time)))
+      (traceforge-git-log--detach)
+      (let ((detach (* 1000 (- (float-time) start))))
+        (should-not (text-property-not-all (point-min) (point-max) 'invisible nil))
+        (kill-buffer (current-buffer))
+        (list :widths (vconcat (nreverse times)) :detach detach)))))
+
 (ert-deftest tf-log-bench ()
   (let ((gc-cons-threshold (* 32 1024 1024)) normal add replace move extreme first)
     (advice-add 'traceforge-git-log--deliver :around #'tf-log-view--deliver)
@@ -65,9 +101,10 @@
                 (should (string-search "中中" (tf-log-selected)))))
             (message "LOG-VIEW %s"
                      (json-serialize
-                      (list :compiled (if (byte-code-function-p (symbol-function 'traceforge-git-log-open)) t :false)
-                            :first first :normal (vconcat (nreverse normal)) :add add :replace replace
-                            :move (vconcat (nreverse move)) :extreme (vconcat (nreverse extreme)))))))
+                      (append (list :compiled (if (byte-code-function-p (symbol-function 'traceforge-git-log-open)) t :false)
+                                    :first first :normal (vconcat (nreverse normal)) :add add :replace replace
+                                    :move (vconcat (nreverse move)) :extreme (vconcat (nreverse extreme)))
+                              (tf-log-view--widths))))))
       (advice-remove 'traceforge-git-log--deliver #'tf-log-view--deliver)
       (advice-remove 'traceforge-git-log--receive #'tf-log-view--accept))))
 

@@ -266,6 +266,34 @@
         (should (<= (abs (- (car (posn-x-y xy)) (* (frame-char-width) (if author 92 68)))) 2))
         (should (posn-at-point (+ when-pos 15)))))))
 
+(ert-deftest tf-log-font-size ()
+  "主視窗不隨字型變動而縮放時，預覽及取消仍依可用欄數顯示。"
+  (require 'traceforge-appearance)
+  (let ((old (traceforge-appearance-current))
+        (frame-inhibit-implied-resize t))
+    (unwind-protect
+        (progn
+          (traceforge-appearance-apply '(:size 10))
+          (tf-log-case
+            (split-window-right 115)
+            (tf-log-open)
+            (tf-log-wait-start)
+            (tf-log-reply (tf-log-page 1 5))
+            (let ((width (window-body-width)))
+              (should (>= width 108))
+              (tf-log-check-columns t t)
+              (unwind-protect
+                  (progn
+                    (traceforge-appearance-preview '(:size 14))
+                    (redisplay t)
+                    (should (< (window-body-width) 108))
+                    (tf-log-check-columns nil (>= (window-body-width) 84)))
+                (traceforge-appearance-cancel))
+              (redisplay t)
+              (should (= width (window-body-width)))
+              (tf-log-check-columns t t))))
+      (traceforge-appearance-apply old))))
+
 (ert-deftest tf-log-resize-columns ()
   "縮放跨越兩個臨界值，不重查、不改寫內容，也不移動選取與捲動位置。"
   (tf-log-case

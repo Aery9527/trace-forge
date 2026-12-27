@@ -7,6 +7,7 @@ param(
     [string]$Git = (Join-Path $env:ProgramFiles 'Git/cmd/git.exe'),
     [string]$Python = (Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'),
     [switch]$Benchmark,
+    [switch]$BranchesBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -16,10 +17,10 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if (([int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
-if ($PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
+if ($BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
 if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
 $cachedMix = $MixedBenchmark -and $Compile
 if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測可指定編譯快取' }
@@ -91,6 +92,73 @@ function New-QueryRepo([string]$Name, [string]$Format = 'sha1') {
     $null = Invoke-QueryGit @('init','-q','-b','main',"--object-format=$Format")
     $null = Invoke-QueryGit @('config','core.autocrlf','false')
     return $repo
+}
+
+function Invoke-QueryEmacs([string[]]$Options) {
+    $info = New-QueryProcess $emacs $lab
+    $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
+    $info.Environment.Remove('TF_BULK_ADD') | Out-Null
+    if ($bulk) { $info.Environment['TF_BULK_ADD'] = $(if ($MixedBenchmark) { 'commit' } else { '1' }) }
+    if ($cachedMix -or $BranchesBenchmark) {
+        $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo))
+        $info.Environment['TRACEFORGE_FILE'] = ''
+        $info.Environment['TRACEFORGE_NO_PLUGINS'] = '1'
+        $info.Environment['TRACEFORGE_NO_LSP'] = '1'
+    }
+    $info.Environment['TRACEFORGE_GIT'] = $Git
+    $info.Environment['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
+    $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
+    $info.Environment['GIT_INDEX_FILE'] = "$lab/wrong/.git/index"
+    $info.Environment['GIT_CONFIG_COUNT'] = '1'
+    $info.Environment['GIT_CONFIG_KEY_0'] = 'core.worktree'
+    $info.Environment['GIT_CONFIG_VALUE_0'] = $init
+    foreach ($name in $oids.Keys) { $info.Environment["TF_OID_$name"] = $oids[$name] }
+    foreach ($arg in @('-Q','--init-directory',$init,'-L',$lib,'--eval','(setq native-comp-jit-compilation nil)') + $Options) {
+        $info.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::Start($info)
+    $log = $proc.StandardError.ReadToEndAsync()
+    if ($Benchmark) { Write-QueryPeak $proc }
+    if (!$proc.WaitForExit(120000)) { throw "Emacs 測試逾時 $($proc.Id)" }
+    if ($BranchesBenchmark -and ![IO.File]::Exists("$lab/result.log")) { throw '缺少分支量測結果' }
+    if ([IO.File]::Exists("$lab/result.log")) { Get-Content -LiteralPath "$lab/result.log" -Encoding utf8 }
+    if ($proc.ExitCode) { throw "Emacs 執行失敗 $($log.Result)" }
+}
+
+function Write-QueryPeak([Diagnostics.Process]$Process) {
+    $end = [datetime]::UtcNow.AddSeconds(120)
+    $peak = 0L
+    while (!$Process.WaitForExit(50)) {
+        if ([datetime]::UtcNow -gt $end) { throw "量測逾時 $($Process.Id)" }
+        $Process.Refresh()
+        if (!$Process.HasExited) { $peak = [Math]::Max($peak,$Process.PeakWorkingSet64) }
+    }
+    'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
+}
+
+function Initialize-QueryWorkbench {
+    Get-ChildItem -LiteralPath "$root/lisp" -File -Filter 'traceforge-*.el' | Copy-Item -Destination $lib -Force
+    [IO.File]::Copy("$root/native/traceforge-shift.el","$lab/native/traceforge-shift.el")
+    [IO.File]::Copy("$root/scripts/bootstrap.el","$lab/scripts/bootstrap.el")
+    $trust = @(1, @(,@(($repo.Replace('\','/').TrimEnd('/') + '/'),'trusted')))
+    [IO.File]::WriteAllText("$init/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
+}
+
+if ($BranchesBenchmark) {
+    $oids = @{}
+    $repo = New-QueryRepo '專案 [A] 😀'
+    $null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
+    $null = Invoke-QueryGit @('branch','修正/%b')
+    $null = Invoke-QueryGit @('symbolic-ref','HEAD','refs/heads/修正/%b')
+    $id = Invoke-QueryGit @('rev-parse','HEAD')
+    $rows = 1..998 | ForEach-Object { "$id refs/heads/feature/{0:D5}" -f $_ }
+    [IO.File]::WriteAllText("$repo/.git/packed-refs", ($rows -join "`n") + "`n")
+    $refs = Invoke-QueryGit @('for-each-ref','--format=%(refname)','refs/heads')
+    if ($refs.Split("`n").Length -ne 1000) { throw '分支筆數不符' }
+    Initialize-QueryWorkbench
+    [IO.File]::Copy("$root/lisp/benchmark-git-branches.el","$lib/benchmark-git-branches.el")
+    Invoke-QueryEmacs @('-l',"$lab/scripts/bootstrap.el",'-l',"$lib/benchmark-git-branches.el")
+    return
 }
 
 $repo = New-QueryRepo '專案 [A] 😀'
@@ -218,47 +286,6 @@ if pathlib.Path('../hold').exists():
 sys.stdout.buffer.write(sys.stdin.buffer.read())
 '@)
 
-function Invoke-QueryEmacs([string[]]$Options) {
-    $info = New-QueryProcess $emacs $lab
-    $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
-    $info.Environment.Remove('TF_BULK_ADD') | Out-Null
-    if ($bulk) { $info.Environment['TF_BULK_ADD'] = $(if ($MixedBenchmark) { 'commit' } else { '1' }) }
-    if ($cachedMix) {
-        $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo))
-        $info.Environment['TRACEFORGE_FILE'] = ''
-        $info.Environment['TRACEFORGE_NO_PLUGINS'] = '1'
-        $info.Environment['TRACEFORGE_NO_LSP'] = '1'
-    }
-    $info.Environment['TRACEFORGE_GIT'] = $Git
-    $info.Environment['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
-    $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
-    $info.Environment['GIT_INDEX_FILE'] = "$lab/wrong/.git/index"
-    $info.Environment['GIT_CONFIG_COUNT'] = '1'
-    $info.Environment['GIT_CONFIG_KEY_0'] = 'core.worktree'
-    $info.Environment['GIT_CONFIG_VALUE_0'] = $init
-    foreach ($name in $oids.Keys) { $info.Environment["TF_OID_$name"] = $oids[$name] }
-    foreach ($arg in @('-Q','--init-directory',$init,'-L',$lib,'--eval','(setq native-comp-jit-compilation nil)') + $Options) {
-        $info.ArgumentList.Add($arg)
-    }
-    $proc = [Diagnostics.Process]::Start($info)
-    $log = $proc.StandardError.ReadToEndAsync()
-    if ($Benchmark) { Write-QueryPeak $proc }
-    if (!$proc.WaitForExit(120000)) { throw "Emacs 測試逾時 $($proc.Id)" }
-    if ([IO.File]::Exists("$lab/result.log")) { Get-Content -LiteralPath "$lab/result.log" -Encoding utf8 }
-    if ($proc.ExitCode) { throw "Emacs 執行失敗 $($log.Result)" }
-}
-
-function Write-QueryPeak([Diagnostics.Process]$Process) {
-    $end = [datetime]::UtcNow.AddSeconds(120)
-    $peak = 0L
-    while (!$Process.WaitForExit(50)) {
-        if ([datetime]::UtcNow -gt $end) { throw "量測逾時 $($Process.Id)" }
-        $Process.Refresh()
-        if (!$Process.HasExited) { $peak = [Math]::Max($peak,$Process.PeakWorkingSet64) }
-    }
-    'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
-}
-
 if ($bulk) {
     $repo = New-QueryRepo 'bulk'
     if ($MixedBenchmark) {
@@ -296,11 +323,7 @@ if ($Submit -or $SubmitBenchmark) {
     }
 }
 if ($cachedMix) {
-    Get-ChildItem -LiteralPath "$root/lisp" -File -Filter 'traceforge-*.el' | Copy-Item -Destination $lib -Force
-    [IO.File]::Copy("$root/native/traceforge-shift.el","$lab/native/traceforge-shift.el")
-    [IO.File]::Copy("$root/scripts/bootstrap.el","$lab/scripts/bootstrap.el")
-    $trust = @(1, @(,@(($repo.Replace('\','/').TrimEnd('/') + '/'),'trusted')))
-    [IO.File]::WriteAllText("$init/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
+    Initialize-QueryWorkbench
 } elseif ($Compile) {
     Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }

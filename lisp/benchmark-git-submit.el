@@ -1,5 +1,5 @@
-;;; benchmark-git-submit.el --- 單檔 Git 提交量測 -*- lexical-binding: t; -*-
-;; 由 tests/git-query.ps1 -SubmitBenchmark 提供隔離儲存庫與測試環境。
+;;; benchmark-git-submit.el --- 單檔 Git 提交與整批加入量測 -*- lexical-binding: t; -*-
+;; 由 tests/git-query.ps1 -SubmitBenchmark 或 -AddBenchmark 提供隔離儲存庫與測試環境。
 (remove-hook 'window-setup-hook #'tf-gq-run)
 (defvar tf-gs-bench--samples nil)
 
@@ -52,14 +52,33 @@
       (tf-gs-bench--record 'recheck (- end recheck))
       (tf-gs-bench--record 'gap peak))))
 
-(defun tf-gs-bench--run ()
-  "獨立列出首次，暖機兩次後取二十次的最小值、P95、最大值。"
-  (prefer-coding-system 'utf-8)
-  (setq create-lockfiles nil vc-handled-backends nil gc-cons-threshold (* 32 1024 1024))
-  (switch-to-buffer (get-buffer-create "*Git benchmark*"))
-  (insert (make-string 60 ?x))
-  (redisplay t)
-  (garbage-collect)
+(defun tf-gs-bench--add ()
+  "在一萬檔案的隔離工作樹量測一次完整加入，另計重查結果判定時間。"
+  (should (length= tf-gs-rows 10000))
+  (let ((decide (symbol-function 'traceforge-git-submit--added-state))
+        (peak 0.0) duration result start end last job)
+    (cl-letf (((symbol-function 'traceforge-git-submit--added-state)
+               (lambda (selected rows)
+                 (let ((begin (float-time)))
+                   (prog1 (funcall decide selected rows) (setq duration (- (float-time) begin)))))))
+      (setq start (float-time) last start
+            job (traceforge-git-submit-add tf-gq-source tf-gs-head tf-gs-rows
+                                           (lambda (reply) (setq end (float-time) result reply))))
+      (while (and (not result) (< (- last start) 90))
+        (accept-process-output nil 0.01)
+        (if (eolp) (beginning-of-line) (forward-char))
+        (redisplay t)
+        (let ((now (float-time)))
+          (setq peak (max peak (- now last)) last now))))
+    (unless (and (eq (plist-get result :outcome) 'added)
+                 (equal (plist-get result :head) tf-gs-head)
+                 (length= (plist-get result :rows) 10000)
+                 (not (traceforge-git-submit-active-p job)))
+      (error "加入結果錯誤 %s" (plist-get result :reason)))
+    (format "add %.3f decision %.3f gap %.3f" (* 1000 (- end start)) (* 1000 duration) (* 1000 peak))))
+
+(defun tf-gs-bench--commit ()
+  "量測單檔提交。"
   (dotimes (i 22) (tf-gs-bench--once (1+ i)))
   (mapconcat (lambda (data)
                (let* ((order (nreverse (cdr data)))
@@ -68,6 +87,20 @@
                  (format "%s %.3f %.3f %.3f %.3f"
                          (car data) (car order) (car sorted) (nth 18 sorted) (nth 19 sorted))))
              (reverse tf-gs-bench--samples) "\n"))
+
+(defun tf-gs-bench--run ()
+  "建立操作間隔量測環境，按啟動器的設定執行。"
+  (prefer-coding-system 'utf-8)
+  (setq create-lockfiles nil vc-handled-backends nil gc-cons-threshold (* 32 1024 1024))
+  (switch-to-buffer (get-buffer-create "*Git benchmark*"))
+  (insert (make-string 60 ?x))
+  (redisplay t)
+  (garbage-collect)
+  (if (getenv "TF_BULK_ADD")
+      (let (report)
+        (tf-gs-with "bulk" (setq report (tf-gs-bench--add)))
+        (or report (error "缺少加入量測報告")))
+    (tf-gs-bench--commit)))
 
 (defun tf-gs-bench--main ()
   "寫出量測結果或失敗原因。"

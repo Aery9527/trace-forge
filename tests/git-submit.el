@@ -63,9 +63,74 @@
   (should-not (traceforge-git-submit-terminate job))
   (let ((result (car tf-gs-results)))
     (should (eq (plist-get result :outcome) outcome))
-    (unless (eq outcome 'committed) (should (stringp (plist-get result :reason))))
+    (unless (memq outcome '(committed added)) (should (stringp (plist-get result :reason))))
     (should (eq (not (plist-member result :head)) (not (plist-member result :rows))))
     result))
+
+(defun tf-gs-add (&rest names)
+  "要求加入 NAMES，不採用提交勾選。"
+  (traceforge-git-submit-add tf-gq-source tf-gs-head
+                             (mapcar (lambda (name) (tf-gq-entry tf-gs-rows name)) names) #'tf-gs-reply))
+
+(ert-deftest tf-gs-add-real ()
+  (dolist (case '("add-first" "add-many"))
+    (tf-gs-with case
+      (let* ((files (if (equal case "add-first") '("want") '("--檔 [1]😀" "want")))
+             (path (traceforge-git-entry-path (tf-gq-entry tf-gs-rows "want"))))
+        (write-region "new" nil (expand-file-name "unrelated" tf-gq-root) nil 'silent)
+        (let ((job (apply #'tf-gs-add files)))
+          (should-error (tf-gs-start) :type 'user-error)
+          (should-error (tf-gs-add "other") :type 'user-error)
+          (should-error (tf-gq-start) :type 'user-error)
+          (aset path 0 ?W)
+          (let* ((result (tf-gs-result job 'added)) (rows (plist-get result :rows)))
+            (should (equal (plist-get result :head) tf-gs-head))
+            (should-not (plist-get result :lock))
+            (dolist (file files)
+              (should (equal "A." (traceforge-git-entry-xy (tf-gq-entry rows file)))))
+            (dolist (file '("unrelated" "other" "--檔 1😀"))
+              (should (equal "??" (traceforge-git-entry-xy (tf-gq-entry rows file)))))))))))
+
+(ert-deftest tf-gs-add-rename ()
+  (tf-gs-with "add-rename"
+    (should (equal "D." (traceforge-git-entry-xy (tf-gq-entry tf-gs-rows "old"))))
+    (let* ((result (tf-gs-result (tf-gs-add "want") 'added))
+           (row (tf-gq-entry (plist-get result :rows) "want")))
+      (should (equal "R." (traceforge-git-entry-xy row)))
+      (should (equal "old" (traceforge-git-entry-original row))))))
+
+(ert-deftest tf-gs-add-refused ()
+  (dolist (case '("add-lock" "add-merge" "add-stale" "add-dir" "add-link" "add-filter"))
+    (tf-gs-with case
+      (let* ((file (if (equal case "add-link") "junction/item" "want"))
+             (path (expand-file-name file tf-gq-root))
+             (before (tf-gq-index)))
+        (when (member case '("add-dir" "add-stale")) (delete-file path))
+        (when (equal case "add-dir")
+          (make-directory path)
+          (write-region "new" nil (expand-file-name "other" path) nil 'silent))
+        (let* ((result (tf-gs-result (tf-gs-add file) 'failed)) (reason (plist-get result :reason)))
+          (should (equal before (tf-gq-index)))
+          (pcase case
+            ("add-lock" (should (file-equal-p (plist-get result :lock) (expand-file-name ".git/index.lock" tf-gq-root))))
+            ("add-merge" (should (string-search "MERGE_HEAD" reason)))
+            ("add-filter" (should (string-search "decline" (plist-get result :output))))
+            ("add-link" (should (string-search "連結" reason)))
+            (_ (should (string-search file reason)))))))))
+
+(ert-deftest tf-gs-add-partial ()
+  "工作樹重查之後才新增忽略規則，驗證實際暫存狀態。"
+  (tf-gs-with "add-partial"
+    (let ((start (symbol-function 'traceforge-run-console-start)))
+      (cl-letf (((symbol-function 'traceforge-run-console-start)
+                 (lambda (request callback)
+                   (when (string-search " add " (plist-get request :line))
+                     (write-region "other\n" nil (expand-file-name ".git/info/exclude" tf-gq-root) nil 'silent))
+                   (funcall start request callback))))
+        (let* ((result (tf-gs-result (tf-gs-add "want" "other") 'unknown)) (rows (plist-get result :rows)))
+          (should (string-search "暫存區" (plist-get result :reason)))
+          (should (string-search "other" (plist-get result :output)))
+          (should (equal "A." (traceforge-git-entry-xy (tf-gq-entry rows "want")))))))))
 
 (ert-deftest tf-gs-real ()
   (dolist (folder '("success" "first"))
@@ -137,6 +202,8 @@
                       ((string-search " status " line) (if (memq 'status tf-gs-stages) 'recheck 'status))
                       ((string-search " rev-parse " line) 'inspect)
                       ((string-search "--dry-run" line) (if (memq 'trial tf-gs-stages) 'diagnose 'trial))
+                      ((string-search "check-git-paths.ps1" line) 'check)
+                      ((string-search " add " line) 'add)
                       ((string-search " commit " line) 'commit)
                       (t (error "未知命令 %s" line))))
          (reply
@@ -149,6 +216,7 @@
              (mapconcat (lambda (name) (concat tf-gq-root ".git/" name "\n"))
                         '("index.lock" "MERGE_HEAD" "CHERRY_PICK_HEAD" "REVERT_HEAD"
                           "rebase-merge" "rebase-apply" "sequencer") ""))
+            ('check "[\"ok\",1]")
             ('trial "M  edit\0")
             (_ ""))))
     (push phase tf-gs-stages)
@@ -171,6 +239,154 @@
      (let (tf-gs-stages tf-gs-action)
        (cl-letf (((symbol-function 'traceforge-run-console-start) #'tf-gs-simulate))
          ,@body))))
+
+(defun tf-gs-add-status (record &optional branch)
+  "用 RECORD 與 BRANCH 產生加入前後的回報。"
+  (list 0 (tf-gs-bytes (concat "# branch.oid " (getenv "TF_OID_fake") "\0# branch.head "
+                               (or branch "main") "\0" record))))
+
+(defun tf-gs-added (xy)
+  "產生新增狀態 XY 的紀錄。"
+  (concat "1 " xy " N... 000000 100644 100644 " (make-string 40 ?0) " " tf-gq-empty " want\0"))
+
+(defun tf-gs-add-fake (&optional callback)
+  "用未追蹤紀錄建立工作，支援自訂 CALLBACK。"
+  (let ((action tf-gs-action))
+    (setq tf-gs-action
+          (lambda (phase)
+            (or (and action (funcall action phase))
+                (pcase phase
+                  ('status (tf-gs-add-status "? want\0"))
+                  ('recheck (tf-gs-add-status (tf-gs-added "A.")))))))
+    (traceforge-git-submit-add tf-gq-source tf-gs-head
+                               (list (make-traceforge-git-entry :path "want" :xy "??"))
+                               (or callback #'tf-gs-reply))))
+
+(ert-deftest tf-gs-add-before ()
+  (tf-gs-fake
+    (should-error (tf-gs-add) :type 'user-error)
+    (should-not tf-gs-stages)
+    (should-not traceforge-git-query--reservation))
+  (dolist (head (list (cons (make-string 40 ?f) "main") (cons (getenv "TF_OID_fake") "other")))
+    (tf-gs-fake
+      (setq tf-gs-head head)
+      (tf-gs-result (tf-gs-add-fake) 'failed)
+      (should (equal tf-gs-stages '(status root))))))
+
+(ert-deftest tf-gs-add-writing ()
+  (dolist (revoke '(nil t))
+    (tf-gs-fake
+      (setq tf-gs-action
+            (lambda (stage)
+              (when (eq stage 'add)
+                (traceforge-git-submit--timeout traceforge-git-submit--current)
+                (when revoke
+                  (setq tf-gq-token nil)
+                  (run-hooks 'traceforge-trust-ui-session-hook))
+                (should (eq 'add (traceforge-git-submit-phase traceforge-git-submit--current)))
+                '(0 "done"))))
+      (let ((result (tf-gs-result (tf-gs-add-fake) (if revoke 'unknown 'added))))
+        (should (equal (plist-get result :output) "done"))
+        (when revoke
+          (should-not (memq 'recheck tf-gs-stages))
+          (should-not (plist-member result :head))
+          (should-not (plist-member result :rows)))))))
+
+(ert-deftest tf-gs-add-outcome ()
+  (dolist (case '(renamed modified missing changed failed recheck unchanged launch stopped limited))
+    (tf-gs-fake
+      (setq tf-gs-action
+            (lambda (phase)
+              (pcase phase
+                ('add (pcase case
+                        ('stopped 'hold)
+                        ('launch (error "啟動失敗"))
+                        ('failed '(1 "error"))
+                        (_ (list 0 (make-string 65534 ?a) "xyz"))))
+                ('recheck (pcase case
+                            ('renamed
+                             (tf-gs-add-status (concat "2 RM N... 100644 100644 100644 " tf-gq-empty " "
+                                                      tf-gq-empty " R100 want\0old\0")))
+                            ('modified (tf-gs-add-status (tf-gs-added "AM")))
+                            ('limited (tf-gs-add-status (string-replace "100644" "120000" (tf-gs-added "A."))))
+                            ('missing (tf-gs-add-status ""))
+                            ('changed (tf-gs-add-status (tf-gs-added "A.") "else"))
+                            ('unchanged (tf-gs-add-status "? want\0"))
+                            ('recheck '(128 "")))))))
+      (let ((job (tf-gs-add-fake)))
+        (when (eq case 'stopped)
+          (tf-gq-wait (lambda () (memq 'add tf-gs-stages)))
+          (should-not (traceforge-git-submit-cancel job))
+          (should (traceforge-git-submit-terminate job)))
+        (let* ((expected (pcase case ((or 'renamed 'modified) 'added) ('unchanged 'failed) (_ 'unknown)))
+               (result (tf-gs-result job expected)))
+          (when (eq expected 'unknown) (should (string-search "暫存區" (plist-get result :reason))))
+          (when (eq case 'modified)
+            (should (plist-get result :truncated))
+            (should (= (length (plist-get result :output)) 65536)))
+          (should (equal tf-gs-stages '(recheck root add check inspect status root))))))))
+
+(ert-deftest tf-gs-add-check ()
+  (dolist (case '(wrong exit oversized late-lock timeout))
+    (tf-gs-fake
+      (let ((lock (expand-file-name ".git/index.lock" tf-gq-root)))
+        (setq tf-gs-action
+              (lambda (phase)
+                (when (eq phase 'check)
+                  (pcase case
+                    ('wrong '(0 "[\"ok\",2]"))
+                    ('exit '(1 "[\"ok\",1]"))
+                    ('oversized (list 0 (make-string 65537 ?x)))
+                    ('timeout 'hold)
+                    ('late-lock (write-region "" nil lock nil 'silent) nil)))))
+        (unwind-protect
+            (let ((job (tf-gs-add-fake)))
+              (when (eq case 'timeout)
+                (tf-gq-wait (lambda () (memq 'check tf-gs-stages)))
+                (traceforge-git-submit--timeout job))
+              (let ((result (tf-gs-result job 'failed)))
+                (when (eq case 'timeout) (should (string-search "逾時" (plist-get result :reason))))
+                (when (eq case 'late-lock) (should (file-equal-p lock (plist-get result :lock))))
+                (should-not (memq 'add tf-gs-stages))))
+          (when (file-exists-p lock) (delete-file lock)))))))
+
+(ert-deftest tf-gs-add-interrupt ()
+  (dolist (phase '(status inspect check add recheck))
+    (dolist (event '(cancel revoke))
+      (tf-gs-fake
+        (setq tf-gs-action (lambda (stage) (when (eq stage phase) 'hold)))
+        (let ((job (tf-gs-add-fake)))
+          (tf-gq-wait (lambda () (or tf-gs-results (memq phase tf-gs-stages))))
+          (should (eq (traceforge-git-submit-phase job) phase))
+          (cond
+           ((and (eq event 'cancel) (not (memq phase '(add recheck))))
+            (should (traceforge-git-submit-cancel job))
+            (tf-gs-result job 'cancelled))
+           (t
+            (when (memq phase '(add recheck)) (should-not (traceforge-git-submit-cancel job)))
+            (setq tf-gq-token nil)
+            (run-hooks 'traceforge-trust-ui-session-hook)
+            (when (eq phase 'add)
+              (should (traceforge-git-submit-active-p job))
+              (should (traceforge-git-submit-terminate job)))
+            (let ((result (tf-gs-result job (if (memq phase '(add recheck)) 'unknown 'failed))))
+              (should-not (plist-get result :head))
+              (should (eq (car tf-gs-stages) phase))))))))))
+
+(ert-deftest tf-gs-add-cleanup ()
+  (tf-gs-fake
+    (setq tf-gs-action (lambda (phase) (when (eq phase 'check) 'hold)))
+    (let ((job (tf-gs-add-fake)))
+      (tf-gq-wait (lambda () (memq 'check tf-gs-stages)))
+      (traceforge-git-submit--shutdown)
+      (traceforge-git-submit--timeout job)
+      (should-not (traceforge-git-submit-active-p job))
+      (should-not tf-gs-results)))
+  (tf-gs-fake
+    (let ((job (tf-gs-add-fake (lambda (result) (tf-gs-reply result) (error "回呼報錯")))))
+      (tf-gs-result job 'added)
+      (traceforge-git-submit--timeout job)
+      (should (length= tf-gs-results 1)))))
 
 (ert-deftest tf-gs-stale ()
   (dolist (head (list (cons (make-string 40 ?f) "main") (cons (getenv "TF_OID_fake") "other")))

@@ -3,7 +3,76 @@
 
 $submitCases = 'success','first','reject','lock','merge','again','pre','post','fake','panel','panel-pre'
 
+$addCases = 'add-first','add-many','add-lock','add-merge','add-stale','add-dir','add-link','add-partial','add-filter','add-rename'
+
+function New-AddFixtures {
+    foreach ($case in $addCases) {
+        $repo = New-QueryRepo $case
+        if ($case -ne 'add-first') {
+            if ($case -eq 'add-rename') {
+                [IO.File]::WriteAllText("$repo/old",'want')
+                $null = Invoke-QueryGit @('add','old')
+            }
+            [IO.File]::WriteAllText("$repo/keep",'initial')
+            $null = Invoke-QueryGit @('add','keep')
+            $null = Invoke-QueryGit @('commit','-qm','initial')
+            $oids[$case] = Invoke-QueryGit @('rev-parse','HEAD')
+            [IO.File]::WriteAllText("$repo/keep",'staged')
+            $null = Invoke-QueryGit @('add','keep')
+            [IO.File]::WriteAllText("$repo/keep",'working')
+        }
+        foreach ($entry in 'want','other','--檔 [1]😀','--檔 1😀') { [IO.File]::WriteAllText("$repo/$entry",$entry) }
+        switch ($case) {
+            'add-link' {
+                $target = [IO.Directory]::CreateDirectory("$lab/outside").FullName
+                [IO.File]::WriteAllText("$target/item",'outside')
+                [void](New-Item -ItemType Junction -Path "$repo/junction" -Target $target)
+            }
+            'add-rename' { $null = Invoke-QueryGit @('rm','old') }
+            'add-lock' { [IO.File]::WriteAllText("$repo/.git/index.lock",'foreign') }
+            'add-merge' { [IO.File]::WriteAllText("$repo/.git/MERGE_HEAD",$oids[$case] + "`n") }
+            'add-filter' {
+                [IO.File]::WriteAllText("$repo/.gitattributes","want filter=decline`n")
+                $null = Invoke-QueryGit @('config','filter.decline.clean','exit 1')
+                $null = Invoke-QueryGit @('config','filter.decline.required','true')
+            }
+        }
+    }
+}
+
+function Test-AddFixtures {
+    foreach ($case in $addCases) {
+        $repo = "$lab/$case"
+        $expected = @()
+        if ($case -ne 'add-first') {
+            if ((Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids[$case]) { throw "HEAD 改變 $case" }
+            if ((Invoke-QueryGit @('show',':keep')) -cne 'staged' -or
+                [IO.File]::ReadAllText("$repo/keep") -cne 'working') { throw "未選取的檔案改變 $case" }
+            $expected += 'keep'
+        } else {
+            $null = Invoke-QueryGit @('rev-parse','--verify','HEAD') 128
+        }
+        if ($case -eq 'add-rename' -and (Invoke-QueryGit @('diff','--cached','--no-renames','--name-only','--diff-filter=D')) -cne 'old') {
+            throw '暫存刪除未保留'
+        }
+        if ($case -in 'add-first','add-many','add-partial','add-rename') {
+            if ((Invoke-QueryGit @('show',':want')) -cne 'want') { throw "加入內容錯誤 $case" }
+            $expected += 'want'
+        }
+        if ($case -eq 'add-many') {
+            if ((Invoke-QueryGit @('show',':--檔 [1]😀')) -cne '--檔 [1]😀') { throw '特殊檔名內容不符' }
+            $expected = @('--檔 [1]😀') + $expected
+        }
+        $actual = Invoke-QueryGit @('-c','core.quotePath=false','ls-files')
+        if ($actual.Replace("`r",'') -cne ($expected -join "`n")) { throw "加入清單錯誤 $case $actual" }
+        if ($case -eq 'add-lock' -and [IO.File]::ReadAllText("$repo/.git/index.lock") -cne 'foreign') {
+            throw '誤刪外來鎖'
+        }
+    }
+}
+
 function New-SubmitFixtures {
+    New-AddFixtures
     foreach ($name in $submitCases) {
         $repo = New-QueryRepo $name
         $null = Invoke-QueryGit @('config','user.name','TraceForge')
@@ -66,6 +135,7 @@ time.sleep(15)
 }
 
 function Test-SubmitFixtures {
+    Test-AddFixtures
     foreach ($name in $submitCases) {
         $repo = "$lab/$name"
         $changed = (Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids[$name]

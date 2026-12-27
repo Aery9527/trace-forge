@@ -85,7 +85,9 @@
                                 :path (format "目錄/測試 %05d.java" n) :xy ".M"))))
     (tf-gq-with tf-gq-main
       (cl-letf (((symbol-function 'traceforge-git-query-status)
-                 (lambda (_source callback) (funcall callback rows nil))))
+                 (lambda (_source callback)
+                   (funcall callback rows nil)
+                   (make-traceforge-git-job :head (cons (make-string 40 ?a) "main")))))
         (tf-git-key tf-git-refresh)
         (tf-gq-wait (lambda () (not traceforge-git--pending))))
       (tf-git-key "<home>")

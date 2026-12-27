@@ -64,7 +64,11 @@
 
 (cl-defstruct traceforge-git-update
   "一次更新的查詢和繪製進度。"
-  query rows changes untracked marks)
+  query head rows changes untracked marks)
+
+(defvar traceforge-git--head nil "目前清單可用的版本與分支，更新中或無效時為 nil。")
+(defvar traceforge-git--last-head nil "上次成功交付的版本與分支，只供重新整理後比對。")
+(defvar traceforge-git--branch nil "標頭顯示的分支與版本提示。")
 
 (defvar traceforge-git--marks nil "目前顯示的清單所屬勾選集合。")
 
@@ -520,6 +524,35 @@
           (forward-line 1)))))
     (traceforge-git--select (or target (and first (overlay-start (cdr first))) (point-min)))))
 
+(defun traceforge-git--branch-name (head)
+  "取得 HEAD 可安全顯示的完整分支名或分離版本。"
+  (if (cdr head)
+      (replace-regexp-in-string
+       (rx (or cntrl (in "\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f")))
+       (lambda (ch) (format "U+%04X" (aref ch 0)))
+       (replace-regexp-in-string traceforge-git-query--raw "�" (substring-no-properties (cdr head)) t t) t t)
+    (concat "HEAD " (substring (car head) 0 8))))
+
+(defun traceforge-git--publish-head (head lost)
+  "與清單同時交付 HEAD，合併版本變更和取消 LOST 筆勾選的提示。"
+  (let* ((old traceforge-git--last-head)
+         (name (traceforge-git--branch-name head))
+         (width (string-width name))
+         (label (if (<= width 24) name
+                  (concat (truncate-string-to-width name 12) "…"
+                          (truncate-string-to-width name width (- width 11)))))
+         (tip (concat name "\n" (or (car head) "尚無提交")))
+         (change (cond
+                  ((or (not old) (equal old head)) nil)
+                  ((equal (cdr old) (cdr head)) "HEAD 已更新")
+                  (t (concat "分支已變更為 " label))))
+         (removed (when (> lost 0) (format "已取消 %d 筆勾選" lost))))
+    (setq traceforge-git--branch
+          (propertize (concat "    " (string-replace "%" "%%" label)) 'help-echo tip)
+          traceforge-git--head head traceforge-git--last-head head)
+    (traceforge-git--hint (when (or change removed)
+                            (string-join (delq nil (list change removed)) "，")))))
+
 (defun traceforge-git--publish (update)
   "一次換上 UPDATE 的兩組資料。"
   (with-current-buffer traceforge-git--buffer
@@ -527,8 +560,6 @@
           (count (if traceforge-git--marks (traceforge-git-marks-count traceforge-git--marks) 0)))
       (traceforge-git--clear)
       (setq traceforge-git--marks (traceforge-git-update-marks update))
-      (let ((lost (- count (traceforge-git-marks-count traceforge-git--marks))))
-        (when (> lost 0) (traceforge-git--hint (format "已取消 %d 筆勾選" lost))))
       (setq-local truncate-lines t)
       (traceforge-git--insert 'changes (traceforge-git-update-changes update))
       (traceforge-git--insert 'untracked (traceforge-git-update-untracked update))
@@ -537,10 +568,12 @@
       (dolist (window (get-buffer-window-list (current-buffer) nil t))
         (set-window-point window (point)))
       (setq traceforge-git--pending nil)
-      (force-mode-line-update))))
+      (traceforge-git--publish-head (traceforge-git-update-head update)
+                                    (- count (traceforge-git-marks-count traceforge-git--marks))))))
 
 (defun traceforge-git--notice (text)
   "清空過期資料並顯示 TEXT。"
+  (setq traceforge-git--head nil traceforge-git--branch nil)
   (traceforge-git--cancel)
   (traceforge-git--close)
   (when (buffer-live-p traceforge-git--buffer)
@@ -581,15 +614,21 @@
   "為 UPDATE 接收完整 ROWS 或失敗 REASON。"
   (when (eq update traceforge-git--pending)
     (traceforge-git--unwatch)
-    (setf (traceforge-git-update-query update) nil
-          (traceforge-git-update-rows update) rows)
-    (cond (reason (traceforge-git--notice reason))
-          (rows (traceforge-git--render update))
-          (t (let ((count (and traceforge-git--marks
-                               (traceforge-git-marks-count traceforge-git--marks))))
-               (traceforge-git--notice "No changes")
-               (when (and count (> count 0))
-                 (traceforge-git--hint (format "已取消 %d 筆勾選" count))))))))
+    (let* ((job (traceforge-git-update-query update))
+           (head (and (not reason) job (traceforge-git-query-head job))))
+      (setf (traceforge-git-update-query update) nil)
+      (cond
+       (reason (traceforge-git--notice reason))
+       ((not head) (traceforge-git--notice "未取得 Git 版本，請重新整理。"))
+       ((not (traceforge-git--trusted-p)) (traceforge-git--notice traceforge-git--trust))
+       (rows
+        (setf (traceforge-git-update-head update) head
+              (traceforge-git-update-rows update) rows)
+        (traceforge-git--render update))
+       (t
+        (let ((lost (if traceforge-git--marks (traceforge-git-marks-count traceforge-git--marks) 0)))
+          (traceforge-git--notice "No changes")
+          (traceforge-git--publish-head head lost)))))))
 
 (defun traceforge-git--check (update)
   "查詢被取代或失去授權時不會發出完成通知，仍須結束 UPDATE。"
@@ -604,6 +643,7 @@
 (defun traceforge-git-refresh ()
   "重新查詢目前專案，保留畫面直到結果備妥。"
   (interactive)
+  (setq traceforge-git--head nil traceforge-git--branch nil)
   (traceforge-git--cancel)
   (traceforge-git--close)
   (setq traceforge-git--token (traceforge-trust-ui-session))
@@ -613,12 +653,18 @@
       (setq traceforge-git--pending update)
       (force-mode-line-update t)
       (condition-case err
-          (let ((job (traceforge-git-query-status
-                      traceforge-git-directory
-                      (lambda (rows reason) (traceforge-git--receive update rows reason)))))
-            (when (and (eq update traceforge-git--pending) (not traceforge-git--timer))
+          ;; 同步交付時查詢物件尚未回傳，先保留回覆，包含成功的空清單。
+          (let* (early ready
+                 (job (traceforge-git-query-status
+                       traceforge-git-directory
+                       (lambda (rows reason)
+                         (if ready (traceforge-git--receive update rows reason)
+                           (setq early (cons rows reason)))))))
+            (when (eq update traceforge-git--pending)
               (setf (traceforge-git-update-query update) job)
-              (setq traceforge-git--watch (run-at-time 0.25 0.25 #'traceforge-git--check update))))
+              (setq ready t)
+              (if early (traceforge-git--receive update (car early) (cdr early))
+                (setq traceforge-git--watch (run-at-time 0.25 0.25 #'traceforge-git--check update)))))
         ((error quit) (traceforge-git--notice (error-message-string err)))))))
 
 (defconst traceforge-git--button
@@ -651,7 +697,8 @@
               default-directory traceforge-git--root
               header-line-format (list traceforge-git--button "Local Changes"
                                        '(:eval (when traceforge-git--pending "    Updating…"))
-                                       '(:eval (and traceforge-git--hint (list traceforge-git--hint))))
+                                       '(:eval (and traceforge-git--hint (list traceforge-git--hint)))
+                                       '(:eval (and traceforge-git--branch (list traceforge-git--branch))))
               traceforge-git--selection (make-overlay (point-min) (point-min))
               traceforge-actions-edit-source-function #'traceforge-git--open)
   (overlay-put traceforge-git--selection 'face 'highlight)
@@ -788,6 +835,7 @@
   (traceforge-git--release-draft)
   (mapc #'traceforge-actions-unregister traceforge-git--installed)
   (setq traceforge-git--installed nil traceforge-git--root nil
+        traceforge-git--head nil traceforge-git--last-head nil traceforge-git--branch nil
         traceforge-git--buffer nil traceforge-git--token nil traceforge-git--marks nil))
 
 (defun traceforge-git--enable ()

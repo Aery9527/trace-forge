@@ -98,6 +98,103 @@
         (setq sample (list (* 1000 (- end start)) parsed sync collections pause))))
     sample))
 
+(defun tf-gql-name (prefix index)
+  "產生重播用的 PREFIX 路徑與序號 INDEX。"
+  (concat prefix (make-string 49 ?甲) (format "%04d.el" index)))
+
+(defun tf-gql-renames ()
+  "建立 10,000 筆更名的原始輸出，分成 64 KiB 片段。"
+  (let* ((header (format ":100644 100644 %s %s R100\0" tf-gq-empty tf-gq-empty))
+         (bytes (with-temp-buffer
+                  (dotimes (i 10000)
+                    (insert header (tf-gql-name "舊" i) "\0" (tf-gql-name "新/" i) "\0"))
+                  (encode-coding-string (buffer-string) 'utf-8-unix))))
+    (message "RENAME-BYTES %d" (length bytes))
+    (should (<= 4180000 (length bytes) (* 4 tf-gq-limit)))
+    (cl-loop for i from 0 below (length bytes) by 65536
+             collect (substring bytes i (min (length bytes) (+ i 65536))))))
+
+(defun tf-gql-check-changes (mode oid data)
+  "計時結束後核對 MODE 的 OID 與 DATA。"
+  (should-not (traceforge-git-query-busy-p))
+  (should-not (traceforge-git-details-changes-error data))
+  (should (equal oid (traceforge-git-details-oid data)))
+  (should (equal (traceforge-git-details-parents data)
+                 (pcase mode ('base nil) ('edit (list (getenv "TF_OID_base"))) (_ (list (getenv "TF_OID_edit"))))))
+  (let ((rows (traceforge-git-details-changes data)))
+    (if (memq mode '(base edit))
+        (should (equal (mapcar (lambda (row)
+                                 (list (traceforge-git-change-status row) (traceforge-git-change-path row))) rows)
+                       (if (eq mode 'base) '(("A" "deleted") ("A" "edit"))
+                         '(("A" "added") ("D" "deleted") ("M" "edit")))))
+      (should (length= rows 10000))
+      (let ((status (if (eq mode 'bulk) "A" "R")))
+        (should (seq-every-p (lambda (row) (equal (traceforge-git-change-status row) status)) rows)))
+      (cl-loop for row in (list (car rows) (car (last rows))) for i in '(0 9999)
+               do (should (equal (traceforge-git-change-path row)
+                                 (if (eq mode 'bulk) (format "src/%04d.txt" i) (tf-gql-name "新/" i))))
+               when (eq mode 'renames) do (should (equal (traceforge-git-change-old row) (tf-gql-name "舊" i)))))))
+
+(defun tf-gql-change-sample (mode oid parts)
+  "量測 MODE 的提交 OID，只有重播變更使用 PARTS。"
+  ;; ERT 預設留存每次斷言的引數，會把先前各輪的萬筆清單留到測試結束。
+  ;; 只關閉這段的斷言留存，失敗仍會中止測試。
+  (let (sample (ert--should-execution-observer nil))
+    (tf-gq-with "changebench"
+      (let* ((done (symbol-function 'traceforge-git-query--done))
+             (resume (symbol-function 'traceforge-git-query--resume))
+             (console (symbol-function 'traceforge-run-console-start))
+             (reply (and parts (tf-gq-fake parts 0)))
+             start end calls data)
+        (cl-labels ((watch (name fn &rest args)
+                      (let ((before gc-elapsed) (count gcs-done) (time (float-time)))
+                        (prog1 (apply fn args)
+                          (push (list name (* 1000 (- (float-time) time)) (* 1000 (- gc-elapsed before))
+                                      (- gcs-done count)) calls)))))
+          (cl-letf (((symbol-function 'traceforge-git-query--done)
+                     (lambda (job code why)
+                       (watch (traceforge-git-job-phase job) done job code why)))
+                    ((symbol-function 'traceforge-git-query--resume)
+                     (lambda (job) (watch 'resume resume job)))
+                    ((symbol-function 'traceforge-run-console-start)
+                     (lambda (request cb)
+                       (funcall (if (and reply (eq (traceforge-git-job-phase traceforge-git-query--current) 'changes))
+                                    reply console)
+                                request cb))))
+            (setq start (float-time))
+            (watch 'start #'traceforge-git-query-details tf-gq-source oid
+                   (lambda (result why) (setq end (float-time)) (tf-gq-reply result why)))
+            (setq data (tf-gq-result))))
+        (tf-gql-check-changes mode oid data)
+        (dolist (phase '(start root details changes resume)) (should (assq phase calls)))
+        (when (eq mode 'base) (should (assq 'parents calls)))
+        (let ((n (cl-count 'resume calls :key #'car)))
+          (when (memq mode '(bulk renames)) (should (> n 1)))
+          (setq sample (list (* 1000 (- end start)) n calls)))))
+    sample))
+
+(defun tf-gql-change-benchmark ()
+  "每個情境保留首次與後續 21 次，巢狀呼叫不加總。"
+  (dolist (mode '(edit base bulk renames))
+    (let ((oid (getenv (format "TF_OID_%s" (if (eq mode 'renames) 'bulk mode))))
+          (parts (and (eq mode 'renames) (tf-gql-renames)))
+          samples)
+      (garbage-collect)
+      (dotimes (_ 22) (push (tf-gql-change-sample mode oid parts) samples))
+      (setq samples (nreverse samples))
+      (let* ((calls (apply #'append (mapcar #'caddr samples)))
+             (worst (car (sort (copy-sequence calls) (lambda (a b) (> (cadr a) (cadr b))))))
+             (net (apply #'max (mapcar (lambda (row) (- (cadr row) (nth 2 row))) calls)))
+             (counts (mapcar #'cadr samples)))
+        (message "CHANGE %s %s %.3f %d %.3f %.3f %d %d"
+                 mode (car worst) (cadr worst) (nth 3 worst) (nth 2 worst) net
+                 (apply #'min counts) (apply #'max counts))
+        (pcase-dolist (`(,key . ,values)
+                       `((delivery . ,(mapcar #'car samples))
+                         (sync . ,(mapcar (lambda (row) (apply #'max (mapcar #'cadr (nth 2 row)))) samples))))
+          (let ((sorted (sort (copy-sequence (cdr values)) #'<)))
+            (message "METRIC %s %s %.3f %.3f %.3f" mode key (car values) (nth 19 sorted) (nth 20 sorted))))))))
+
 (ert-deftest tf-gql-perf ()
   (let* ((gc-cons-threshold (* 32 1024 1024))
          (id (getenv "TF_OID_logbench"))
@@ -145,4 +242,5 @@
         (cl-loop for name in '(delivery parse sync) for i from 0
                  for sorted = (sort (mapcar (lambda (row) (nth i row)) times) #'<)
                  do (message "METRIC %s %s %.3f %.3f %.3f"
-                             mode name (nth i first) (nth 19 sorted) (nth 20 sorted)))))))
+                             mode name (nth i first) (nth 19 sorted) (nth 20 sorted)))))
+    (tf-gql-change-benchmark)))

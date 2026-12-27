@@ -269,6 +269,21 @@ if ($LogBenchmark) {
     $oids['lognext'] = Invoke-QueryGit @('rev-parse','HEAD~100')
     $oids['loglast'] = Invoke-QueryGit @('rev-parse','HEAD~9900')
     $oids['logcompiled'] = [int]$Compile.IsPresent
+    $repo = New-QueryRepo 'changebench'
+    $data = [Text.StringBuilder]::new()
+    $null = $data.Append("blob`nmark :1`ndata 1`nx`n")
+    $null = $data.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> 1700000001 +0000`ndata 4`nbase`n")
+    $null = $data.Append("M 100644 inline deleted`ndata 3`nold`nM 100644 :1 edit`n`n")
+    $null = $data.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> 1700000002 +0000`ndata 4`nedit`n")
+    $null = $data.Append("D deleted`nM 100644 :1 added`nM 100644 inline edit`ndata 5`nafter`n`n")
+    $null = $data.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> 1700000003 +0000`ndata 4`nbulk`n")
+    for ($i = 0; $i -lt 10000; $i++) {
+        $null = $data.Append(("M 100644 :1 src/{0:D4}.txt`n" -f $i))
+    }
+    Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $data.Append("`n").ToString()
+    $oids['base'] = Invoke-QueryGit @('rev-parse','HEAD~2')
+    $oids['edit'] = Invoke-QueryGit @('rev-parse','HEAD~1')
+    $oids['bulk'] = Invoke-QueryGit @('rev-parse','HEAD')
     if ($Compile) { Build-QueryModule }
     Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el",'-l',"$PSScriptRoot/git-log-query.el",
                         '-l',"$root/lisp/benchmark-git-log.el")

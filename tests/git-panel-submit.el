@@ -32,14 +32,17 @@
   "先取消再提交，未勾選的 keep 保留在清單，實際版本由外層腳本核對。"
   (tf-panel-with "panel"
     (let ((head traceforge-git--head))
-      (traceforge-git--send)
+      (call-interactively (key-binding (kbd "C-<return>")))
       (traceforge-git--interrupt)
       (tf-panel-wait)
       (should (equal head traceforge-git--head))
       (should (= 1 (traceforge-git-marks-count traceforge-git--marks)))
       (should (equal "修正\n\n#12" (traceforge-git-message-text traceforge-git--draft)))
-      (traceforge-git--send)
+      (execute-kbd-macro [tab])
+      (should (eq (current-buffer) traceforge-git--draft))
+      (execute-kbd-macro [C-return])
       (tf-panel-wait)
+      (select-window (get-buffer-window traceforge-git--buffer))
       (should (car traceforge-git--head))
       (should-not (equal head traceforge-git--head))
       (should (traceforge-git-message-blank-p traceforge-git--draft))
@@ -49,7 +52,7 @@
 (ert-deftest tf-panel-reject ()
   "提交掛鉤拒絕時顯示失敗，保留勾選和草稿。"
   (tf-panel-with "reject"
-    (traceforge-git--send)
+    (execute-kbd-macro [C-return])
     (tf-panel-wait)
     (should (string-search "失敗" traceforge-git--hint))
     (should (= 1 (traceforge-git-marks-count traceforge-git--marks)))
@@ -60,7 +63,7 @@
   "掛鉤核對工作目錄和命令列，確認時間和 PID 後才同意終止。"
   (tf-panel-with "panel-pre"
     (let ((start (floor (float-time))) (marker (expand-file-name ".git/running" tf-gq-root)))
-      (traceforge-git--send)
+      (execute-kbd-macro [C-return])
       (tf-gq-wait (lambda () (or (file-exists-p marker) (not traceforge-git--sending))))
       (let* ((data (with-temp-buffer (insert-file-contents marker)
                                       (mapcar #'string-to-number (split-string (buffer-string)))))

@@ -1096,10 +1096,10 @@
     (tf-git-key "M-0")
     (tf-git-deliver (tf-git-list))
     (should (eq traceforge-git--buffer (current-buffer)))
-    (should (eq #'ignore (key-binding (kbd "C-<return>"))))
+    (should (eq #'traceforge-git--commit (key-binding (kbd "C-<return>"))))
     (tf-git-key "<tab>")
     (should (derived-mode-p 'traceforge-git-message-mode))
-    (should (eq #'ignore (key-binding (kbd "C-<return>"))))
+    (should (eq #'traceforge-git--commit (key-binding (kbd "C-<return>"))))
     (let ((draft (current-buffer)))
       (redisplay t)
       (should (< 0 (window-header-line-height) (frame-char-height)))
@@ -1946,14 +1946,255 @@
           (with-current-buffer old (set-buffer-modified-p nil))
           (kill-buffer old))))))
 
-(ert-deftest tf-git-send-no-entry ()
-  "目前不開放鍵位或動作。"
+(defconst tf-git-submit-key "C-<return>")
+(defconst tf-git-output-id "ActivateVersionControlToolWindow")
+
+(defun tf-git-footer ()
+  "即使焦點不在草稿也讀取實際的按鈕列。"
+  (with-current-buffer traceforge-git--draft
+    (format-mode-line mode-line-format nil (get-buffer-window (current-buffer)))))
+
+(defun tf-git-command (label &optional header)
+  "讀取草稿或 HEADER 上 LABEL 的點擊命令。"
+  (let* ((line (if header (tf-git-heading) (tf-git-footer)))
+         (start (string-search label line))
+         (map (and start (get-text-property start 'keymap line))))
+    (should start)
+    (when map (lookup-key map (if header [header-line mouse-1] [mode-line mouse-1])))))
+
+(ert-deftest tf-git-ui-keys ()
+  "兩處 Ctrl+Enter 都只送出一次，進行中重按不能取消。"
+  (dolist (area '(list draft))
+    (tf-git-ready
+      (when (eq area 'draft) (tf-git-key "<tab>"))
+      (let ((origin (selected-window)))
+        (tf-git-key tf-git-submit-key)
+        (should tf-git-reply)
+        (should-error (tf-git-key tf-git-submit-key) :type 'user-error)
+        (should-not tf-git-stops)
+        (should (= 1 tf-git-saves))
+        (funcall tf-git-reply (list :outcome 'committed :head tf-git-head :rows nil))
+        (should (eq origin (selected-window)))
+        (should (traceforge-git-message-blank-p draft))))))
+
+(ert-deftest tf-git-ui-button ()
+  "在其他窗格點按鈕可送出，連點與過期按鈕不應中止工作。"
   (tf-git-ready
-    (should-not (commandp 'traceforge-git--send))
-    (should-not (commandp 'traceforge-git--interrupt))
-    (dolist (buf (list traceforge-git--buffer draft))
-      (with-current-buffer buf (should (eq (key-binding (kbd "C-<return>")) 'ignore))))
-    (should-not tf-git-reply)))
+    (let* ((footer (tf-git-footer))
+           (pos (string-search "Commit" footer))
+           (map (get-text-property pos 'keymap footer))
+           (start (tf-git-command "Commit")))
+      (should (string-search "Ctrl+Enter" (get-text-property pos 'help-echo footer)))
+      (should (eq (lookup-key map [mode-line double-mouse-1]) #'ignore))
+      (traceforge-workbench-focus)
+      (should-not (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit))
+      (call-interactively start)
+      (should tf-git-reply)
+      (should-error (call-interactively start) :type 'user-error)
+      (should (= 1 tf-git-saves))
+      (call-interactively (lookup-key (get-text-property (string-search "Cancel" (tf-git-footer)) 'keymap (tf-git-footer))
+                                      [mode-line double-mouse-1]))
+      (should-not tf-git-stops)
+      (let ((cancel (tf-git-command "Cancel")))
+        (funcall tf-git-reply '(:outcome failed))
+        (should (string-search "目前沒有提交" (error-message-string
+                                                (should-error (call-interactively cancel) :type 'user-error))))
+        (should (= 1 tf-git-saves)))
+      (should (tf-git-command "Commit")))))
+
+(ert-deftest tf-git-ui-progress ()
+  "取消按下時重新確認階段，標頭同樣可中止，重查與儲存時停用按鈕。"
+  (tf-git-ready
+    (cl-letf (((symbol-function 'traceforge-editing-save-all)
+               (lambda () (should-not (tf-git-command "Commit"))
+                 (should-not (tf-git-command "儲存中" t)))))
+      (tf-git-key tf-git-submit-key))
+    (let ((request traceforge-git--sending))
+      (call-interactively (tf-git-command "核對變更中" t))
+      (should (eq (pop tf-git-stops) 'cancel))
+      (let ((cancel (tf-git-command "Cancel")))
+        (setq tf-git-phase 'commit)
+        (call-interactively cancel)
+        (should tf-git-confirm)
+        (funcall tf-git-confirm nil)
+        (should-not tf-git-stops))
+      (traceforge-git--progress request)
+      (should (tf-git-command "Terminate…"))
+      (call-interactively (tf-git-command "提交中" t))
+      (funcall tf-git-confirm t)
+      (should (equal tf-git-stops '(terminate)))
+      (setq tf-git-phase 'recheck)
+      (traceforge-git--progress request)
+      (should-not (tf-git-command "Commit"))
+      (should-not (tf-git-command "重查變更中" t))
+      (funcall tf-git-reply '(:outcome failed)))))
+
+(ert-deftest tf-git-ui-refuse ()
+  "沒有勾選、訊息空白或撤權時按鈕仍說明原因，不啟動儲存。"
+  (tf-git-ready
+    (traceforge-git--mark)
+    (should (string-search "勾選" (error-message-string
+                                    (should-error (call-interactively (tf-git-command "Commit"))))))
+    (traceforge-git--mark)
+    (with-current-buffer draft (erase-buffer))
+    (should (string-search "訊息" (error-message-string
+                                    (should-error (call-interactively (tf-git-command "Commit"))))))
+    (setq tf-git-token nil)
+    (run-hooks 'traceforge-trust-ui-session-hook)
+    (should (string-search "信任" (error-message-string
+                                    (should-error (tf-git-key tf-git-submit-key)))))
+    (should (zerop tf-git-saves))))
+
+(ert-deftest tf-git-ui-hidden ()
+  "沒有可見的訊息欄時不能送出已還原的草稿。恢復空間後重新開啟。"
+  (tf-git-ready
+    (traceforge-git-toggle)
+    (cl-letf (((symbol-function 'traceforge-workbench--split-left) (lambda (_) nil)))
+      (traceforge-git-toggle)
+      (should-not (get-buffer-window draft))
+      (should-error (tf-git-key tf-git-submit-key) :type 'user-error)
+      (should-not tf-git-reply))
+    (traceforge-git-show)
+    (should (get-buffer-window draft))
+    (tf-git-key tf-git-submit-key)
+    (funcall tf-git-reply '(:outcome cancelled))))
+
+(ert-deftest tf-git-ui-detached ()
+  "另存或變更草稿模式時不留可用的提交按鈕。"
+  (dolist (action '(file mode))
+    (tf-git-ready
+      (let ((button (tf-git-command "Commit")))
+        (tf-git-key "<tab>")
+        (if (eq action 'file) (setq buffer-file-name path) (fundamental-mode))
+        (should-not (string-search "Show Output" (tf-git-footer)))
+        (when (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit)
+          (should-error (tf-git-key tf-git-submit-key) :type 'user-error))
+        (should-error (call-interactively button) :type 'user-error)
+        (traceforge-git--focus-list)
+        (should-error (tf-git-key tf-git-submit-key) :type 'user-error)
+        (should (zerop tf-git-saves))))))
+
+(ert-deftest tf-git-ui-output ()
+  "底部 Git 可先開空輸出，按 Esc 回編輯區。提交結果更新同一窗格且不移走焦點。"
+  (tf-git-ready
+    (should (equal tf-git-output-id (cdr (assoc "Git" (traceforge-workbench-tools)))))
+    (tf-git-key "M-9")
+    (let ((out (current-buffer)))
+      (should buffer-read-only)
+      (should (string-search "尚無提交輸出" (buffer-string)))
+      (should-not (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit))
+      (tf-git-key "<escape>")
+      (should (eq (selected-window) (traceforge-workbench-editor-window)))
+      (should (get-buffer-window out))
+      (call-interactively (tf-git-command "Show Output"))
+      (should (eq out (current-buffer)))
+      (tf-git-key "M-9")
+      (should-not (get-buffer-window out))
+      (call-interactively (tf-git-command "Show Output"))
+      (let ((window (selected-window)))
+        (tf-git-key "C-k")
+        (tf-git-key tf-git-submit-key)
+        (funcall tf-git-reply '(:outcome failed :output "掛鉤拒絕"))
+        (should (eq (current-buffer) draft))
+        (should (eq window (get-buffer-window out)))
+        (with-current-buffer out
+          (should buffer-read-only)
+          (should (string-search "掛鉤拒絕" (buffer-string)))))
+      (traceforge-git-mode -1)
+      (should-not (buffer-live-p out))
+      (should-not (assoc tf-git-output-id (traceforge-actions-catalog)))
+      (should-not (assoc "Git" (traceforge-workbench-tools))))))
+
+(ert-deftest tf-git-ui-hotkeys ()
+  "實際 Git 讓出前綴，草稿尊重個人編輯區設定，清單保持局部鍵。"
+  (tf-git-ready
+    (traceforge-actions-register "EditorTest" #'end-of-buffer '(:context editor))
+    (unwind-protect
+        (progn
+          (traceforge-actions-restore
+           ["舊方案" [["舊方案" [] [["ActivateCommitToolWindow" "M-9 C-y"] ["EditorTest" "C-<return>"]]]]])
+          (should-not (traceforge-actions-keys tf-git-output-id))
+          (should (eq (key-binding (kbd "M-9 C-y")) #'traceforge-git-toggle))
+          (should (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit))
+          (tf-git-key "<tab>")
+          (should (eq (key-binding (kbd tf-git-submit-key)) #'end-of-buffer))
+          (traceforge-actions-reset tf-git-id)
+          (tf-git-key "M-9")
+          (should (eq traceforge-git--output (current-buffer)))
+          (should-not tf-git-reply))
+      (traceforge-actions-unregister "EditorTest"))))
+
+(ert-deftest tf-git-ui-diff ()
+  "差異檢視沒有提交快捷鍵。"
+  (tf-gi
+    (tf-gi-preview)
+    (should-not (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit))))
+
+(ert-deftest tf-git-ui-quiet ()
+  "提交期間略過一般儲存訊息，避免長路徑撐高底部訊息區，保留錯誤和詢問。"
+  (tf-git-ready
+    (let ((save-silently nil) (inhibit-message nil) saved)
+      (cl-letf (((symbol-function 'traceforge-editing-save-all)
+                 (lambda () (setq saved (and save-silently (not inhibit-message))))))
+        (call-interactively (tf-git-command "Commit")))
+      (should saved)
+      (should-not save-silently)
+      (funcall tf-git-reply '(:outcome cancelled)))))
+
+(ert-deftest tf-git-ui-narrow ()
+  "窄窗格以帶提示的圖示代替被截斷的輸出連結，保留終止按鈕。"
+  (tf-git-ready
+    (traceforge-git--send)
+    (setq tf-git-phase 'commit)
+    (traceforge-git--progress traceforge-git--sending)
+    (let ((window (get-buffer-window draft)) (window-resize-pixelwise t))
+      (window-resize window (- (* 17 (frame-char-width)) (window-pixel-width window)) t nil t)
+      (redisplay t)
+      (let* ((line (tf-git-footer))
+             (icon (string-search "\ue8ab" line)))
+        (should (tf-git-command "Terminate…"))
+        (should-not (string-search "Show Output" line))
+        (should icon)
+        (should (string-search "Show Output" (get-text-property icon 'help-echo line)))
+        (should (tf-git-command "\ue8ab"))))
+    (funcall tf-git-reply '(:outcome failed))))
+
+(ert-deftest tf-git-ui-small ()
+  "四行高的訊息欄仍能閱讀兩行訊息並顯示按鈕。"
+  (tf-git-ready
+    (let* ((window (get-buffer-window draft))
+           (window-resize-pixelwise t)
+           (height (* 4 (frame-char-height)))
+           (delta (- height (window-pixel-height window))))
+      (window-resize window delta nil nil t)
+      (redisplay t)
+      (should (>= (window-body-height window t) (* 2 (frame-char-height))))
+      (should (tf-git-command "Commit"))
+      (should (tf-git-command "Show Output"))
+      (with-current-buffer draft (should (pos-visible-in-window-p (point-max) window))))))
+
+(ert-deftest tf-git-ui-disable ()
+  "停用並重新啟用後，先前的按鈕不可提交新工作階段。"
+  (tf-git-ready
+    (let ((before (tf-git-command "Commit")))
+      (traceforge-git-mode -1)
+      (traceforge-git-mode 1)
+      (tf-git-start)
+      (traceforge-git--mark)
+      (should-error (call-interactively before) :type 'user-error)
+      (should (zerop tf-git-saves)))))
+
+(ert-deftest tf-git-ui-rollback ()
+  "登記底部工具失敗時移除本次建立的動作與 Commit。"
+  (tf-git
+    (traceforge-git-mode -1)
+    (cl-letf (((symbol-function 'traceforge-workbench-register-bottom)
+               (lambda (&rest _) (user-error "無法登記底部工具"))))
+      (should-error (traceforge-git-mode 1) :type 'user-error))
+    (should-not (assoc "Commit" (traceforge-workbench-tools)))
+    (should-not (assoc "Git" (traceforge-workbench-tools)))
+    (should-not (assoc tf-git-id (traceforge-actions-catalog)))
+    (should-not (assoc tf-git-output-id (traceforge-actions-catalog)))))
 
 (defun tf-git-run ()
   "在隔離的原生工作台驗證 Commit。"

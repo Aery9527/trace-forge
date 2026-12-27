@@ -74,11 +74,14 @@
 
 (defun traceforge-test-git ()
   "記錄 Commit 的啟動狀態，只在指定案例實際切入工具窗。"
-  (let* ((id "ActivateCommitToolWindow")
+  (let* ((id "ActivateCommitToolWindow") (git "ActivateVersionControlToolWindow")
          (mode (bound-and-true-p traceforge-git-mode))
          (scenario (getenv "TF_GIT_CASE"))
          (custom (equal scenario "custom"))
          (before (list :mode mode :entry (equal id (cdr (assoc "Commit" (traceforge-workbench-tools))))
+                       :output (equal git (cdr (assoc "Git" (traceforge-workbench-tools))))
+                       :alt9 (traceforge-test-action-key git "M-9")
+                       :git-action (and (assoc git traceforge-actions--registry) t)
                        :action (and (assoc id traceforge-actions--registry) t)
                        :refresh (and (assoc "Refresh" traceforge-actions--registry) t)
                        :source (and mode (symbol-file 'traceforge-git-toggle 'defun))
@@ -87,6 +90,7 @@
                        :custom (traceforge-test-action-key id "C-k C-y")
                        :late (not (or (featurep 'traceforge-run-console)
                                       (featurep 'traceforge-git-message)
+                                      (featurep 'traceforge-git-submit)
                                       (bound-and-true-p traceforge-git-query--current)
                                       (bound-and-true-p traceforge-git--buffer))))))
     (if (or (not mode) (not (member scenario '("preview" "custom" "missing" "console" "first" "second"))))
@@ -101,6 +105,10 @@
             (append before
                     (list :panel (eq major-mode 'traceforge-git-list-mode)
                           :draft (symbol-file 'traceforge-git-message-create 'defun)
+                          :submit (and (eq (key-binding [C-return]) #'traceforge-git--commit)
+                                       (with-current-buffer traceforge-git--draft
+                                         (eq (key-binding [C-return]) #'traceforge-git--commit))
+                                       (not (featurep 'traceforge-git-submit)))
                           :key (traceforge-test-action-key "Refresh" (if custom "C-k C-u" "C-<f5>"))
                           :old (traceforge-test-action-key "Refresh" "C-<f5>")
                           :console (featurep 'traceforge-run-console)

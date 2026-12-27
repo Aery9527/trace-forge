@@ -408,17 +408,18 @@ Test-LaunchCase '編輯區和專案目錄採用不同快捷鍵' {
     }
 }
 $settings = Join-Path $local 'TraceForge/settings.json'
-# 啟動時只登記 Commit。需要查詢時才載入共用的主控台。
+# 啟動時登記 Commit 與 Git。需要查詢時才載入共用的主控台。
 function Assert-CommitEntry($View, [switch]$Custom) {
     $state = $View.git
     if (!$state.mode -or !$state.entry -or !$state.action -or !$state.refresh -or !$state.late -or
+        !$state.output -or !$state.alt9 -or !$state.'git-action' -or
         !$View.run.keys -or [bool]$state.default -eq [bool]$Custom -or [bool]$state.custom -ne [bool]$Custom) {
         throw "Commit 入口、載入時機或編輯區按鍵不符 $state"
     }
     Assert-SamePath $state.source (Join-Path $temp 'lisp/traceforge-git.el')
     Assert-SamePath $state.query (Join-Path $temp 'lisp/traceforge-git-query.el')
     if ($script:gitCase) { Assert-SamePath $state.draft (Join-Path $temp 'lisp/traceforge-git-message.el') }
-    if ($script:gitCase -and (!$state.panel -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
+    if ($script:gitCase -and (!$state.panel -or !$state.submit -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
         throw "Commit 切換或按鍵不符 $state"
     }
 }
@@ -486,6 +487,7 @@ Test-LaunchCase 'Git 模組缺失或載入中止不留下入口，不阻斷其�
                 if ($body) { [IO.File]::WriteAllText($file, $body) }
                 $view = Read-LaunchWindow $fromFile
                 if ($view.git.mode -or $view.git.action -or $view.git.refresh -or $view.git.entry -or
+                    $view.git.output -or $view.git.'git-action' -or
                     !$view.settings -or !$view.run.keys -or !$view.terminal.entry -or $view.core.log -notmatch 'Commit') {
                     throw "Git 載入失敗未隔離 $module $($view.git)"
                 }

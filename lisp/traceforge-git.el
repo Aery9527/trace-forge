@@ -60,6 +60,7 @@
 (defvar traceforge-git--budget 0.012 "每批清單的目標處理秒數。")
 
 (defconst traceforge-git--id "ActivateCommitToolWindow")
+(defconst traceforge-git--output-id "ActivateVersionControlToolWindow")
 (defconst traceforge-git--refresh "Refresh")
 (defconst traceforge-git--trust "專案未受信任或含安全預覽目錄，無法顯示變更。")
 (defvar traceforge-git--installed nil "本次模式已登記的動作。")
@@ -707,7 +708,8 @@
   (unless traceforge-git--head (user-error "請先重新整理變更清單"))
   (unless (and traceforge-git--marks (> (traceforge-git-marks-count traceforge-git--marks) 0))
     (user-error "請先勾選要提交的變更"))
-  (unless (buffer-live-p traceforge-git--draft) (user-error "請先開啟提交訊息欄"))
+  (unless (and (traceforge-git--draft-p traceforge-git--draft) (get-buffer-window traceforge-git--draft))
+    (user-error "請放大視窗並重新開啟 Commit，確認提交訊息"))
   (let ((text (traceforge-git-message-text traceforge-git--draft)))
     (when (traceforge-git-message-blank-text-p text) (user-error "請填寫提交訊息"))
     (list text traceforge-git--draft traceforge-git--head traceforge-git-directory
@@ -791,8 +793,7 @@
       (pcase (traceforge-git--phase request)
         ('commit (traceforge-git-submit-terminate job))
         ((or 'status 'inspect 'trial 'diagnose) (traceforge-git-submit-cancel job)))))
-  (when (traceforge-git--owns-output-p) (kill-buffer traceforge-git--output))
-  (setq traceforge-git--output nil traceforge-git--unknown nil))
+  (setq traceforge-git--unknown nil))
 
 (defun traceforge-git--summary (result)
   "組成 RESULT 的單行結果，不含草稿與 Git 輸出。"
@@ -806,14 +807,33 @@
      (rx (or cntrl (in "\u2028\u2029"))) " "
      (cond ((not reason) label) ((string-prefix-p label reason) reason) (t (concat label "。" reason))))))
 
-(defun traceforge-git--record (result summary)
-  "只在專用緩衝區保留 SUMMARY 與本次 RESULT 的輸出。"
+(defun traceforge-git--ensure-output ()
+  "準備 Git 工具窗的內容，已另存的文件不再使用。"
   (unless (traceforge-git--owns-output-p)
     (setq traceforge-git--output (generate-new-buffer "*TraceForge Commit Output*"))
     (with-current-buffer traceforge-git--output
+      (insert "尚無提交輸出")
+      (goto-char (point-min))
       (special-mode)
-      (buffer-disable-undo)))
-  (with-current-buffer traceforge-git--output
+      (buffer-disable-undo)
+      (setq-local header-line-format "  Git    Commit Output" truncate-lines nil)
+      (use-local-map (copy-keymap (current-local-map)))
+      (local-set-key [escape] #'traceforge-workbench-focus)))
+  traceforge-git--output)
+
+(defun traceforge-git--toggle-output ()
+  "切換底部 Git 工具窗。"
+  (interactive)
+  (traceforge-workbench-toggle-bottom traceforge-git--output-id (traceforge-git--ensure-output)))
+
+(defun traceforge-git--show-output ()
+  "由訊息欄開啟或聚焦最近的提交輸出。"
+  (interactive)
+  (traceforge-workbench-show-bottom traceforge-git--output-id (traceforge-git--ensure-output)))
+
+(defun traceforge-git--record (result summary)
+  "只在專用緩衝區保留 SUMMARY 與本次 RESULT 的輸出。"
+  (with-current-buffer (traceforge-git--ensure-output)
     (let ((inhibit-read-only t))
       (widen)
       (erase-buffer)
@@ -826,9 +846,7 @@
 (defun traceforge-git--clear-sent (request)
   "只清除與 REQUEST 相同、仍由本工具管理的草稿。"
   (let ((draft (traceforge-git-submission-draft request)))
-    (when (and (eq draft traceforge-git--draft) (buffer-live-p draft)
-               (not (buffer-file-name draft))
-               (eq (buffer-local-value 'major-mode draft) 'traceforge-git-message-mode)
+    (when (and (traceforge-git--draft-p draft)
                (equal (traceforge-git-message-text draft) (traceforge-git-submission-text request)))
       (let ((inhibit-read-only t)) (traceforge-git-message-clear draft))
       (traceforge-git-message-save draft))))
@@ -875,7 +893,8 @@
         (progn
           (with-current-buffer draft (setq buffer-read-only t))
           (traceforge-git--progress request)
-          (traceforge-editing-save-all)
+          ;; 長路徑的儲存訊息會撐高回應區，讓第二次點擊落到訊息紀錄。
+          (let ((save-silently t)) (traceforge-editing-save-all))
           (unless (and (eq request traceforge-git--sending) (equal inputs (traceforge-git--inputs)))
             (user-error "提交內容已改變，請重新確認"))
           (setf (traceforge-git-submission-timer request)
@@ -899,6 +918,79 @@
          (setq traceforge-git--unknown nil)
          (traceforge-git--send))))))
 
+(defun traceforge-git--draft-p (buffer)
+  "BUFFER 必須仍為本工作階段的提交訊息欄。"
+  (and (eq buffer traceforge-git--draft) (buffer-live-p buffer)
+       (not (buffer-file-name buffer))
+       (eq (buffer-local-value 'major-mode buffer) 'traceforge-git-message-mode)))
+
+(defun traceforge-git--commit ()
+  "只在 Commit 清單或原草稿中送出本機提交。"
+  (interactive)
+  (unless (or (eq (current-buffer) traceforge-git--buffer)
+              (traceforge-git--draft-p (current-buffer)))
+    (user-error "請從 Commit 清單或提交訊息欄送出"))
+  (traceforge-git--send))
+
+(defun traceforge-git--control (text command hint)
+  "建立有 HINT 的 TEXT，只有 COMMAND 可以在該按鈕上執行。"
+  (if (not command) (propertize text 'face 'shadow)
+    (let ((map (define-keymap "<mouse-1>" command "<down-mouse-1>" #'ignore
+                              "<drag-mouse-1>" #'ignore "<double-mouse-1>" #'ignore
+                              "<double-down-mouse-1>" #'ignore "<triple-mouse-1>" #'ignore)))
+      (propertize text 'keymap (define-keymap "<mode-line>" map "<header-line>" map)
+                  'mouse-face 'highlight 'pointer 'hand 'help-echo hint))))
+
+(defun traceforge-git--stop-button (request)
+  "只允許對建立按鈕時的 REQUEST 操作。"
+  (when (memq (traceforge-git--phase request) '(status inspect trial diagnose commit))
+    (lambda ()
+      (interactive)
+      (unless (eq request traceforge-git--sending) (user-error "目前沒有提交可中止"))
+      (traceforge-git--interrupt))))
+
+(defun traceforge-git--progress-label ()
+  "將進度放在標頭最前面，訊息欄不可見時仍可中止。"
+  (when-let* ((request traceforge-git--sending))
+    (traceforge-git--control
+     (concat (traceforge-git-submission-progress request) "… ")
+     (traceforge-git--stop-button request) "取消或終止提交")))
+
+(defun traceforge-git--primary (draft)
+  "產生 DRAFT 下方的提交按鈕。固定送出或中止用途，避免舊事件誤觸。"
+  (let* ((request traceforge-git--sending)
+         (stop (and request (traceforge-git--stop-button request)))
+         (label (cond ((not stop) "Commit")
+                      ((eq (traceforge-git--phase request) 'commit) "Terminate…")
+                      (t "Cancel")))
+         (start (lambda ()
+                  (interactive)
+                  (unless (traceforge-git--draft-p draft) (user-error "提交訊息欄已失效"))
+                  (with-current-buffer draft (traceforge-git--commit))))
+         (button (traceforge-git--control
+                  (concat "   " label "   ") (if request stop start)
+                  (if request "取消或終止提交" "Commit (Ctrl+Enter)")))
+         (dark (equal (plist-get (traceforge-appearance-current) :theme) "Islands Dark"))
+         (color (if dark "#3574f0" "#315fcd")))
+    (add-face-text-property 0 (length button)
+                            (if request 'traceforge-workbench-chrome
+                              (list :foreground "#ffffff" :background color
+                                    :box (list :line-width 3 :color color)
+                                    :family "Segoe UI" :height 98))
+                            t button)
+    button))
+
+(defun traceforge-git--footer ()
+  "在原草稿的底部顯示操作，另存後不再顯示。"
+  (when (traceforge-git--draft-p (current-buffer))
+    (let* ((window (get-buffer-window (current-buffer)))
+           (compact (and window (< (window-body-width window) 26)))
+           (output (if compact (propertize "\ue8ab" 'face 'traceforge-workbench-symbol)
+                     (propertize "Show Output" 'face 'traceforge-workbench-chrome))))
+      (concat " " (traceforge-git--primary (current-buffer)) (if compact " " "   ")
+              (traceforge-git--control output #'traceforge-git--show-output
+                                       "Show Output · 查看最近一次提交輸出")))))
+
 (defconst traceforge-git--button
   (propertize "  \ue72c  " 'face 'traceforge-workbench-symbol 'mouse-face 'highlight
               'help-echo "Refresh"
@@ -909,7 +1001,7 @@
   (define-keymap
     "<escape>" #'traceforge-workbench-focus
     "<tab>" #'traceforge-git--focus-draft "TAB" #'traceforge-git--focus-draft
-    "C-<return>" #'ignore
+    "C-<return>" #'traceforge-git--commit
     "SPC" #'traceforge-git--mark
     "q" #'ignore "<down-mouse-1>" #'ignore
     "<mouse-1>" #'traceforge-git--click "<double-mouse-1>" #'traceforge-git--click
@@ -927,9 +1019,7 @@
   (setq-local truncate-lines t cursor-type nil mode-line-format nil
               bidi-paragraph-direction 'left-to-right
               default-directory traceforge-git--root
-              header-line-format (list '(:eval (when traceforge-git--sending
-                                                 (concat (traceforge-git-submission-progress traceforge-git--sending)
-                                                         "… ")))
+              header-line-format (list '(:eval (traceforge-git--progress-label))
                                        traceforge-git--button "Local Changes"
                                        '(:eval (when traceforge-git--pending "    Updating…"))
                                        '(:eval (and traceforge-git--hint (list traceforge-git--hint)))
@@ -986,7 +1076,8 @@
             (use-local-map (copy-keymap (current-local-map)))
             (local-set-key [backtab] #'traceforge-git--focus-list)
             (local-set-key [escape] #'traceforge-workbench-focus)
-            (local-set-key (kbd "C-<return>") #'ignore)
+            (local-set-key (kbd "C-<return>") #'traceforge-git--commit)
+            (setq-local mode-line-format '((:eval (traceforge-git--footer))))
             (add-hook 'kill-buffer-query-functions #'traceforge-git--keep-draft nil t)))
       ((error quit)
        (setq traceforge-git--draft nil)
@@ -1060,6 +1151,8 @@
 (defun traceforge-git--disable ()
   "只撤回本次登記和建立的資源。"
   (traceforge-git--withdraw)
+  (when (member traceforge-git--output-id traceforge-git--installed)
+    (traceforge-workbench-unregister-bottom traceforge-git--output-id))
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (remove-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
   (remove-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)
@@ -1076,18 +1169,21 @@
       (kill-buffer)))
   (traceforge-git--release-draft)
   (mapc #'traceforge-actions-unregister traceforge-git--installed)
-  (setq traceforge-git--installed nil traceforge-git--root nil
+  (when (traceforge-git--owns-output-p) (kill-buffer traceforge-git--output))
+  (setq traceforge-git--installed nil traceforge-git--root nil traceforge-git--output nil
         traceforge-git--head nil traceforge-git--last-head nil traceforge-git--branch nil
         traceforge-git--buffer nil traceforge-git--token nil traceforge-git--marks nil))
 
 (defun traceforge-git--enable ()
-  "依序登記動作及左側入口。"
+  "依序登記動作、左側 Commit 和底部 Git 入口。"
   (setq traceforge-git--root (traceforge-workbench-root))
   (unless (and traceforge-git--root (stringp traceforge-git-directory)
                (file-name-absolute-p traceforge-git-directory))
     (user-error "請先啟動工作台並設定 Git 模組來源目錄"))
   (traceforge-actions-register traceforge-git--id #'traceforge-git-toggle '(:keys ("M-0")))
   (push traceforge-git--id traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--output-id #'traceforge-git--toggle-output '(:keys ("M-9")))
+  (push traceforge-git--output-id traceforge-git--installed)
   (traceforge-actions-register "CheckinProject" #'traceforge-git-show '(:keys ("C-k")))
   (push "CheckinProject" traceforge-git--installed)
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh
@@ -1101,6 +1197,7 @@
     (push id traceforge-git--installed))
   (add-hook 'traceforge-git-diff-mode-hook #'traceforge-git--bind-source)
   (traceforge-workbench-register-left traceforge-git--id "Commit" "\ue73e")
+  (traceforge-workbench-register-bottom traceforge-git--output-id "Git" "\ue8ab")
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (add-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
   (add-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)

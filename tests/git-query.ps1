@@ -11,6 +11,7 @@ param(
     [switch]$LogBenchmark,
     [switch]$LogWindowBenchmark,
     [switch]$LogBranchBenchmark,
+    [switch]$InspectorBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -20,8 +21,8 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
-if ($LogBranchBenchmark) { $LogWindowBenchmark = $true }
+if (([int]$InspectorBenchmark.IsPresent + [int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($LogBranchBenchmark -or $InspectorBenchmark) { $LogWindowBenchmark = $true }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($LogWindowBenchmark -or $BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
@@ -30,7 +31,9 @@ $cachedMix = $MixedBenchmark -and $Compile
 if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測可指定編譯快取' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
-foreach ($tool in $Git,$emacs,$Python) {
+$tools = @($Git,$emacs)
+if (!$InspectorBenchmark) { $tools += $Python }
+foreach ($tool in $tools) {
     if (![IO.Path]::IsPathFullyQualified($tool) -or ![IO.File]::Exists($tool)) {
         throw "找不到測試工具 $tool"
     }
@@ -177,6 +180,29 @@ function New-LogBenchmarkRepo {
     Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $inputData.ToString()
     if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
     return $repo
+}
+
+if ($InspectorBenchmark) {
+    $repo = New-QueryRepo 'inspector'
+    $data = [Text.StringBuilder]::new()
+    for ($i = 0; $i -le 21; $i++) {
+        $stamp = 1700000000 + $i
+        $mark = $i + 1
+        $text = "v$i"
+        $null = $data.Append("blob`nmark :$mark`ndata $($text.Length)`n$text`n")
+        $null = $data.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 7`nmessage`n")
+        for ($n = 1; $n -le 200; $n++) { $null = $data.Append("M 100644 :$mark file$n.txt`n") }
+        $null = $data.Append("`n")
+    }
+    Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $data.ToString()
+    $ids = (Invoke-QueryGit @('rev-list','HEAD')) -split '\r?\n'
+    if ($ids.Count -ne 22) { throw '提交筆數有誤' }
+    $oids = @{ inspector = $ids -join ',' }
+    Initialize-QueryWorkbench
+    [IO.File]::Copy("$root/lisp/benchmark-git-inspector.el","$lib/benchmark-git-inspector.el")
+    Invoke-QueryEmacs @('-l',"$lab/scripts/bootstrap.el",'-l',"$lib/benchmark-git-inspector.el")
+    if (![IO.File]::Exists("$lab/result.log")) { throw '缺少提交檢視量測結果' }
+    return
 }
 
 if ($LogWindowBenchmark) {

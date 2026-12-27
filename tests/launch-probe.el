@@ -86,6 +86,7 @@
                        :default (traceforge-test-action-key id "M-0")
                        :custom (traceforge-test-action-key id "C-k C-y")
                        :late (not (or (featurep 'traceforge-run-console)
+                                      (featurep 'traceforge-git-message)
                                       (bound-and-true-p traceforge-git-query--current)
                                       (bound-and-true-p traceforge-git--buffer))))))
     (if (or (not mode) (not (member scenario '("preview" "custom" "missing" "console" "first" "second"))))
@@ -99,6 +100,7 @@
               (traceforge-run--load 'traceforge-run-console 'traceforge-run-console-live-p))
             (append before
                     (list :panel (eq major-mode 'traceforge-git-list-mode)
+                          :draft (symbol-file 'traceforge-git-message-create 'defun)
                           :key (traceforge-test-action-key "Refresh" (if custom "C-k C-u" "C-<f5>"))
                           :old (traceforge-test-action-key "Refresh" "C-<f5>")
                           :console (featurep 'traceforge-run-console)

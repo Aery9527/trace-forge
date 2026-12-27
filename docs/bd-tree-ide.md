@@ -86,6 +86,7 @@
     - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更及差異所需的原始版本。
     - [Git 差異檢視](../lisp/sd-leaf-git-diff.md): 在唯讀雙欄預覽對齊文字、同步捲動與巡覽差異區塊。
     - [Git 勾選](../lisp/sd-leaf-git-marks.md): 判斷可勾選的檔案，依路徑與變更種類保留勾選。
+    - [Git 提交訊息](../lisp/sd-leaf-git-message.md): 在 Commit 清單下方編輯本次草稿。
     - [Git 提交內容](../lisp/sd-leaf-git-content.md): 依最新清單核對勾選，整理字面路徑與提交訊息。
     - [Git 提交命令](../lisp/sd-leaf-git-command.md): 準備提交各階段的命令，核對操作路徑與試跑結果。
     - [Git 提交流程](../lisp/sd-leaf-git-submit.md): 核對確認過的變更、執行本機提交並重查結果。
@@ -284,13 +285,13 @@ flowchart TB
 
 ## Git 勾選與提交目標
 
-本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 在 `META-INF/plugin.xml` 將 `CheckinProject` 綁定 Ctrl+K。IDEA 與 GoLand 的 Windows copy 沒有覆寫它。Ctrl+K 用於開啟或聚焦 Commit，Alt+0 仍可收合。焦點與滑鼠操作待並排驗收。
+本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 在 `META-INF/plugin.xml` 將 `CheckinProject` 綁定 Ctrl+K。IDEA 與 GoLand 的 Windows copy 沒有覆寫它。非模態提交流程從 `CommonCheckinProjectAction` 進入 `CheckinActionUtil.performCheckInAfterUpdate`。有對應的提交處理器時，由 `ChangesViewCommitWorkflowHandler.activate` 進入 `ChangesViewCommitPanel.activate`。啟用回呼內的 `CommitMessage.requestFocusInMessage` 要求聚焦訊息欄並全選。依此讓 Ctrl+K 聚焦並全選草稿，Alt+0 仍可收合。焦點、全選後的游標位置、Tab 與滑鼠操作待並排驗收。
 
 本機四款產品的 Windows 預設提交鍵為 Ctrl+Enter。靜態核對 `CommitActionsPanel` 及其預設提交動作，快捷鍵由 `ChangesViewCommitPanel` 登記在工具窗的根元件，涵蓋變更清單與提交區。左側上下分割時清單在上、提交區在下。按鍵是否生效仍取決於動作和按鈕狀態，實際焦點及按鍵優先順序尚未並排驗收。
 
 - 勾選與目前反白列各自獨立。按空白鍵或點核取方塊切換檔案或整組。初次全部不勾。更新保留相同路徑、原名及變更種類的勾選。勾選本身不寫入 Git。
 - 提交時只取勾選路徑的磁碟版本，更名包含新舊名稱。未勾選的暫存內容必須保留。送出前須重新核對專案信任、根目錄、變更與路徑範圍。例如暫存刪除後同名檔案又出現，或刪除 `a` 後暫存 `a/x`，須攔下並說明原因。不得以未核對的路徑直接執行提交。
-- 本機提交流程已實作，提交訊息區、畫面送出及未追蹤檔案的加入另行實作。首版不推送、不改寫歷史。
+- 本機提交流程已實作，畫面送出及未追蹤檔案的加入另行實作。首版不推送、不改寫歷史。
 
 ## Java 測試執行目標
 

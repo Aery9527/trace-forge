@@ -60,7 +60,7 @@ function Initialize-LaunchFixture {
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
                           'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el',
-                          'traceforge-git-query.el','traceforge-git-marks.el','traceforge-git.el','traceforge-run-console.el') {
+                          'traceforge-git-query.el','traceforge-git-marks.el','traceforge-git-message.el','traceforge-git.el','traceforge-run-console.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     foreach ($module in $lazyModules) {
@@ -417,6 +417,7 @@ function Assert-CommitEntry($View, [switch]$Custom) {
     }
     Assert-SamePath $state.source (Join-Path $temp 'lisp/traceforge-git.el')
     Assert-SamePath $state.query (Join-Path $temp 'lisp/traceforge-git-query.el')
+    if ($script:gitCase) { Assert-SamePath $state.draft (Join-Path $temp 'lisp/traceforge-git-message.el') }
     if ($script:gitCase -and (!$state.panel -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
         throw "Commit 切換或按鍵不符 $state"
     }

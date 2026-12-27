@@ -6,6 +6,9 @@
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
 (require 'traceforge-git-query)
+(require 'traceforge-editing)
+
+(declare-function traceforge-git-message-create "traceforge-git-message" ())
 
 (declare-function traceforge-git-marks-create "traceforge-git-marks" ())
 (declare-function traceforge-git-marks-add "traceforge-git-marks" (marks row before))
@@ -39,6 +42,7 @@
 (defvar traceforge-git--hint nil "比較進度或失敗說明。")
 
 (defvar traceforge-git-directory nil "工作台的 Lisp 來源目錄。")
+(defvar traceforge-git--draft nil "本次工作台的提交訊息草稿。")
 (defvar traceforge-git--buffer nil "本次工作台的變更清單。")
 (defvar traceforge-git--watch nil "等待查詢交付時核對是否已中止的計時器。")
 (defvar traceforge-git--timer nil "下一批待繪製的變更或已交付的檔案比較。")
@@ -299,7 +303,7 @@
 (defun traceforge-git--failure (reason)
   "清除舊預覽並向清單回報 REASON，保留選取。"
   (traceforge-git--close)
-  (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer)
+  (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer traceforge-git--draft)
   (traceforge-git--hint reason)
   (message "%s" reason))
 
@@ -622,6 +626,8 @@
 (defvar traceforge-git-list-mode-map
   (define-keymap
     "<escape>" #'traceforge-workbench-focus
+    "<tab>" #'traceforge-git--focus-draft "TAB" #'traceforge-git--focus-draft
+    "C-<return>" #'ignore
     "SPC" #'traceforge-git--mark
     "q" #'ignore "<down-mouse-1>" #'ignore
     "<mouse-1>" #'traceforge-git--click "<double-mouse-1>" #'traceforge-git--click
@@ -650,15 +656,57 @@
   (jit-lock-register #'traceforge-git--paint-boxes)
   (traceforge-actions-set-tool 'commit))
 
+(defun traceforge-git--focus-list ()
+  "從草稿返回目前的清單。"
+  (interactive)
+  (when-let* ((window (get-buffer-window traceforge-git--buffer)))
+    (select-window window)))
+
+(defun traceforge-git--focus-draft (&optional all)
+  "聚焦草稿。ALL 非空時全選，否則保留原有選取。"
+  (interactive)
+  (let ((window (and (buffer-live-p traceforge-git--draft) (get-buffer-window traceforge-git--draft))))
+    (cond
+     (window
+      (select-window window)
+      (when all
+        (widen)
+        (if (zerop (buffer-size)) (deactivate-mark t)
+          (traceforge-editing-select-all))))
+     ((not all) (user-error "提交訊息欄未顯示，請重新開啟 Commit")))))
+
+(defun traceforge-git--keep-draft ()
+  "保護工具窗管理的草稿本體，允許刪除間接複本。"
+  (not (eq (current-buffer) traceforge-git--draft)))
+
+(defun traceforge-git--ensure-draft ()
+  "首次開啟時載入訊息模組。失敗則保留清單供操作。"
+  (unless (buffer-live-p traceforge-git--draft)
+    (condition-case err
+        (progn
+          (traceforge-git-query-load traceforge-git-directory 'traceforge-git-message 'traceforge-git-message-create)
+          (setq traceforge-git--draft (traceforge-git-message-create))
+          (with-current-buffer traceforge-git--draft
+            (use-local-map (copy-keymap (current-local-map)))
+            (local-set-key [backtab] #'traceforge-git--focus-list)
+            (local-set-key [escape] #'traceforge-workbench-focus)
+            (local-set-key (kbd "C-<return>") #'ignore)
+            (add-hook 'kill-buffer-query-functions #'traceforge-git--keep-draft nil t)))
+      ((error quit)
+       (setq traceforge-git--draft nil)
+       (message "無法顯示提交訊息欄。%s" (error-message-string err))))))
+
 (defun traceforge-git--show-list (toggle)
   "顯示 Commit，TOGGLE 非空時允許收合，首次顯示才提出查詢。"
   (let ((first (not (buffer-live-p traceforge-git--buffer))))
     (when first
       (setq traceforge-git--buffer (generate-new-buffer "*TraceForge Commit*"))
       (with-current-buffer traceforge-git--buffer (traceforge-git-list-mode)))
-    (if toggle (traceforge-workbench-toggle-left traceforge-git--id traceforge-git--buffer)
-      (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer))
-    (when first (traceforge-git-refresh))))
+    (traceforge-git--ensure-draft)
+    (funcall (if toggle #'traceforge-workbench-toggle-left #'traceforge-workbench-show-left)
+             traceforge-git--id traceforge-git--buffer traceforge-git--draft)
+    (when first (traceforge-git-refresh))
+    (unless toggle (traceforge-git--focus-draft t))))
 
 (defun traceforge-git-toggle ()
   "切換 Commit 工具窗。"
@@ -701,6 +749,11 @@
     (with-current-buffer traceforge-git--buffer
       (remove-hook 'kill-buffer-query-functions #'ignore t)
       (kill-buffer)))
+  (when (buffer-live-p traceforge-git--draft)
+    (with-current-buffer traceforge-git--draft
+      (remove-hook 'kill-buffer-query-functions #'traceforge-git--keep-draft t)
+      (kill-buffer)))
+  (setq traceforge-git--draft nil)
   (mapc #'traceforge-actions-unregister traceforge-git--installed)
   (setq traceforge-git--installed nil traceforge-git--root nil
         traceforge-git--buffer nil traceforge-git--token nil traceforge-git--marks nil))

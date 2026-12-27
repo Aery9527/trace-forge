@@ -9,6 +9,8 @@
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
+(declare-function traceforge-git-inspector-open "traceforge-git-inspector" (source toggle))
+(declare-function traceforge-git-log-set-refresh-buffers "traceforge-git-log" (buffers))
 (declare-function traceforge-git-log-open "traceforge-git-log" (source &optional target header))
 (declare-function traceforge-git-branches-open "traceforge-git-branches" (source &optional callback))
 (declare-function traceforge-git-message-text "traceforge-git-message" (draft))
@@ -66,6 +68,12 @@
 (defconst traceforge-git--id "ActivateCommitToolWindow")
 (defconst traceforge-git--output-id "ActivateVersionControlToolWindow")
 (defconst traceforge-git--log-id "Vcs.Show.Log")
+(defconst traceforge-git--details-id "Vcs.Log.ShowDetailsAction")
+(cl-defstruct traceforge-git-inspection
+  "附屬窗格與已核對安裝來源的入口。"
+  files info selected select hide reset)
+(defvar traceforge-git--inspection nil "最近一次開啟的提交檢視。")
+(defvar traceforge-git--details t "本次工作階段是否偏好顯示提交詳情。")
 (defvar traceforge-git--pane nil "Git 工具窗最近一次顯示的窗格與緩衝區。")
 (defvar traceforge-git--tab 'log "上次手動選擇的分頁。")
 (defvar traceforge-git--log-notice nil "無法開啟歷史時的提示。")
@@ -884,7 +892,8 @@
     (when-let* ((draft (traceforge-git-submission-draft request)) ((buffer-live-p draft)))
       (with-current-buffer draft (setq buffer-read-only (traceforge-git-submission-read-only request))))
     (traceforge-git--dismiss)
-    (force-mode-line-update t)))
+    (force-mode-line-update t)
+    (traceforge-git--sync-inspection)))
 
 (defun traceforge-git--owns-output-p ()
   "只管理尚未另存成檔案的輸出。"
@@ -972,18 +981,115 @@
           (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
         (setq traceforge-git--reset-log (symbol-function 'traceforge-git-log-reset)
               traceforge-git--refresh-log (symbol-function 'traceforge-git-log-refresh-current))
-        (traceforge-git-log-open traceforge-git-directory target (traceforge-git--tabs 'log)))
+        (let ((buffer (traceforge-git-log-open traceforge-git-directory target (traceforge-git--tabs 'log))))
+          (unless (buffer-live-p buffer) (user-error "歷史清單已關閉，請重新開啟"))
+          buffer))
     (error (traceforge-git--log-error (error-message-string err)))))
+
+(defun traceforge-git--forget-inspection ()
+  "先解除歷史監聽再釋放檢視，避免收尾時再次查詢。"
+  (when-let* ((view traceforge-git--inspection))
+    (setq traceforge-git--inspection nil)
+    (remove-hook 'traceforge-git-log-selection-hook #'traceforge-git--inspect)
+    (funcall (traceforge-git-inspection-reset view))))
+
+(defun traceforge-git--inspect (oid)
+  "把歷史選取 OID 交給提交檢視。"
+  (when-let* ((view traceforge-git--inspection))
+    ;; 儲存期間尚未取得 Git 預約，不能讓背景查詢占用位置。
+    (unless (and oid traceforge-git--sending (not (traceforge-git-submission-job traceforge-git--sending)))
+      (funcall (traceforge-git-inspection-select view) oid))))
+
+(defun traceforge-git--sync-inspection ()
+  "在窗格就緒後交付目前選取，不讓畫面錯誤中斷其他工作。"
+  (when-let* ((view traceforge-git--inspection))
+    (condition-case err
+        (traceforge-git--inspect (funcall (traceforge-git-inspection-selected view)))
+      ((error quit) (message "無法更新提交檢視：%s" (error-message-string err))))))
+
+(defun traceforge-git--pause-inspection ()
+  "停止檢視查詢，保留已完成的版本。"
+  (when-let* ((view traceforge-git--inspection))
+    (funcall (traceforge-git-inspection-hide view))))
+
+(defun traceforge-git--open-inspection ()
+  "按需載入兩個附屬窗格。來源有誤時仍可閱讀歷史。"
+  (condition-case err
+      (progn
+        (dolist (entry '(traceforge-git-log-selected-oid traceforge-git-log-set-refresh-buffers))
+          (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
+        (dolist (entry '(traceforge-git-inspector-open traceforge-git-inspector-select
+                         traceforge-git-inspector-hide traceforge-git-inspector-reset))
+          (traceforge-git-query-load traceforge-git-directory 'traceforge-git-inspector entry))
+        (let ((pair (traceforge-git-inspector-open traceforge-git-directory #'traceforge-git--toggle-details)))
+          (setq traceforge-git--inspection
+                (make-traceforge-git-inspection
+                 :files (car pair) :info (cdr pair)
+                 :selected (symbol-function 'traceforge-git-log-selected-oid)
+                 :select (symbol-function 'traceforge-git-inspector-select)
+                 :hide (symbol-function 'traceforge-git-inspector-hide)
+                 :reset (symbol-function 'traceforge-git-inspector-reset)))
+          (add-hook 'traceforge-git-log-selection-hook #'traceforge-git--inspect)
+          traceforge-git--inspection))
+    (error
+     (traceforge-git--forget-inspection)
+     (message "無法開啟提交檢視：%s" (error-message-string err))
+     nil)))
+
+(defun traceforge-git--layout (buffer view)
+  "顯示 BUFFER，空間不夠時依序省略 VIEW 的詳情和變更。"
+  (let ((id traceforge-git--output-id))
+    (or (when view
+          (let ((files (traceforge-git-inspection-files view)) (info (traceforge-git-inspection-info view)))
+            (or (when traceforge-git--details
+                  (condition-case nil
+                      (traceforge-workbench-show-bottom id buffer files info 0.7)
+                    (traceforge-workbench-space nil)))
+                (condition-case nil
+                    (traceforge-workbench-show-bottom id buffer files nil 0.7)
+                  (traceforge-workbench-space nil)))))
+        (progn
+          (traceforge-git--pause-inspection)
+          (traceforge-workbench-show-bottom id buffer)))))
 
 (defun traceforge-git--display-tab (tab &optional remember target)
   "顯示並聚焦 TAB，以 REMEMBER 記住分頁，TARGET 指定歷史目標。"
   (when (member traceforge-git--output-id traceforge-git--installed)
     (let* ((buffer (if (eq tab 'log) (traceforge-git--ensure-log target) (traceforge-git--ensure-output)))
-           (window (traceforge-workbench-show-bottom traceforge-git--output-id buffer)))
+           (view (and (eq tab 'log) (not (eq buffer traceforge-git--log-notice))
+                      (traceforge-git--open-inspection)))
+           (window (traceforge-git--layout buffer view)))
       (setq traceforge-git--pane (cons window buffer))
       (when remember (setq traceforge-git--tab tab))
       (unless (eq buffer traceforge-git--log-notice) (traceforge-git--discard-notice))
+      (when view
+        (traceforge-git-log-set-refresh-buffers
+         (list (traceforge-git-inspection-files view) (traceforge-git-inspection-info view)))
+        (traceforge-git--sync-inspection))
       window)))
+
+(defun traceforge-git--toggle-details ()
+  "切換右下方的詳情。"
+  (interactive)
+  (let* ((view traceforge-git--inspection)
+         (main (car traceforge-git--pane)) (log (cdr traceforge-git--pane))
+         (files (and view (traceforge-git-inspection-files view)))
+         (info (and view (traceforge-git-inspection-info view)))
+         (upper (and (buffer-live-p files) (get-buffer-window files)))
+         (lower (and (buffer-live-p info) (get-buffer-window info)))
+         (focus (selected-window)))
+    (unless (and (window-live-p main) (eq log (window-buffer main))
+                 (not (memq log (list traceforge-git--output traceforge-git--log-notice)))
+                 (window-live-p upper) (buffer-live-p info)
+                 (not (or (buffer-file-name files) (buffer-file-name info))))
+      (user-error "請先開啟 Git Log 的變更清單"))
+    ;; 原生刪除其中一窗後，工作台會重建整組。依原本的內容還原焦點。
+    (let ((window (traceforge-workbench-show-bottom traceforge-git--output-id log files (unless lower info) 0.7)))
+      (setq traceforge-git--pane (cons window log) traceforge-git--details (not lower))
+      (cond
+       ((eq focus main) (select-window window))
+       ((memq focus (list upper lower)) (select-window (get-buffer-window files)))
+       ((window-live-p focus) (select-window focus))))))
 
 (defun traceforge-git--toggle-output ()
   "切換底部 Git 工具窗，寫入期間優先顯示輸出。"
@@ -993,9 +1099,14 @@
          (visible (and (window-live-p window) (eq (window-buffer window) buffer)))
          (current (and visible (not (buffer-file-name buffer))
                        (if (eq buffer traceforge-git--output) 'output 'log))))
-    (if (and visible (eq window (selected-window))
+    (if (and visible
+             (or (eq window (selected-window))
+                 (and (eq current 'log) traceforge-git--inspection
+                      (memq (window-buffer) (list (traceforge-git-inspection-files traceforge-git--inspection)
+                                                  (traceforge-git-inspection-info traceforge-git--inspection)))))
              (or (not traceforge-git--sending) (eq current 'output)))
-        (traceforge-workbench-hide-bottom traceforge-git--output-id)
+        (progn (traceforge-git--pause-inspection)
+               (traceforge-workbench-hide-bottom traceforge-git--output-id))
       (traceforge-git--display-tab (if traceforge-git--sending 'output (or current traceforge-git--tab))))))
 
 (defun traceforge-git--show-log ()
@@ -1082,6 +1193,7 @@
     (setq traceforge-git--sending request)
     (unwind-protect
         (progn
+          (traceforge-git--pause-inspection)
           (when draft (with-current-buffer draft (setq buffer-read-only t)))
           (traceforge-git--progress request)
           ;; 長路徑的儲存訊息會撐高回應區，讓第二次點擊落到訊息紀錄。
@@ -1096,6 +1208,7 @@
                                                (traceforge-git-addition-rows addition) reply)
                   (traceforge-git-submit-start traceforge-git-directory traceforge-git--head
                                               traceforge-git--marks (car inputs) reply)))
+          (traceforge-git--sync-inspection)
           (traceforge-git--progress request))
       (unless (traceforge-git-submission-job request) (traceforge-git--release request)))))
 
@@ -1367,6 +1480,8 @@
   (when-let* ((close traceforge-git--close-branches))
     (setq traceforge-git--close-branches nil)
     (funcall close))
+  (traceforge-git--forget-inspection)
+  (setq traceforge-git--details t)
   (traceforge-git--withdraw)
   (when (member traceforge-git--output-id traceforge-git--installed)
     (traceforge-workbench-unregister-bottom traceforge-git--output-id))
@@ -1408,6 +1523,8 @@
   (push traceforge-git--output-id traceforge-git--installed)
   (traceforge-actions-register traceforge-git--log-id #'traceforge-git--show-log nil)
   (push traceforge-git--log-id traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--details-id #'traceforge-git--toggle-details nil)
+  (push traceforge-git--details-id traceforge-git--installed)
   (traceforge-actions-register "CheckinProject" #'traceforge-git-show '(:keys ("C-k")))
   (push "CheckinProject" traceforge-git--installed)
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh

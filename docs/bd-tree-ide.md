@@ -94,7 +94,7 @@
     - [Git 提交內容](../lisp/sd-leaf-git-content.md): 依最新清單核對勾選，整理字面路徑與提交訊息。
     - [Git 提交命令](../lisp/sd-leaf-git-command.md): 準備提交各階段的命令，核對操作路徑與試跑結果。
     - [Git 提交流程](../lisp/sd-leaf-git-submit.md): 核對確認過的變更、執行本機提交並重查結果。
-    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看本機歷史與最新輸出，提供分支瀏覽入口。
+    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看本機歷史、檔案變更、提交詳情與最新輸出，提供分支瀏覽入口。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
 - `depends`:
@@ -293,6 +293,9 @@ flowchart TB
 
 - 從 Log 讀取本機 HEAD 歷史。捲到底部接續，按 Refresh 更新首頁。未授權時提示原因，仍可切到 Output。
 - 已顯示時，Alt+9 聚焦目前分頁，再按一次收合。加入或提交期間優先顯示 Output，不改分頁記憶。點已顯示的 Git 圖示直接收合。
+- 本機四款產品的 `messages/VcsLogBundle.properties` 將 `Vcs.Log.ShowDetailsAction` 命名為 Show Details。四份 `keymaps/$default.xml` 及 IDEA、GoLand 的 Windows copy 均未列出此動作。工作台不設預設鍵。
+- Log 左側列出歷史，右上顯示所選提交的檔案變更，右下顯示提交詳情。初次分割時，左欄與右上窗格分別以可用寬度與高度的 70% 為目標。Show Details 只切換右下。空間不足時依序只顯示歷史與變更、只顯示歷史。放大後再次開啟 Log 會重試。只顯示歷史與變更時，也可按 Show Details 顯示右下，空間仍不足則提示。
+- 三個窗格都能以 Refresh 更新歷史，以 Esc 回編輯區。任一窗格有焦點時按 Alt+9 收合，加入或提交期間優先顯示 Output。變更採平面清單。合併提交以第一父版本為比較對象。目錄分組、版面和鍵鼠操作仍待與四款產品並排驗收。
 
 ## Git 分支瀏覽目標
 

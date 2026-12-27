@@ -247,3 +247,165 @@
              (row (car (traceforge-git-page-rows (tf-gql-replay wire)))))
         (should (equal (traceforge-git-revision-author row) "�"))
         (should (equal (traceforge-git-revision-subject row) "é�\u00a0"))))))
+
+(defun tf-gqd-start (oid)
+  "啟動 OID 的詳情查詢。"
+  (traceforge-git-query-details tf-gq-source oid #'tf-gq-reply))
+
+(defun tf-gqd-get (oid &optional failure)
+  "等待 OID 的唯一結果，必要時核對 FAILURE。"
+  (setq tf-gq-replies nil)
+  (let ((job (tf-gqd-start oid)))
+    (prog1 (tf-gq-result failure)
+      (should-not (traceforge-git-query-active-p job))
+      (should-not (traceforge-git-query-busy-p)))))
+
+(ert-deftest tf-gq-details-identities ()
+  (tf-gq-with "details"
+    (let* ((oid (getenv "TF_OID_details")) (data (tf-gqd-get oid)))
+      (should (equal oid (traceforge-git-details-oid data)))
+      (should-not (traceforge-git-details-parents data))
+      (should (equal (traceforge-git-details-author data) "作者"))
+      (should (equal (traceforge-git-details-email data) "author@example.invalid"))
+      (should (equal (traceforge-git-details-time data) 1700000000))
+      (should (equal (traceforge-git-details-committer data) "TraceForge"))
+      (should (equal (traceforge-git-details-committer-email data) "test@example.invalid"))
+      (should (integerp (traceforge-git-details-commit-time data)))
+      (should (equal (traceforge-git-details-message data) "主旨 %x00 😀\n\n\t內文"))
+      (should-not (traceforge-git-details-truncated data)))))
+
+(ert-deftest tf-gq-details-versions ()
+  (tf-gq-with "history"
+    (should (equal "" (traceforge-git-details-message (tf-gqd-get (getenv "TF_OID_root")))))
+    (let* ((oid (getenv "TF_OID_history")) (row (tf-gqd-get oid)))
+      (should (equal (traceforge-git-details-message row) "變更 101 😀 %b"))
+      (should (equal (traceforge-git-details-author row) "TraceForge"))
+      (should (equal (traceforge-git-details-email row) "test@example.invalid"))
+      (should (equal (traceforge-git-details-parents (tf-gqd-get (getenv "TF_OID_merged")))
+                     (list oid (getenv "TF_OID_side"))))))
+  (tf-gq-with "topic"
+    (let ((oid (getenv "TF_OID_topic")))
+      (should (length= oid 64))
+      (should (equal oid (traceforge-git-details-oid (tf-gqd-get oid))))))
+  (tf-gq-with "latin"
+    (let ((oid (traceforge-git-page-start (tf-gql-get))))
+      (should (equal "café" (traceforge-git-details-message (tf-gqd-get oid)))))))
+
+(ert-deftest tf-gq-details-reject ()
+  (tf-gq-with "history"
+    (dolist (oid (list nil "HEAD" "--all" "abc123" (make-string 40 ?0) (make-string 40 ?A)))
+      (should-error (tf-gqd-start oid) :type 'user-error)
+      (should-not (traceforge-git-query-busy-p)))
+    (dolist (oid (list (getenv "TF_OID_tree") (getenv "TF_OID_tag") (make-string 40 ?f)))
+      (tf-gqd-get oid "Git")))
+  (tf-gq-with tf-gq-main (tf-gqd-get tf-gq-empty "Git"))
+  (tf-gq-with "wrong" (tf-gqd-get tf-gq-empty "工作樹根")))
+
+(ert-deftest tf-gq-details-arguments ()
+  (tf-gq-with "refs"
+    (let ((prepare (symbol-function 'traceforge-run-console-prepare))
+          (oid (getenv "TF_OID_refs")) stages)
+      (cl-letf (((symbol-function 'traceforge-run-console-prepare)
+                 (lambda (config source)
+                   (push (plist-get config :arguments) stages)
+                   (funcall prepare config source))))
+        (tf-gqd-get oid)
+        (should (length= stages 2))
+        (should (member "--show-toplevel" (cadr stages)))
+        (dolist (flag '("--no-optional-locks" "--no-lazy-fetch" "--no-replace-objects" "log"
+                        "--no-use-mailmap" "--no-decorate" "--no-color" "--no-show-signature"
+                        "--no-notes" "--no-patch" "--encoding=UTF-8" "-z" "--max-count=1" "--no-walk"
+                        "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B"))
+          (should (member flag (car stages))))
+        (should (equal (last (car stages) 3) (list "--end-of-options" oid "--")))))))
+
+(defun tf-gqd-wire (message &optional parents)
+  "組成含 MESSAGE 及 PARENTS 的原始記錄。"
+  (encode-coding-string
+   (concat tf-gq-empty "\0" parents "\0甲\t\0" (make-string 1001 ?x) "\0bad\0乙\0c\0-2\0" message "\0")
+   'utf-8-unix))
+
+(defun tf-gqd-replay (bytes &optional failure)
+  "用 BYTES 模擬回覆，必要時核對 FAILURE。"
+  (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list bytes) 0)))
+    (tf-gqd-get tf-gq-empty failure)))
+
+(ert-deftest tf-gq-details-controls ()
+  (tf-gq-with "refs"
+    (let* ((record (tf-gqd-wire "\r\n主旨\r\n\r\nx\ty\rz\u202e\u0085\n\n"))
+           (data (tf-gqd-replay record)))
+      (should (equal (traceforge-git-details-message data) "\n主旨\n\nx\ty�z��"))
+      (should (equal (traceforge-git-details-author data) "甲�"))
+      (should (equal (traceforge-git-details-email data) (concat (make-string 1000 ?x) "…")))
+      (should-not (traceforge-git-details-time data))
+      (should (= -2 (traceforge-git-details-commit-time data)))
+      (should (equal (traceforge-git-details-message
+                      (tf-gqd-replay (concat (substring (tf-gqd-wire "") 0 -1) (unibyte-string 255 0)))) "�")))))
+
+(ert-deftest tf-gq-details-message-limit ()
+  (tf-gq-with "refs"
+    (dolist (pair '(("x\r\r\n" . "x�") ("x\n\r" . "x\n�") ("\r\n\r\n" . "")))
+      (let ((data (tf-gqd-replay (tf-gqd-wire (car pair)))))
+        (should (equal (traceforge-git-details-message data) (cdr pair)))
+        (should-not (traceforge-git-details-truncated data))))
+    (let* ((emoji (make-string 16000 ?😀))
+           (offset (tf-gqd-replay (tf-gqd-wire (concat "a" emoji)))))
+      (should (equal (traceforge-git-details-message offset) (concat "a" (substring emoji 1))))
+      (should (traceforge-git-details-truncated offset))
+      (dolist (tail '("\n" "\r\n" "😀" "\n中"))
+        (let ((data (tf-gqd-replay (tf-gqd-wire (concat emoji tail)))))
+          (should (equal emoji (traceforge-git-details-message data)))
+          (should (eq (not (traceforge-git-details-truncated data)) (string-suffix-p "\n" tail)))))
+      (let* ((n (- tf-gq-limit (length (tf-gqd-wire emoji))))
+             (full (tf-gqd-wire (concat emoji (make-string n ?\n)))))
+        (should (length= full tf-gq-limit))
+        (should-not (traceforge-git-details-truncated (tf-gqd-replay full)))
+        (tf-gqd-replay (concat full "\0") "Git 輸出超過 1 MiB")))))
+
+(ert-deftest tf-gq-details-format ()
+  (tf-gq-with "refs"
+    (let ((data (tf-gqd-wire "a"))
+          (parents (mapconcat #'identity (make-list 2048 tf-gq-empty) " ")))
+      (should (length= (traceforge-git-details-parents (tf-gqd-replay (tf-gqd-wire "" parents))) 2048))
+      (dolist (bad (list "" "a\0" (substring data 0 -1) (concat data "\0") (concat data data)
+                         (concat (make-string 40 ?a) (substring data 40))
+                         (tf-gqd-wire "a\0b") (tf-gqd-wire "" (make-string 64 ?b))
+                         (tf-gqd-wire "" (make-string 40 ?A)) (tf-gqd-wire "" (make-string 40 ?0))
+                         (tf-gqd-wire "" (concat tf-gq-empty "/" tf-gq-empty))
+                         (tf-gqd-wire "" (concat parents " " tf-gq-empty))))
+        (tf-gqd-replay bad "Git")))))
+
+(ert-deftest tf-gq-details-busy ()
+  (tf-gqb-reentry (lambda () (tf-gqd-start tf-gq-empty)))
+  (tf-gq-with "refs"
+    (let ((slot (traceforge-git-query-reserve)))
+      (unwind-protect (should-error (tf-gqd-start tf-gq-empty) :type 'user-error)
+        (traceforge-git-query-release slot)))
+    (let ((active (tf-gq-start)))
+      (unwind-protect
+          (progn
+            (should-error (tf-gqd-start tf-gq-empty) :type 'user-error)
+            (should (traceforge-git-query-active-p active)))
+        (traceforge-git-query-cancel active)))))
+
+(ert-deftest tf-gq-details-stop ()
+  (dolist (event '(cancel revoke status compare timeout))
+    (tf-gq-with tf-gq-main
+      (let (tf-gc-calls)
+        (cl-letf (((symbol-function 'traceforge-run-console-start) #'tf-gc-hold))
+          (let ((old (tf-gqd-start tf-gq-empty)) next)
+            (tf-gc-advance 'root)
+            (let ((late (nth 3 (car tf-gc-calls))))
+              (pcase event
+                ('cancel (should (traceforge-git-query-cancel old)))
+                ('revoke (setq tf-gq-token nil) (run-hooks 'traceforge-trust-ui-session-hook))
+                ('status (setq next (tf-gq-start)))
+                ('compare (setq next (tf-gc-start)))
+                ('timeout (traceforge-git-query--timeout old)))
+              (should-not (traceforge-git-query-active-p old))
+              (funcall late 0 nil)
+              (if (eq event 'timeout) (tf-gq-result "逾時") (should-not tf-gq-replies))
+              (when next
+                (should (traceforge-git-query-active-p next))
+                (traceforge-git-query-cancel next))
+              (should-not (traceforge-git-query-busy-p)))))))))

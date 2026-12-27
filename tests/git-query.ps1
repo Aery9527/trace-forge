@@ -290,10 +290,21 @@ if (!$Benchmark -and !$Submit) {
     $side = Invoke-QueryGit @('commit-tree',$tree,'-p',$oids['root'],'-m','side')
     $oids['merged'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$cursor,'-p',$side,'-m','merge')
     $null = Invoke-QueryGit @('update-ref','refs/heads/merged',$oids['merged'])
+    $oids['tree'] = $tree
+    $oids['side'] = $side
+    $null = Invoke-QueryGit @('tag','-a','sample','-m','tag',$cursor)
+    $oids['tag'] = Invoke-QueryGit @('rev-parse','refs/tags/sample')
+    $null = Invoke-QueryGit @('notes','add','-m','private note',$cursor)
+    $null = Invoke-QueryGit @('config','notes.displayRef','refs/notes/commits')
+    [IO.File]::WriteAllText("$repo/.mailmap","Other Name <other@example.invalid> <test@example.invalid>`n")
+    $null = Invoke-QueryGit @('config','log.mailmap','true')
     $null = Invoke-QueryGit @('config','log.decorate','full')
     $null = Invoke-QueryGit @('config','log.showSignature','true')
     $null = Invoke-QueryGit @('config','format.pretty','fuller')
     $null = Invoke-QueryGit @('config','i18n.logOutputEncoding','ISO-8859-1')
+    $repo = New-QueryRepo 'details'
+    $null = Invoke-QueryGit @('commit','--allow-empty','--author=作者 <author@example.invalid>','--date=1700000000 +0000','-qm',"主旨 %x00 😀`n`n`t內文")
+    $oids['details'] = Invoke-QueryGit @('rev-parse','HEAD')
     $repo = New-QueryRepo 'latin'
     [IO.File]::WriteAllBytes("$repo/msg",[byte[]](99,97,102,233,10))
     $null = Invoke-QueryGit @('-c','i18n.commitEncoding=ISO-8859-1','commit','--allow-empty','-q','-F','msg')

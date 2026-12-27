@@ -12,11 +12,13 @@ param(
     [switch]$Submit,
     [switch]$SubmitBenchmark,
     [switch]$AddBenchmark,
+    [switch]$MixedBenchmark,
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
-if ($AddBenchmark) { $SubmitBenchmark = $true }
+if (([int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+$bulk = $AddBenchmark -or $MixedBenchmark
+if ($bulk) { $SubmitBenchmark = $true }
 if ($PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
 if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
 if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
@@ -188,7 +190,8 @@ sys.stdout.buffer.write(sys.stdin.buffer.read())
 function Invoke-QueryEmacs([string[]]$Options) {
     $info = New-QueryProcess $emacs $lab
     $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
-    if ($AddBenchmark) { $info.Environment['TF_BULK_ADD'] = '1' }
+    $info.Environment.Remove('TF_BULK_ADD') | Out-Null
+    if ($bulk) { $info.Environment['TF_BULK_ADD'] = $(if ($MixedBenchmark) { 'commit' } else { '1' }) }
     $info.Environment['TRACEFORGE_GIT'] = $Git
     $info.Environment['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
     $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
@@ -219,8 +222,13 @@ function Write-QueryPeak([Diagnostics.Process]$Process) {
     'Emacs 峰值工作集 {0:F3} MiB' -f ($peak / 1MB)
 }
 
-if ($AddBenchmark) {
+if ($bulk) {
     $repo = New-QueryRepo 'bulk'
+    if ($MixedBenchmark) {
+        $null = Invoke-QueryGit @('config','user.name','TraceForge')
+        $null = Invoke-QueryGit @('config','user.email','test@example.invalid')
+        $null = Invoke-QueryGit @('config','commit.gpgSign','false')
+    }
     foreach ($i in 1..10000) {
         $folder = [IO.Directory]::CreateDirectory("$repo/目錄 $($i % 100)").FullName
         [IO.File]::WriteAllText("$folder/檔案 [$i].txt","$i")
@@ -234,7 +242,7 @@ if ($AddBenchmark) {
     $null = Invoke-QueryGit @('add','edit')
     $null = Invoke-QueryGit @('commit','-qm','initial')
 }
-if ($Submit -or $AddBenchmark) {
+if ($Submit -or $bulk) {
     [IO.File]::Copy("$root/scripts/check-git-paths.ps1", "$lab/scripts/check-git-paths.ps1")
 }
 if ($Submit) {
@@ -271,10 +279,18 @@ if ($Submit) {
     Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el",'-l',"$PSScriptRoot/git-panel-submit.el")
     Test-SubmitFixtures
 }
-if ($AddBenchmark) {
+if ($bulk) {
     $added = Invoke-QueryGit @('ls-files')
     if ($added.Split("`n").Length -ne 10000) { throw '加入總數不符' }
-    $null = Invoke-QueryGit @('rev-parse','--verify','HEAD') 128
+    if ($MixedBenchmark) {
+        $tree = Invoke-QueryGit @('ls-tree','-r','--name-only','HEAD')
+        if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -cne '1' -or
+            $tree.Split("`n").Length -ne 10000 -or (Invoke-QueryGit @('status','--porcelain'))) {
+            throw '混合提交結果不符'
+        }
+    } else {
+        $null = Invoke-QueryGit @('rev-parse','--verify','HEAD') 128
+    }
 } elseif ($SubmitBenchmark) {
     $head = Invoke-QueryGit @('rev-parse','HEAD~22')
     foreach ($i in 1..22) {

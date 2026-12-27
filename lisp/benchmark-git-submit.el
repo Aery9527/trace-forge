@@ -1,5 +1,5 @@
 ;;; benchmark-git-submit.el --- 單檔 Git 提交與整批加入量測 -*- lexical-binding: t; -*-
-;; 由 tests/git-query.ps1 -SubmitBenchmark 或 -AddBenchmark 提供隔離儲存庫與測試環境。
+;; 由 tests/git-query.ps1 -SubmitBenchmark、-AddBenchmark 或 -MixedBenchmark 提供隔離儲存庫與測試環境。
 (remove-hook 'window-setup-hook #'tf-gq-run)
 (defvar tf-gs-bench--samples nil)
 
@@ -52,30 +52,46 @@
       (tf-gs-bench--record 'recheck (- end recheck))
       (tf-gs-bench--record 'gap peak))))
 
-(defun tf-gs-bench--add ()
-  "在一萬檔案的隔離工作樹量測一次完整加入，另計重查結果判定時間。"
+(defun tf-gs-bench--bulk (mixed)
+  "在隔離工作樹量測一萬檔案的加入，MIXED 非空時接續提交。"
   (should (length= tf-gs-rows 10000))
-  (let ((decide (symbol-function 'traceforge-git-submit--added-state))
-        (peak 0.0) duration result start end last job)
+  (when mixed (traceforge-git-marks-toggle tf-gs-marks 'untracked))
+  (let* ((decide (symbol-function 'traceforge-git-submit--added-state))
+         (resume (symbol-function 'traceforge-git-submit--continue))
+         (peak 0.0) duration continuation result start end last job from to
+         (reply (lambda (data) (setq end (float-time) result data))))
     (cl-letf (((symbol-function 'traceforge-git-submit--added-state)
                (lambda (selected rows)
                  (let ((begin (float-time)))
-                   (prog1 (funcall decide selected rows) (setq duration (- (float-time) begin)))))))
+                   (prog1 (funcall decide selected rows) (setq duration (- (float-time) begin))))))
+              ((symbol-function 'traceforge-git-submit--continue)
+               (lambda (current)
+                 (let ((begin (float-time)))
+                   (prog1 (funcall resume current) (setq continuation (- (float-time) begin)))))))
       (setq start (float-time) last start
-            job (traceforge-git-submit-add tf-gq-source tf-gs-head tf-gs-rows
-                                           (lambda (reply) (setq end (float-time) result reply))))
-      (while (and (not result) (< (- last start) 90))
-        (accept-process-output nil 0.01)
-        (if (eolp) (beginning-of-line) (forward-char))
-        (redisplay t)
-        (let ((now (float-time)))
-          (setq peak (max peak (- now last)) last now))))
-    (unless (and (eq (plist-get result :outcome) 'added)
-                 (equal (plist-get result :head) tf-gs-head)
-                 (length= (plist-get result :rows) 10000)
-                 (not (traceforge-git-submit-active-p job)))
-      (error "加入結果錯誤 %s" (plist-get result :reason)))
-    (format "add %.3f decision %.3f gap %.3f" (* 1000 (- end start)) (* 1000 duration) (* 1000 peak))))
+            job (if mixed (tf-gs-start reply)
+                  (traceforge-git-submit-add tf-gq-source tf-gs-head tf-gs-rows reply)))
+      (let ((phase 'start))
+        (while (and (not result) (< (- last start) 90))
+          (accept-process-output nil 0.01)
+          (if (eolp) (beginning-of-line) (forward-char))
+          (redisplay t)
+          (let ((now (float-time)) (next (or (traceforge-git-submit-phase job) 'done)))
+            (when (> (- now last) peak)
+              (setq peak (- now last) from phase to next))
+            (setq last now phase next)))))
+    (unless (and (not (traceforge-git-submit-active-p job))
+                 (if mixed
+                     (and (eq (plist-get result :outcome) 'committed)
+                          (plist-get result :staged) (car (plist-get result :head))
+                          (plist-member result :rows) (not (plist-get result :rows)))
+                   (and (eq (plist-get result :outcome) 'added)
+                        (equal (plist-get result :head) tf-gs-head)
+                        (length= (plist-get result :rows) 10000))))
+      (error "加入或提交結果錯誤 %s" (plist-get result :reason)))
+    (format "%s %.3f decision %.3f%s gap %.3f %s->%s"
+            (if mixed "mix" "add") (* 1000 (- end start)) (* 1000 duration)
+            (if mixed (format " continue %.3f" (* 1000 continuation)) "") (* 1000 peak) from to)))
 
 (defun tf-gs-bench--commit ()
   "量測單檔提交。"
@@ -98,7 +114,8 @@
   (garbage-collect)
   (if (getenv "TF_BULK_ADD")
       (let (report)
-        (tf-gs-with "bulk" (setq report (tf-gs-bench--add)))
+        (tf-gs-with "bulk"
+          (setq report (tf-gs-bench--bulk (equal (getenv "TF_BULK_ADD") "commit"))))
         (or report (error "缺少加入量測報告")))
     (tf-gs-bench--commit)))
 

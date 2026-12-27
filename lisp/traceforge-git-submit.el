@@ -4,6 +4,7 @@
 (declare-function traceforge-git-content-add "traceforge-git-content" (before rows))
 (declare-function traceforge-git-content-stage "traceforge-git-content" (before rows message))
 (declare-function traceforge-git-content-added "traceforge-git-content" (before rows))
+(declare-function traceforge-git-content-encode "traceforge-git-content" (paths message))
 (declare-function traceforge-git-files-add "traceforge-git-files" (temp bytes authorize))
 (declare-function traceforge-git-files-check "traceforge-git-files" (source root temp))
 (declare-function traceforge-git-files-checked "traceforge-git-files" (bytes paths))
@@ -158,13 +159,13 @@
     (setf (traceforge-git-send-files job) nil
           (traceforge-git-send-paths job) nil)
     (traceforge-git-submit--authorize job)
-    (setf (traceforge-git-send-marks job) (traceforge-git-content-added before rows))
-    (if (traceforge-git-send-cancel-next job)
-        (traceforge-git-submit--finish job 'cancelled "已取消提交")
-      (setf (traceforge-git-send-content job)
-            (traceforge-git-content-prepare (traceforge-git-send-marks job) rows
-                                            (traceforge-git-send-message job)))
-      (traceforge-git-submit--launch job 'inspect))))
+    (let ((result (traceforge-git-content-added before rows)))
+      (setf (traceforge-git-send-marks job) (car result))
+      (if (traceforge-git-send-cancel-next job)
+          (traceforge-git-submit--finish job 'cancelled "已取消提交")
+        (setf (traceforge-git-send-content job)
+              (traceforge-git-content-encode (cdr result) (traceforge-git-send-message job)))
+        (traceforge-git-submit--launch job 'inspect)))))
 
 (defun traceforge-git-submit--added (job problem)
   "即使 JOB 失敗也可能已有部分寫入，依重查與 PROBLEM 回報。"

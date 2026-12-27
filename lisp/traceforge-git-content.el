@@ -169,7 +169,7 @@
     (when old (remhash old expected))))
 
 (defun traceforge-git-content-added (before rows)
-  "從加入後的 ROWS 重建 BEFORE 的提交勾選，不可擴大或縮小路徑範圍。"
+  "以加入後的 ROWS 核對 BEFORE，交付新勾選與同一份清單中核對過的路徑。"
   (let ((expected (traceforge-git-content--expected before))
         (marks (traceforge-git-marks-create)) selected)
     (dolist (row rows)
@@ -181,14 +181,20 @@
         (push row selected)))
     (maphash (lambda (path _row) (user-error "加入後缺少勾選路徑 %s" path)) expected)
     (unless selected (user-error "請先勾選檔案"))
-    (traceforge-git-content--paths selected rows)
-    (traceforge-git-marks-toggle marks 'changes)
-    marks))
+    (let ((paths (traceforge-git-content--paths selected rows)))
+      (traceforge-git-marks-toggle marks 'changes)
+      (cons marks paths))))
 
 (defun traceforge-git-content--encode (paths)
   "將 PATHS 轉成逐項指定字面比對、以 NUL 結尾的 UTF-8 路徑規格。"
   (let ((prefix ":(top,literal)"))
     (encode-coding-string (concat prefix (string-join paths (concat "\0" prefix)) "\0") 'utf-8-unix)))
+
+(defun traceforge-git-content-encode (paths message)
+  "將剛由 `traceforge-git-content-added' 核對的 PATHS 和 MESSAGE 編碼。"
+  (save-match-data
+    (let ((body (traceforge-git-content--message message)))
+      (cons (traceforge-git-content--encode paths) body))))
 
 (defun traceforge-git-content-prepare (before rows message)
   "核對原勾選 BEFORE 與同一工作樹的最新查詢 ROWS，傳回路徑與 MESSAGE 位元組配對。"

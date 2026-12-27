@@ -200,6 +200,27 @@ foreach ($name in 'all','limit','large','empty') { $oids[$name] = Invoke-QueryGi
 $oids['commit'] = Invoke-QueryGit @('rev-parse','HEAD')
 
 if (!$Benchmark -and !$Submit) {
+    $repo = New-QueryRepo 'history'
+    $null = Invoke-QueryGit @('commit','--allow-empty','--allow-empty-message','-qm','')
+    $oids['root'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $tree = Invoke-QueryGit @('rev-parse','HEAD^{tree}')
+    $cursor = $oids['root']
+    foreach ($i in 2..101) {
+        $cursor = Invoke-QueryGit @('commit-tree',$tree,'-p',$cursor,'-m',"變更 $i 😀 %b")
+        if ($i -eq 100) { $oids['hundred'] = $cursor }
+    }
+    $oids['history'] = $cursor
+    $null = Invoke-QueryGit @('update-ref','refs/heads/main',$cursor)
+    $side = Invoke-QueryGit @('commit-tree',$tree,'-p',$oids['root'],'-m','side')
+    $oids['merged'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$cursor,'-p',$side,'-m','merge')
+    $null = Invoke-QueryGit @('update-ref','refs/heads/merged',$oids['merged'])
+    $null = Invoke-QueryGit @('config','log.decorate','full')
+    $null = Invoke-QueryGit @('config','log.showSignature','true')
+    $null = Invoke-QueryGit @('config','format.pretty','fuller')
+    $null = Invoke-QueryGit @('config','i18n.logOutputEncoding','ISO-8859-1')
+    $repo = New-QueryRepo 'latin'
+    [IO.File]::WriteAllBytes("$repo/msg",[byte[]](99,97,102,233,10))
+    $null = Invoke-QueryGit @('-c','i18n.commitEncoding=ISO-8859-1','commit','--allow-empty','-q','-F','msg')
     $repo = New-QueryRepo 'case-name'
     $null = Invoke-QueryGit @('commit','--allow-empty','-qm','initial')
     $oids['case'] = Invoke-QueryGit @('rev-parse','HEAD')
@@ -348,7 +369,7 @@ $options = @()
 if ($cachedMix) { $options += @('-l',"$lab/scripts/bootstrap.el",'-l',"$PSScriptRoot/git-benchmark-cache.el") }
 $options += @('-l',"$PSScriptRoot/git-query.el")
 if ($Submit -or $SubmitBenchmark) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
-elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el",'-l',"$PSScriptRoot/git-branches-query.el") }
+elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el",'-l',"$PSScriptRoot/git-branches-query.el",'-l',"$PSScriptRoot/git-log-query.el") }
 if ($SubmitBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-submit.el") }
 elseif ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }

@@ -172,6 +172,7 @@
   disk base pair files                  ; 比較時的磁碟請求、原始版本、兩側內容及暫存位置。
   callback timer                        ; 交付前先解除回呼及期限。
   reservation notified                  ; 選用的預約識別物件與是否已通知。
+  skip                                  ; 歷史查詢略過的筆數，其他查詢為 nil。
   branches                              ; 分支查詢起初為 t，再記錄原始引用名或 detached。
   owner phase                           ; 目前階段的專用緩衝區與命令種類。
   scan resume head                      ; 分批解析進度、續跑計時器、成功交付的版本與分支。
@@ -187,6 +188,14 @@
 (cl-defstruct traceforge-git-ref
   "本機或遠端追蹤分支，名稱無法解碼時提供只供瀏覽的原因。"
   name oid target upstream reason)
+
+(cl-defstruct traceforge-git-revision
+  "單筆提交版本、父版本、作者、作者時間與主旨。"
+  oid parents author time subject)
+
+(cl-defstruct traceforge-git-page
+  "固定的歷史起點、本頁提交與下一頁首筆版本。"
+  start rows next)
 
 (cl-defstruct traceforge-git-refs
   "目前分支與 Git 列出的分支。"
@@ -278,6 +287,13 @@
             "-c" "core.fsmonitor=false")
           (pcase phase
             ('root '("rev-parse" "--show-prefix" "--show-toplevel"))
+            ('tip '("rev-parse" "--verify" "--quiet" "HEAD^{commit}"))
+            ('log
+             (append '("log" "--no-use-mailmap" "--no-decorate" "--no-color" "--no-show-signature"
+                       "--no-notes" "--no-patch" "--encoding=UTF-8" "-z" "--format=%H%x00%P%x00%an%x00%at%x00%s"
+                       "--max-count=101")
+                     (list (format "--skip=%d" (traceforge-git-job-skip job))
+                           "--end-of-options" (traceforge-git-job-oid job) "--")))
             ('status '("status" "--branch" "--no-ahead-behind" "--no-show-stash" "--porcelain=v2" "-z"
                        "--untracked-files=all" "--renames" "--ignore-submodules=dirty"))
             ('symbol '("symbolic-ref" "--quiet" "HEAD"))
@@ -408,7 +424,7 @@
 
 (defconst traceforge-git-query--limits
   '((root 65536 "64 KiB") (symbol 65536 "64 KiB") (status 4194304 "4 MiB") (refs 4194304 "4 MiB")
-    (blob 1048576 "1 MiB")
+    (tip 65536 "64 KiB") (log 4194304 "4 MiB") (blob 1048576 "1 MiB")
     (disk 1400000 "1,400,000 位元組") (diff 4194304 "4 MiB"))
   "各階段的位元組上限與顯示單位。")
 
@@ -613,6 +629,69 @@
           (traceforge-git-query--launch job 'diff))
       (traceforge-git-query--finish job pair nil))))
 
+(defconst traceforge-git-query--log-unsafe
+  (concat traceforge-git-query--raw "\\|"
+          (rx (in "\0-\37\177-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069"))))
+
+(defconst traceforge-git-query--log-translation
+  (let ((table (make-char-table nil)))
+    (dolist (range '((0 . 31) (127 . 159) #x61c (#x200e . #x200f)
+                     (#x2028 . #x202e) (#x2066 . #x2069) (#x110000 . #x3fffff)))
+      (set-char-table-range table range ?�))
+    table))
+
+(defun traceforge-git-query--log-text (bytes)
+  "只解碼 BYTES 可顯示的前綴，避免單筆文字占滿視窗。"
+  (let* ((cut (> (length bytes) 4000))
+         (text (decode-coding-string (if cut (substring bytes 0 4000) bytes) 'utf-8-unix)))
+    (when (> (length text) 1000)
+      (setq text (substring text 0 1000) cut t))
+    (when (string-match-p traceforge-git-query--log-unsafe text)
+      (setq text (apply #'string
+                        (mapcar (lambda (ch) (or (aref traceforge-git-query--log-translation ch) ch))
+                                text))))
+    (if cut (concat text "…") text)))
+
+(defun traceforge-git-query--log-page (start skip bytes)
+  "核對從 START 略過 SKIP 筆後的歷史 BYTES，只保留下一頁的首筆版本號。"
+  (let ((pos 0) (count 0) (total 0) (width (length start)) rows next)
+    (cl-labels
+        ((field ()
+           (let ((end (string-search "\0" bytes pos)))
+             (unless end (user-error "Git 歷史欄位不完整"))
+             (prog1 (substring bytes pos end) (setq pos (1+ end)))))
+         (version (id)
+           (unless (length= id width) (user-error "Git 歷史版本長度不符"))
+           (traceforge-git-query--oid id))
+         (parents (ids)
+           (unless (string-empty-p ids)
+             (unless (zerop (% (1+ (length ids)) (1+ width)))
+               (user-error "Git 父版本長度不符"))
+             (when (> (cl-incf total (/ (1+ (length ids)) (1+ width))) 2048)
+               (user-error "Git 歷史單頁父版本超過 2,048 個"))
+             (cl-loop for i from 0 below (length ids) by (1+ width)
+                      when (and (> i 0) (/= (aref ids (1- i)) ?\s))
+                      do (user-error "Git 父版本分隔錯誤")
+                      collect (version (substring ids i (+ i width)))))))
+      (while (< pos (length bytes))
+        (when (> (cl-incf count) 101) (user-error "Git 歷史超過單頁筆數"))
+        (let* ((oid (version (field)))
+               (parents (parents (field)))
+               (author (traceforge-git-query--log-text (field)))
+               (stamp (field))
+               (subject (traceforge-git-query--log-text (field))))
+          (if (= count 101) (setq next oid)
+            (push (make-traceforge-git-revision
+                   :oid oid :parents parents :author author :subject subject
+                   :time (and (<= (length stamp) 20)
+                              (string-match-p (rx string-start (? "-") (+ (in "0-9")) string-end) stamp)
+                              (string-to-number stamp)))
+                  rows)))))
+    (setq rows (nreverse rows))
+    (when (and (zerop skip) (not (and rows (equal start (traceforge-git-revision-oid (car rows))))))
+      (user-error "Git 歷史起點不符"))
+    (make-traceforge-git-page :start start :rows rows :next next)))
+
 (defun traceforge-git-query--advance (job bytes)
   "依 JOB 目前階段解讀完整的 BYTES，再啟動下一階段或交付結果。"
   (let ((oid (traceforge-git-job-oid job))
@@ -621,8 +700,11 @@
       ('root
        (traceforge-git-query--root job bytes)
        (traceforge-git-query--release job)
-       (traceforge-git-query--launch job (cond ((traceforge-git-job-branches job) 'symbol)
+       (traceforge-git-query--launch job (cond ((traceforge-git-job-skip job) (if oid 'log 'tip))
+                                                ((traceforge-git-job-branches job) 'symbol)
                                                 (oid 'blob) (disk 'disk) (t 'status))))
+      ('log (traceforge-git-query--finish
+             job (traceforge-git-query--log-page oid (traceforge-git-job-skip job) bytes) nil))
       ('blob
        (traceforge-git-query--verify oid bytes)
        (if disk (traceforge-git-query--from-blob job bytes)
@@ -650,12 +732,25 @@
         (traceforge-git-query--result job code reason)
       ((error quit) (traceforge-git-query--finish job nil (error-message-string err))))))
 
+(defun traceforge-git-query--tip (job code bytes)
+  "依 CODE 與 BYTES 固定 JOB 的歷史起點。"
+  (cond
+   ((and (eql code 1) (string-empty-p bytes))
+    (user-error "目前 HEAD 沒有可讀取的提交"))
+   ((and (eql code 0) (string-suffix-p "\n" bytes))
+    (let ((case-fold-search nil))
+      (setf (traceforge-git-job-oid job) (traceforge-git-query--oid (substring bytes 0 -1))))
+    (traceforge-git-query--release job)
+    (traceforge-git-query--launch job 'log))
+   (t (user-error "無法確認 Git 歷史起點"))))
+
 (defun traceforge-git-query--result (job code reason)
   "核對 JOB 的授權，依 CODE 和 REASON 區分執行器錯誤及 Git 錯誤。"
   (traceforge-git-query--authorize job)
   (let ((bytes (apply #'concat (nreverse (traceforge-git-job-parts job)))))
     (cond
      (reason (traceforge-git-query--finish job nil reason))
+     ((eq (traceforge-git-job-phase job) 'tip) (traceforge-git-query--tip job code bytes))
      ((eq (traceforge-git-job-phase job) 'symbol)
       (if (traceforge-git-job-branches job) (traceforge-git-query--branch-head job code bytes)
         (traceforge-git-query--symbol job code bytes)))
@@ -738,9 +833,13 @@
     (setf (traceforge-git-job-disk job)
           (traceforge-git-files-disk source (traceforge-git-job-root job) path))))
 
+(defun traceforge-git-query--nonpreempting-p (target)
+  "分支和歷史查詢的 TARGET 只能使用空閒位置。"
+  (or (eq target 'branches) (eq (car-safe target) 'log)))
+
 (defun traceforge-git-query--check-slot (target reservation)
-  "核對 TARGET 的預約 RESERVATION，分支查詢不可取代其他查詢。"
-  (when (and (eq target 'branches) (traceforge-git-query-busy-p))
+  "核對 TARGET 和預約 RESERVATION 是否可使用查詢位置。"
+  (when (and (traceforge-git-query--nonpreempting-p target) (traceforge-git-query-busy-p))
     (user-error "Git 忙碌中，請稍後再試"))
   (traceforge-git-query--available reservation))
 
@@ -756,12 +855,15 @@
     (setf (traceforge-git-job-program job) (traceforge-git-query-program root))
     (traceforge-git-query-load source 'traceforge-run-console 'traceforge-run-console-prepare)
     (cond
+     ((eq (car-safe target) 'log)
+      (setf (traceforge-git-job-oid job) (nth 1 target) (traceforge-git-job-skip job) (nth 2 target)))
      ((eq target 'branches) (setf (traceforge-git-job-branches job) t))
      ((traceforge-git-entry-p target) (traceforge-git-query--compare job target))
      (t (setf (traceforge-git-job-oid job) target)))
     ;; 載入模組與清理舊程序期間都可能有新的預約。
     (traceforge-git-query--check-slot target reservation)
-    (unless (eq target 'branches) (traceforge-git-query-cancel traceforge-git-query--current))
+    (unless (traceforge-git-query--nonpreempting-p target)
+      (traceforge-git-query-cancel traceforge-git-query--current))
     (traceforge-git-query--available reservation)
     (when traceforge-git-query--current (user-error "已有新的 Git 查詢"))
     (setq traceforge-git-query--current job)
@@ -780,6 +882,15 @@
 (defun traceforge-git-query-head (job)
   "取得 JOB 成功交付清單時的版本與分支配對。首次提交前版本為 nil，分離時分支為 nil。"
   (traceforge-git-job-head job))
+
+(defun traceforge-git-query-log (source callback &optional oid skip)
+  "用 SOURCE 讀取一頁歷史並交給 CALLBACK。指定 OID 時可略過 SKIP 筆。
+未指定起點時查詢目前提交。若忙碌則拒絕，不會取代現有工作。"
+  (when (and skip (not (and oid (natnump skip) (<= skip 2147483647))))
+    (user-error "Git 歷史分頁位置無效"))
+  (let ((case-fold-search nil))
+    (when oid (setq oid (traceforge-git-query--oid oid))))
+  (traceforge-git-query--start source (list 'log oid (or skip 0)) callback))
 
 (defun traceforge-git-query-branches (source callback)
   "從 SOURCE 查詢分支，將目前分支和清單或失敗原因交給 CALLBACK。

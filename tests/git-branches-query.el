@@ -109,7 +109,8 @@
         (traceforge-git-query-cancel job)))
     (should-not (traceforge-git-query-busy-p))))
 
-(ert-deftest tf-gq-branches-reentry ()
+(defun tf-gqb-reentry (start)
+  "核對 START 在載入期間遇到預約或新查詢時不會搶占。"
   (dolist (kind '(reserve status))
     (tf-gq-with "refs"
       (let ((loader (symbol-function 'traceforge-git-query-load)) slot job)
@@ -120,10 +121,13 @@
                            (cl-letf (((symbol-function 'traceforge-git-query-load) loader))
                              (if (eq kind 'reserve) (setq slot (traceforge-git-query-reserve))
                                (setq job (tf-gq-start))))))))
-              (should-error (tf-gqb-start) :type 'user-error)
+              (should-error (funcall start) :type 'user-error)
               (if (eq kind 'reserve) (should slot) (should (traceforge-git-query-active-p job))))
           (when job (traceforge-git-query-cancel job))
           (when slot (traceforge-git-query-release slot)))))))
+
+(ert-deftest tf-gq-branches-reentry ()
+  (tf-gqb-reentry #'tf-gqb-start))
 
 (ert-deftest tf-gq-branches-replaced ()
   (tf-gq-with "refs"

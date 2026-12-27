@@ -1,0 +1,80 @@
+;;; code-mereology-leaf: lisp/sd-leaf-git.md -*- lexical-binding: t; -*-
+(require 'traceforge-git)
+(setq tf-gq-selector "^tf-panel-")
+
+(defmacro tf-panel-with (folder &rest body)
+  "在隔離的真實儲存庫 FOLDER 內勾選 edit 後執行 BODY。"
+  (declare (indent 1))
+  `(tf-gq-with ,folder
+     (let ((traceforge-git-directory tf-gq-source))
+       (unwind-protect
+           (progn
+             (traceforge-appearance-apply (traceforge-appearance-defaults))
+             (traceforge-actions-mode 1)
+             (traceforge-workbench-start tf-gq-root nil)
+             (traceforge-git-mode 1)
+             (traceforge-git-toggle)
+             (tf-gq-wait (lambda () (not traceforge-git--pending)))
+             (should (equal (traceforge-git-entry-path (traceforge-git--item)) "edit"))
+             (traceforge-git--mark)
+             (with-current-buffer traceforge-git--draft (insert "修正\n\n#12"))
+             ,@body)
+         (traceforge-workbench-rollback-start)
+         (traceforge-actions-mode -1)))))
+
+(defun tf-panel-wait ()
+  "等候提交與繪製結束。"
+  (tf-gq-wait (lambda () (not (or traceforge-git--sending traceforge-git--pending))))
+  (should-not traceforge-git-query--reservation)
+  (should-not (buffer-local-value 'buffer-read-only traceforge-git--draft)))
+
+(ert-deftest tf-panel-cancel-success ()
+  "先取消再提交，未勾選的 keep 保留在清單，實際版本由外層腳本核對。"
+  (tf-panel-with "panel"
+    (let ((head traceforge-git--head))
+      (traceforge-git--send)
+      (traceforge-git--interrupt)
+      (tf-panel-wait)
+      (should (equal head traceforge-git--head))
+      (should (= 1 (traceforge-git-marks-count traceforge-git--marks)))
+      (should (equal "修正\n\n#12" (traceforge-git-message-text traceforge-git--draft)))
+      (traceforge-git--send)
+      (tf-panel-wait)
+      (should (car traceforge-git--head))
+      (should-not (equal head traceforge-git--head))
+      (should (traceforge-git-message-blank-p traceforge-git--draft))
+      (should (zerop (traceforge-git-marks-count traceforge-git--marks)))
+      (should (equal (traceforge-git-entry-path (traceforge-git--item)) "keep")))))
+
+(ert-deftest tf-panel-reject ()
+  "提交掛鉤拒絕時顯示失敗，保留勾選和草稿。"
+  (tf-panel-with "reject"
+    (traceforge-git--send)
+    (tf-panel-wait)
+    (should (string-search "失敗" traceforge-git--hint))
+    (should (= 1 (traceforge-git-marks-count traceforge-git--marks)))
+    (should (equal "修正\n\n#12" (traceforge-git-message-text traceforge-git--draft)))
+    (with-current-buffer traceforge-git--output (should (string-search "rejected" (buffer-string))))))
+
+(ert-deftest tf-panel-stop ()
+  "掛鉤核對工作目錄和命令列，確認時間和 PID 後才同意終止。"
+  (tf-panel-with "panel-pre"
+    (let ((start (floor (float-time))) (marker (expand-file-name ".git/running" tf-gq-root)))
+      (traceforge-git--send)
+      (tf-gq-wait (lambda () (or (file-exists-p marker) (not traceforge-git--sending))))
+      (let* ((data (with-temp-buffer (insert-file-contents marker)
+                                      (mapcar #'string-to-number (split-string (buffer-string)))))
+             (ids (list (car data) (cadr data))) answer)
+        (should (<= start (nth 2 data) (float-time)))
+        (should (length= (seq-intersection ids (list-system-processes)) 2))
+        (cl-letf (((symbol-function 'traceforge-popup-confirm)
+                   (lambda (_title _text spec)
+                     (should (eq (plist-get spec :default) 'cancel))
+                     (setq answer (plist-get spec :callback)) 'test)))
+          (traceforge-git--interrupt)
+          (funcall answer t))
+        (tf-panel-wait)
+        (should-not (seq-intersection ids (list-system-processes)))
+        (should (string-search "終止" traceforge-git--hint))
+        (should (= 1 (traceforge-git-marks-count traceforge-git--marks)))
+        (should-not (traceforge-git-message-blank-p traceforge-git--draft))))))

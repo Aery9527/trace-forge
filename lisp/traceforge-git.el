@@ -5,9 +5,17 @@
 (require 'traceforge-actions)
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
+(require 'traceforge-popup)
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
+(declare-function traceforge-git-message-text "traceforge-git-message" (draft))
+(declare-function traceforge-git-message-clear "traceforge-git-message" (draft))
+(declare-function traceforge-git-marks-selected "traceforge-git-marks" (marks))
+(declare-function traceforge-git-submit-start "traceforge-git-submit" (source head marks message callback))
+(declare-function traceforge-git-submit-phase "traceforge-git-submit" (job))
+(declare-function traceforge-git-submit-cancel "traceforge-git-submit" (job))
+(declare-function traceforge-git-submit-terminate "traceforge-git-submit" (job))
 (declare-function traceforge-git-message-create "traceforge-git-message" (&optional root))
 (declare-function traceforge-git-message-save "traceforge-git-message" (draft))
 (declare-function traceforge-git-message-blank-text-p "traceforge-git-message" (text))
@@ -64,7 +72,22 @@
 
 (cl-defstruct traceforge-git-update
   "一次更新的查詢和繪製進度。"
-  query head rows changes untracked marks)
+  query head rows changes untracked marks summary committed)
+
+(cl-defstruct traceforge-git-submission
+  "保護送出時的草稿，並識別本次提交與輪詢。"
+  draft text read-only job timer progress)
+
+(defvar traceforge-git--sending nil "從儲存開始到收到結果的唯一工作。")
+(defvar traceforge-git--dialog nil "仍有效的提交確認窗。")
+(defvar traceforge-git--unknown nil "再次提交前須確認已檢查紀錄。")
+(defvar traceforge-git--output nil "最近一次提交的唯讀輸出。")
+
+(defconst traceforge-git--busy "提交進行中，請先取消或終止提交。")
+
+(defun traceforge-git--idle ()
+  "拒絕影響進行中提交的操作。"
+  (when traceforge-git--sending (user-error "%s" traceforge-git--busy)))
 
 (defvar traceforge-git--head nil "目前清單可用的版本與分支，更新中或無效時為 nil。")
 (defvar traceforge-git--last-head nil "上次成功交付的版本與分支，只供重新整理後比對。")
@@ -217,6 +240,7 @@
 (defun traceforge-git--mark (&optional pos)
   "切換 POS 或目前列的勾選，保留反白與預覽。"
   (interactive)
+  (traceforge-git--idle)
   (when traceforge-git--pending (user-error "變更清單更新中"))
   (unless traceforge-git--marks (user-error "沒有可勾選的項目"))
   (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
@@ -373,6 +397,7 @@
 
 (defun traceforge-git--compare (position origin)
   "從 ORIGIN 開啟清單 POSITION 的比較。清單與預覽共用一個查詢位置。"
+  (traceforge-git--idle)
   (when traceforge-git--pending (user-error "變更清單更新中"))
   (when-let* ((row (get-text-property position 'traceforge-git-item traceforge-git--buffer))
               ((traceforge-git-entry-p row)))
@@ -423,6 +448,7 @@
 
 (defun traceforge-git--change (step)
   "從讀取目標或現有預覽出發，依 STEP 方向選取並比較檔案。"
+  (traceforge-git--idle)
   (let* ((from (or traceforge-git--reading traceforge-git--preview))
          (pos (and from (with-current-buffer traceforge-git--buffer
                           (traceforge-git--neighbor (traceforge-git-comparison-position from) step)))))
@@ -533,9 +559,11 @@
        (replace-regexp-in-string traceforge-git-query--raw "�" (substring-no-properties (cdr head)) t t) t t)
     (concat "HEAD " (substring (car head) 0 8))))
 
-(defun traceforge-git--publish-head (head lost)
-  "與清單同時交付 HEAD，合併版本變更和取消 LOST 筆勾選的提示。"
+(defun traceforge-git--publish-head (update lost)
+  "與清單同時交付 UPDATE 的版本，合併結果和取消 LOST 筆勾選的提示。"
   (let* ((old traceforge-git--last-head)
+         (head (traceforge-git-update-head update))
+         (summary (traceforge-git-update-summary update))
          (name (traceforge-git--branch-name head))
          (width (string-width name))
          (label (if (<= width 24) name
@@ -544,14 +572,14 @@
          (tip (concat name "\n" (or (car head) "尚無提交")))
          (change (cond
                   ((or (not old) (equal old head)) nil)
-                  ((equal (cdr old) (cdr head)) "HEAD 已更新")
+                  ((equal (cdr old) (cdr head)) (unless (traceforge-git-update-committed update) "HEAD 已更新"))
                   (t (concat "分支已變更為 " label))))
          (removed (when (> lost 0) (format "已取消 %d 筆勾選" lost))))
     (setq traceforge-git--branch
           (propertize (concat "    " (string-replace "%" "%%" label)) 'help-echo tip)
           traceforge-git--head head traceforge-git--last-head head)
-    (traceforge-git--hint (when (or change removed)
-                            (string-join (delq nil (list change removed)) "，")))))
+    (traceforge-git--hint (when (or summary change removed)
+                            (string-join (delq nil (list summary change removed)) "，")))))
 
 (defun traceforge-git--publish (update)
   "一次換上 UPDATE 的兩組資料。"
@@ -568,7 +596,7 @@
       (dolist (window (get-buffer-window-list (current-buffer) nil t))
         (set-window-point window (point)))
       (setq traceforge-git--pending nil)
-      (traceforge-git--publish-head (traceforge-git-update-head update)
+      (traceforge-git--publish-head update
                                     (- count (traceforge-git-marks-count traceforge-git--marks))))))
 
 (defun traceforge-git--notice (text)
@@ -621,14 +649,18 @@
        (reason (traceforge-git--notice reason))
        ((not head) (traceforge-git--notice "未取得 Git 版本，請重新整理。"))
        ((not (traceforge-git--trusted-p)) (traceforge-git--notice traceforge-git--trust))
-       (rows
+       (t
         (setf (traceforge-git-update-head update) head
               (traceforge-git-update-rows update) rows)
-        (traceforge-git--render update))
-       (t
-        (let ((lost (if traceforge-git--marks (traceforge-git-marks-count traceforge-git--marks) 0)))
-          (traceforge-git--notice "No changes")
-          (traceforge-git--publish-head head lost)))))))
+        (traceforge-git--display-rows update))))))
+
+(defun traceforge-git--display-rows (update)
+  "將已驗證的 UPDATE 交付清單，包含沒有變更的情況。"
+  (if (traceforge-git-update-rows update)
+      (traceforge-git--render update)
+    (let ((lost (if traceforge-git--marks (traceforge-git-marks-count traceforge-git--marks) 0)))
+      (traceforge-git--notice "No changes")
+      (traceforge-git--publish-head update lost))))
 
 (defun traceforge-git--check (update)
   "查詢被取代或失去授權時不會發出完成通知，仍須結束 UPDATE。"
@@ -643,6 +675,7 @@
 (defun traceforge-git-refresh ()
   "重新查詢目前專案，保留畫面直到結果備妥。"
   (interactive)
+  (traceforge-git--idle)
   (setq traceforge-git--head nil traceforge-git--branch nil)
   (traceforge-git--cancel)
   (traceforge-git--close)
@@ -666,6 +699,205 @@
               (if early (traceforge-git--receive update (car early) (cdr early))
                 (setq traceforge-git--watch (run-at-time 0.25 0.25 #'traceforge-git--check update)))))
         ((error quit) (traceforge-git--notice (error-message-string err)))))))
+
+(defun traceforge-git--inputs ()
+  "核對並傳回本次送出的所有輸入，供儲存前後比對。"
+  (when traceforge-git--pending (user-error "變更清單更新中"))
+  (unless (traceforge-git--trusted-p) (user-error "%s" traceforge-git--trust))
+  (unless traceforge-git--head (user-error "請先重新整理變更清單"))
+  (unless (and traceforge-git--marks (> (traceforge-git-marks-count traceforge-git--marks) 0))
+    (user-error "請先勾選要提交的變更"))
+  (unless (buffer-live-p traceforge-git--draft) (user-error "請先開啟提交訊息欄"))
+  (let ((text (traceforge-git-message-text traceforge-git--draft)))
+    (when (traceforge-git-message-blank-text-p text) (user-error "請填寫提交訊息"))
+    (list text traceforge-git--draft traceforge-git--head traceforge-git-directory
+          (traceforge-git-marks-selected traceforge-git--marks))))
+
+(defun traceforge-git--phase (request)
+  "取得 REQUEST 當下階段，尚未啟動 Git 時正在儲存。"
+  (let ((job (traceforge-git-submission-job request)))
+    (if job (traceforge-git-submit-phase job) 'saving)))
+
+(defun traceforge-git--progress (request)
+  "只在 REQUEST 的進度文字改變時更新標頭。"
+  (when (eq request traceforge-git--sending)
+    (let ((label (pcase (traceforge-git--phase request)
+                   ('saving "儲存中")
+                   ('status "核對變更中")
+                   ('inspect "檢查儲存庫中")
+                   ('trial "試跑中")
+                   ('diagnose "診斷中")
+                   ('commit "提交中")
+                   ('recheck "重查變更中"))))
+      (unless (equal label (traceforge-git-submission-progress request))
+        (setf (traceforge-git-submission-progress request) label)
+        (force-mode-line-update t)))))
+
+(defun traceforge-git--dismiss ()
+  "先撤回確認資格，再關閉彈窗。"
+  (when-let* ((frame traceforge-git--dialog))
+    (setq traceforge-git--dialog nil)
+    (traceforge-popup-close frame)))
+
+(defun traceforge-git--confirm (title text action)
+  "以 TITLE 和 TEXT 詢問，限本次確認才執行 ACTION。"
+  (when traceforge-git--dialog (user-error "請先回答提交確認"))
+  (let (frame)
+    (setq frame
+          (traceforge-popup-confirm
+           title text
+           (list :accept title :cancel "取消" :default 'cancel
+                 :callback (lambda (accepted)
+                             (when (eq frame traceforge-git--dialog)
+                               (setq traceforge-git--dialog nil)
+                               (when accepted (funcall action))))))
+          traceforge-git--dialog frame)))
+
+(defun traceforge-git--interrupt ()
+  "依此刻的實際階段取消或確認終止，不依賴畫面上次顯示的進度。"
+  (let* ((request (or traceforge-git--sending (user-error "目前沒有提交")))
+         (job (traceforge-git-submission-job request)))
+    (pcase (traceforge-git--phase request)
+      ((or 'status 'inspect 'trial 'diagnose) (traceforge-git-submit-cancel job))
+      ('commit
+       (traceforge-git--confirm
+        "終止提交" "提交可能已寫入，終止後請檢查提交紀錄和索引鎖。"
+        (lambda ()
+          (when (and (eq request traceforge-git--sending)
+                     (eq (traceforge-git--phase request) 'commit))
+            (traceforge-git-submit-terminate job)))))
+      (_ (user-error "儲存或重查中，請稍候")))))
+
+(defun traceforge-git--release (request)
+  "停止 REQUEST 的輪詢並還原原稿的唯讀狀態。"
+  (when (eq request traceforge-git--sending)
+    (setq traceforge-git--sending nil)
+    (when-let* ((timer (traceforge-git-submission-timer request))) (cancel-timer timer))
+    (when-let* ((draft (traceforge-git-submission-draft request)) ((buffer-live-p draft)))
+      (with-current-buffer draft (setq buffer-read-only (traceforge-git-submission-read-only request))))
+    (traceforge-git--dismiss)
+    (force-mode-line-update t)))
+
+(defun traceforge-git--owns-output-p ()
+  "只管理尚未另存成檔案的輸出。"
+  (and (buffer-live-p traceforge-git--output) (not (buffer-file-name traceforge-git--output))))
+
+(defun traceforge-git--withdraw ()
+  "強制清理時撤回交付資格，重查由原工作自行結束。"
+  (traceforge-git--dismiss)
+  (when-let* ((request traceforge-git--sending))
+    (traceforge-git--release request)
+    (let ((job (traceforge-git-submission-job request)))
+      (pcase (traceforge-git--phase request)
+        ('commit (traceforge-git-submit-terminate job))
+        ((or 'status 'inspect 'trial 'diagnose) (traceforge-git-submit-cancel job)))))
+  (when (traceforge-git--owns-output-p) (kill-buffer traceforge-git--output))
+  (setq traceforge-git--output nil traceforge-git--unknown nil))
+
+(defun traceforge-git--summary (result)
+  "組成 RESULT 的單行結果，不含草稿與 Git 輸出。"
+  (let ((label (pcase (plist-get result :outcome)
+                 ('committed "已提交")
+                 ('cancelled "已取消提交")
+                 ('failed "提交失敗")
+                 (_ "提交結果不明")))
+        (reason (plist-get result :reason)))
+    (replace-regexp-in-string
+     (rx (or cntrl (in "\u2028\u2029"))) " "
+     (cond ((not reason) label) ((string-prefix-p label reason) reason) (t (concat label "。" reason))))))
+
+(defun traceforge-git--record (result summary)
+  "只在專用緩衝區保留 SUMMARY 與本次 RESULT 的輸出。"
+  (unless (traceforge-git--owns-output-p)
+    (setq traceforge-git--output (generate-new-buffer "*TraceForge Commit Output*"))
+    (with-current-buffer traceforge-git--output
+      (special-mode)
+      (buffer-disable-undo)))
+  (with-current-buffer traceforge-git--output
+    (let ((inhibit-read-only t))
+      (widen)
+      (erase-buffer)
+      (insert summary "\n")
+      (when-let* ((lock (plist-get result :lock))) (insert "請檢查鎖定檔 " lock "\n"))
+      (when (plist-get result :truncated) (insert "輸出已截斷，只保留最後 64 KiB。\n"))
+      (insert (or (plist-get result :output) ""))
+      (goto-char (point-min)))))
+
+(defun traceforge-git--clear-sent (request)
+  "只清除與 REQUEST 相同、仍由本工具管理的草稿。"
+  (let ((draft (traceforge-git-submission-draft request)))
+    (when (and (eq draft traceforge-git--draft) (buffer-live-p draft)
+               (not (buffer-file-name draft))
+               (eq (buffer-local-value 'major-mode draft) 'traceforge-git-message-mode)
+               (equal (traceforge-git-message-text draft) (traceforge-git-submission-text request)))
+      (let ((inhibit-read-only t)) (traceforge-git-message-clear draft))
+      (traceforge-git-message-save draft))))
+
+(defun traceforge-git--replace (result summary)
+  "用 RESULT 的版本和清單分批更新，保留 SUMMARY 到清單交付。"
+  (let ((update (make-traceforge-git-update
+                 :head (plist-get result :head) :rows (plist-get result :rows)
+                 :summary summary :committed (eq (plist-get result :outcome) 'committed))))
+    (traceforge-git--close)
+    (setq traceforge-git--head nil traceforge-git--branch nil traceforge-git--pending update)
+    (traceforge-git--hint summary)
+    (traceforge-git--display-rows update)))
+
+(defun traceforge-git--complete (request result)
+  "僅接收目前 REQUEST 的 RESULT 一次。"
+  (when (eq request traceforge-git--sending)
+    (let* ((outcome (plist-get result :outcome))
+           (summary (traceforge-git--summary result)))
+      (unwind-protect
+          (progn
+            (when (eq outcome 'unknown) (setq traceforge-git--unknown t traceforge-git--head nil))
+            (when (eq outcome 'committed)
+              (setq traceforge-git--marks nil traceforge-git--head nil)
+              (traceforge-git--clear-sent request))
+            (cond
+             ((not (traceforge-git--trusted-p)) (traceforge-git--notice traceforge-git--trust))
+             ((plist-get result :head) (traceforge-git--replace result summary))
+             ((eq outcome 'committed) (traceforge-git--notice "已提交，請重新整理變更清單。")))
+            (unless traceforge-git--head (traceforge-git--hint summary))
+            (traceforge-git--record result summary))
+        (traceforge-git--release request)
+        (message "%s" summary)))))
+
+(defun traceforge-git--begin (inputs)
+  "先保護草稿並儲存，再比對 INPUTS，啟動實際提交。"
+  (traceforge-git-query-load traceforge-git-directory 'traceforge-git-submit 'traceforge-git-submit-start)
+  (traceforge-git--cancel)
+  (let* ((draft traceforge-git--draft)
+         (request (make-traceforge-git-submission
+                   :draft draft :text (car inputs) :read-only (buffer-local-value 'buffer-read-only draft))))
+    (setq traceforge-git--sending request)
+    (unwind-protect
+        (progn
+          (with-current-buffer draft (setq buffer-read-only t))
+          (traceforge-git--progress request)
+          (traceforge-editing-save-all)
+          (unless (and (eq request traceforge-git--sending) (equal inputs (traceforge-git--inputs)))
+            (user-error "提交內容已改變，請重新確認"))
+          (setf (traceforge-git-submission-timer request)
+                (run-at-time 0.2 0.2 #'traceforge-git--progress request))
+          (setf (traceforge-git-submission-job request)
+                (traceforge-git-submit-start
+                 traceforge-git-directory traceforge-git--head traceforge-git--marks (car inputs)
+                 (lambda (result) (traceforge-git--complete request result))))
+          (traceforge-git--progress request))
+      (unless (traceforge-git-submission-job request) (traceforge-git--release request)))))
+
+(defun traceforge-git--send ()
+  "核對清單與草稿，結果不明時先確認已檢查紀錄。"
+  (traceforge-git--idle)
+  (let ((inputs (traceforge-git--inputs)))
+    (if (not traceforge-git--unknown)
+        (traceforge-git--begin inputs)
+      (traceforge-git--confirm
+       "已檢查，繼續提交" "上次提交結果不明。是否已檢查提交紀錄，確認仍需提交？"
+       (lambda ()
+         (setq traceforge-git--unknown nil)
+         (traceforge-git--send))))))
 
 (defconst traceforge-git--button
   (propertize "  \ue72c  " 'face 'traceforge-workbench-symbol 'mouse-face 'highlight
@@ -695,7 +927,10 @@
   (setq-local truncate-lines t cursor-type nil mode-line-format nil
               bidi-paragraph-direction 'left-to-right
               default-directory traceforge-git--root
-              header-line-format (list traceforge-git--button "Local Changes"
+              header-line-format (list '(:eval (when traceforge-git--sending
+                                                 (concat (traceforge-git-submission-progress traceforge-git--sending)
+                                                         "… ")))
+                                       traceforge-git--button "Local Changes"
                                        '(:eval (when traceforge-git--pending "    Updating…"))
                                        '(:eval (and traceforge-git--hint (list traceforge-git--hint)))
                                        '(:eval (and traceforge-git--branch (list traceforge-git--branch))))
@@ -794,6 +1029,12 @@
 
 (defun traceforge-git--save-draft ()
   "關閉前保存已開啟的草稿，失敗時阻止關閉。"
+  (if traceforge-git--sending
+      (progn (message "%s" traceforge-git--busy) nil)
+    (traceforge-git--save-idle-draft)))
+
+(defun traceforge-git--save-idle-draft ()
+  "沒有提交進行時保存草稿。"
   (or (not (buffer-live-p traceforge-git--draft))
       (condition-case failure
           (with-current-buffer traceforge-git--draft
@@ -818,6 +1059,7 @@
 
 (defun traceforge-git--disable ()
   "只撤回本次登記和建立的資源。"
+  (traceforge-git--withdraw)
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
   (remove-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
   (remove-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)

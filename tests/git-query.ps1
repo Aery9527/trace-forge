@@ -228,6 +228,9 @@ if ($SubmitBenchmark) {
 if ($Submit) {
     . "$PSScriptRoot/git-submit.ps1"
     New-SubmitFixtures
+    foreach ($unit in 'editing','git','git-message') {
+        [IO.File]::Copy("$root/lisp/traceforge-$unit.el", "$lib/traceforge-$unit.el")
+    }
 }
 if ($Submit -or $SubmitBenchmark) {
     foreach ($unit in 'git-marks','git-content','git-command','git-submit') {
@@ -239,7 +242,8 @@ if ($Compile) {
     Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
     if ($Submit) {
-        Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-submit.el")
+        Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-submit.el","$lib/traceforge-git.el")
+        if (![IO.File]::Exists("$lib/traceforge-git.elc")) { throw '未編譯 Commit 工具窗' }
         if (![IO.File]::Exists("$lib/traceforge-git-submit.elc")) { throw '未編譯提交流程' }
     }
 }
@@ -251,7 +255,10 @@ elseif ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }
 if ($DiffBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-diff.el") }
 Invoke-QueryEmacs $options
-if ($Submit) { Test-SubmitFixtures }
+if ($Submit) {
+    Invoke-QueryEmacs @('-l',"$PSScriptRoot/git-query.el",'-l',"$PSScriptRoot/git-panel-submit.el")
+    Test-SubmitFixtures
+}
 if ($SubmitBenchmark) {
     $head = Invoke-QueryGit @('rev-parse','HEAD~22')
     foreach ($i in 1..22) {

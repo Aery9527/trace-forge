@@ -1,8 +1,10 @@
 # code-mereology-leaf: lisp/sd-leaf-git-submit.md
 # 只由 git-query.ps1 -Submit 載入。所有提交只在本次隔離的儲存庫進行。
 
+$submitCases = 'success','first','reject','lock','merge','again','pre','post','fake','panel','panel-pre'
+
 function New-SubmitFixtures {
-    foreach ($name in 'success','first','reject','lock','merge','again','pre','post','fake') {
+    foreach ($name in $submitCases) {
         $repo = New-QueryRepo $name
         $null = Invoke-QueryGit @('config','user.name','TraceForge')
         $null = Invoke-QueryGit @('config','user.email','test@example.invalid')
@@ -47,8 +49,8 @@ git -c core.quotepath=false diff --cached --name-only -- '*.txt' > .git/checked
                 [IO.File]::WriteAllText("$repo/.git/info/exclude","delete`n")
                 [IO.File]::WriteAllText("$repo/delete","reappeared")
             }
-            {$_ -in 'pre','post'} {
-                $hook = "$name-commit"
+            {$_ -in 'pre','post','panel-pre'} {
+                $hook = if ($name -eq 'post') { 'post-commit' } else { 'pre-commit' }
                 [IO.File]::WriteAllText("$repo/.git/hooks/$hook","#!/bin/sh`nexec '$($Python.Replace('\','/'))' -I -S .git/pause.py $name`n")
                 [IO.File]::WriteAllText("$repo/.git/pause.py",@'
 import os, pathlib, sys, time
@@ -64,10 +66,10 @@ time.sleep(15)
 }
 
 function Test-SubmitFixtures {
-    foreach ($name in 'success','first','reject','lock','merge','again','pre','post','fake') {
+    foreach ($name in $submitCases) {
         $repo = "$lab/$name"
         $changed = (Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids[$name]
-        if ($changed -ne ($name -in 'success','first','post')) { throw "HEAD 不符 $name" }
+        if ($changed -ne ($name -in 'success','first','post','panel')) { throw "HEAD 不符 $name" }
         if ((Invoke-QueryGit @('show',':keep')) -cne 'staged') { throw "未勾選的暫存被更動 $name" }
         if ($changed) {
             if ((Invoke-QueryGit @('log','-1','--format=%B')) -cne "修正`n`n#12") { throw "提交訊息不符 $name" }

@@ -153,6 +153,12 @@
     (should (equal (traceforge-actions-name "Vcs.Log.ShowDetailsAction") "Show Details"))
     (should-not (traceforge-actions-keys "Vcs.Log.ShowDetailsAction"))))
 
+(ert-deftest tf-actions-history-name ()
+  (tf-with-actions
+    (traceforge-actions-register "Vcs.ShowTabbedFileHistory" #'forward-char nil)
+    (should (equal (traceforge-actions-name "Vcs.ShowTabbedFileHistory") "Show History"))
+    (should-not (traceforge-actions-keys "Vcs.ShowTabbedFileHistory"))))
+
 (ert-deftest tf-actions-log-name ()
   (tf-with-actions
     (traceforge-actions-register "Vcs.Show.Log" #'forward-char nil)

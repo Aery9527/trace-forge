@@ -74,6 +74,7 @@
     ("ChangesView.AddUnversioned" . "Add to VCS")
     ("Git.Branches" . "Branches…")
     ("Vcs.Show.Log" . "Show Git Log")
+    ("Vcs.ShowTabbedFileHistory" . "Show History")
     ("Vcs.Log.ShowDetailsAction" . "Show Details")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")

@@ -3,12 +3,13 @@
 - `parts`:
 - `depends`:
     - [Git 差異的磁碟內容](../scripts/sd-leaf-git-disk.md): 準備腳本請求並解讀原始位元組或拒絕原因。
+    - [Git 加入前的路徑檢查](../scripts/sd-leaf-git-paths.md): 準備整批核對請求與檢查回報。
     - [Git 文字與差異區塊](sd-leaf-git-patch.md): 使用待比較的正規化文字。
 - `tags`:
 
 ## 職責與邊界
 
-[檔案模組](traceforge-git-files.el)準備兩種程序的設定，核對讀取回報，管理一次比較、加入或提交用的暫存檔。呼叫端負責確認專案信任、工作樹根、清單項目及 Git 程式，啟動與停止程序、移除繼承的 Git 環境覆寫、檢查結束碼與輸出上限，並安排清理與重試。
+[檔案模組](traceforge-git-files.el)準備 Git 比較與檔案查詢的程序設定，核對讀取回報，管理一次比較、加入或提交用的暫存檔。呼叫端負責確認專案信任、工作樹根、清單項目及 Git 程式，啟動與停止程序、移除繼承的 Git 環境覆寫、檢查結束碼與輸出上限，並安排清理與重試。
 
 ```mermaid
 flowchart TB
@@ -24,7 +25,9 @@ flowchart TB
     Diff --> Use["呼叫端使用暫存檔"]
     Files --> Use
     Write -->|加入| Path["交付路徑檔的位置"]
-    Path --> Use
+    Path --> Verify["核對路徑與筆數"]
+    Verify -->|通過| Use
+    Verify -->|拒絕| Close
     Write -->|失敗| Close["清理自有檔案與空目錄"]
     Use --> Close
     Close -->|失敗| Retry["由呼叫端重試或提示"]
@@ -49,6 +52,11 @@ flowchart TB
 - `traceforge-git-files-commit` 接受提交用的識別物件、已核對的路徑與訊息位元組配對、授權核對函式。只接受兩份單位元組字串。逐檔核對授權，沿用獨佔建立及記錄識別碼的步驟，依序原樣寫入 `paths` 和 `message`。例如 `舊\0新\0` 的兩個 NUL 和訊息結尾的 LF 都保留，不加 BOM。成功時回傳兩個絕對路徑組成的配對。
 - `traceforge-git-files-verify` 在啟動 Git 前確認目錄與檔案識別碼未改，只含本次建立的檔案。加入只允許 `paths`，提交須有 `paths` 和 `message`。成功回傳 t，否則拒絕。不檢查原地修改的檔案內容。
 - 任一檔案寫入前被撤銷授權或遇到同名檔案時停止。由呼叫端清理已建立的檔案，不覆蓋同名檔案。
+
+## 加入前檢查
+
+- `traceforge-git-files-check` 接受安裝端 Lisp 目錄、專案根與本次加入用的識別物件。核對用途及暫存目錄後，沿用單檔查詢的 PowerShell 位置限制、參數格式、工作目錄及環境變數。改用 `../scripts/check-git-paths.ps1`，將第二個輸入換成本次 `paths` 的絕對路徑。呼叫端須在每次啟動前另行核對授權與檔案。
+- `traceforge-git-files-checked` 接受正常結束後的完整回報位元組及原選取的相對檔名串列。僅在回報成功且正整數筆數與選取數相符時回傳 t。其餘回報均以 `user-error` 拒絕。只在錯誤代碼已知且回報的相對路徑屬於選取時顯示該路徑。回報不完整、夾有多餘輸出或筆數不符時，不顯示未核對的檔名。
 
 ## 共用清理與限制
 

@@ -9,15 +9,18 @@
     ("offline" . "檔案離線或需要下載") ("large" . "檔案超過 1 MiB")
     ("changed" . "讀取過程中檔案已變更") ("read" . "無法讀取檔案")))
 
-(defun traceforge-git-files-disk (source root path)
-  "準備安裝目錄 SOURCE 的腳本，用來查詢 ROOT 內的相對路徑 PATH。"
-  (let ((program (getenv "TRACEFORGE_SHELL"))
-        (script (expand-file-name "../scripts/read-git-file.ps1" (file-name-as-directory source)))
-        (case-fold-search t))
+(defun traceforge-git-files--shell (root)
+  "核對 PowerShell 程式位於專案 ROOT 外。"
+  (let ((program (getenv "TRACEFORGE_SHELL")) (case-fold-search t))
     (unless (and program (string-match-p (rx bos (in "A-Za-z") ":" (in "/\\")
                                               (opt (* nonl) (in "/\\")) "pwsh.exe" eos) program)
                  (file-regular-p program) (not (file-in-directory-p program root)))
       (user-error "請設定專案外的 pwsh.exe 完整路徑"))
+    program))
+
+(defun traceforge-git-files--script (script root path)
+  "準備以 SCRIPT 核對 ROOT 與 PATH 的請求。"
+  (let ((program (traceforge-git-files--shell root)))
     (unless (file-regular-p script) (user-error "找不到 Git 讀取腳本 %s" script))
     (let* ((json (json-serialize (vector (file-name-as-directory root) path)))
            (encoded (base64-encode-string (encode-coding-string json 'utf-8-unix) t)))
@@ -25,6 +28,11 @@
       (list :program program :directory user-emacs-directory
             :arguments (list "-NoProfile" "-NonInteractive" "-File" script)
             :environment (list (concat "TRACEFORGE_GIT_FILE=" encoded))))))
+
+(defun traceforge-git-files-disk (source root path)
+  "準備安裝目錄 SOURCE 的腳本，用來查詢 ROOT 內的相對路徑 PATH。"
+  (traceforge-git-files--script
+   (expand-file-name "../scripts/read-git-file.ps1" (file-name-as-directory source)) root path))
 
 (defun traceforge-git-files--bytes (encoded)
   "確認 ENCODED 是無換行的標準 Base64 並檢查還原大小。"
@@ -165,6 +173,28 @@
                               names))
       (user-error "Git 暫存目錄或檔案已變更"))
     t))
+
+(defun traceforge-git-files-check (source root temp)
+  "準備以 SOURCE 的腳本在 ROOT 核對 TEMP 內的加入清單。"
+  (unless (eq (traceforge-git-files-purpose temp) 'add) (user-error "Git 暫存檔用途不符"))
+  (traceforge-git-files-verify temp)
+  (traceforge-git-files--script
+   (expand-file-name "../scripts/check-git-paths.ps1" (file-name-as-directory source)) root
+   (expand-file-name "paths" (traceforge-git-files-directory temp))))
+
+(defun traceforge-git-files-checked (bytes paths)
+  "核對加入前檢查的回報 BYTES 與選取的檔名清單 PATHS，不顯示未知路徑。"
+  (let ((reply (and (stringp bytes) (not (multibyte-string-p bytes))
+                    (ignore-errors (json-parse-string bytes)))))
+    (pcase reply
+      ((and `["ok" ,(and (pred integerp) n)] (guard (and (> n 0) (= n (length paths))))) t)
+      (`["path"] (user-error "加入版本控制的路徑無效"))
+      (`["read"] (user-error "無法讀取加入清單或查詢檔案"))
+      ((and `[,(and (or "link" "short" "missing" "type") reason) ,path]
+            (guard (member path paths)))
+       (user-error "%s，無法加入 %s" (if (equal reason "missing") "找不到檔案"
+                                       (cdr (assoc reason traceforge-git-files--errors))) path))
+      (_ (user-error "Git 加入前的檢查回報不符")))))
 
 (defun traceforge-git-files--discard (item)
   "只刪除識別碼仍符合 ITEM 的檔案。無法刪除時保留供重試。"

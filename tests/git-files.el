@@ -358,6 +358,47 @@
         (should (traceforge-git-files-verify temp))
         (should (traceforge-git-files-remove temp))))))
 
+(ert-deftest tf-gf-check ()
+  (tf-gf-lab
+    (let* ((checker (expand-file-name "check-git-paths.ps1" (file-name-directory script)))
+           (temp (traceforge-git-files-create root 'add))
+           (path (traceforge-git-files-add temp (car tf-gf-content) #'ignore)))
+      (tf-gf-denied "腳本" (traceforge-git-files-check source root temp))
+      (write-region "" nil checker nil 'silent)
+      (let* ((req (traceforge-git-files-check source root temp))
+             (env (plist-get req :environment)))
+        (should (equal (plist-get req :program) pwsh))
+        (should (equal (plist-get req :directory) user-emacs-directory))
+        (should (equal (plist-get req :arguments) (list "-NoProfile" "-NonInteractive" "-File" checker)))
+        (should (equal env (list (concat "TRACEFORGE_GIT_FILE="
+                                         (base64-encode-string
+                                          (encode-coding-string (json-serialize (vector root path)) 'utf-8-unix) t))))))
+      (setenv tf-gf-env nil)
+      (tf-gf-denied "pwsh" (traceforge-git-files-check source root temp))
+      (setenv tf-gf-env pwsh)
+      (should (traceforge-git-files-remove temp))
+      (should-error (traceforge-git-files-check source root temp) :type 'user-error)
+      (let ((commit (traceforge-git-files-create root 'commit)))
+        (traceforge-git-files-commit commit tf-gf-content #'ignore)
+        (tf-gf-denied "用途" (traceforge-git-files-check source root commit))
+        (should (traceforge-git-files-remove commit))))))
+
+(ert-deftest tf-gf-checked ()
+  (let ((paths (list "x" "檔😀")))
+    (should (traceforge-git-files-checked "[\"ok\",2]" paths))
+    (dolist (code '("link" "short" "missing" "type"))
+      (tf-gf-denied "檔😀" (traceforge-git-files-checked (format "[\"%s\",\"\\u6A94\\uD83D\\uDE00\"]" code) paths)))
+    (tf-gf-denied "路徑" (traceforge-git-files-checked "[\"path\"]" paths))
+    (tf-gf-denied "讀" (traceforge-git-files-checked "[\"read\"]" paths))))
+
+(ert-deftest tf-gf-checked-invalid ()
+  (dolist (bytes '("" "[]" "[\"ok\",0]" "[\"ok\",1]" "[\"ok\",2.0]" "[\"ok\",\"2\"]" "[\"ok\",2,1]"
+                   "[\"ok\",2]x" "[\"ok\",2][]" "[\"OK\",2]" "[\"unknown\",\"x\"]" "[\"type\",\"X\"]"
+                   "[\"link\",\"unsafe\"]" "[\"link\"]" "[\"type\",2]" "[\"link\",\"x\",\"unsafe\"]"))
+    (let ((err (should-error (traceforge-git-files-checked bytes '("x" "y")) :type 'user-error)))
+      (should-not (string-search "unsafe" (error-message-string err)))))
+  (should-error (traceforge-git-files-checked "[\"ok\",0]" nil) :type 'user-error))
+
 (defun tf-gf-run ()
   "在原生視窗執行比較檔案測試。"
   (prefer-coding-system 'utf-8)

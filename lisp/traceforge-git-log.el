@@ -324,6 +324,48 @@
           (funcall action)
         (when (< pos traceforge-git-log--footer) (traceforge-git-log--choose pos))))))
 
+(defvar traceforge-git-log--peers nil "共用重新整理的附屬緩衝區。")
+
+(defun traceforge-git-log--refresh-from-peer ()
+  "從附屬窗格重新整理歷史，保留目前焦點。"
+  (interactive)
+  (traceforge-git-log-refresh-current))
+
+(defun traceforge-git-log--refresh-map (keys command)
+  "以 KEYS 建立 COMMAND 的優先鍵位表。"
+  (when keys
+    (let ((map (make-sparse-keymap)))
+      (dolist (key keys) (define-key map (kbd key) command))
+      (list (cons t map)))))
+
+(defun traceforge-git-log--forget-peer ()
+  "目前緩衝區不再共用重新整理。"
+  (setq traceforge-git-log--peers (delq (current-buffer) traceforge-git-log--peers))
+  (kill-local-variable 'traceforge-git-log--maps)
+  (remove-hook 'kill-buffer-hook #'traceforge-git-log--forget-peer t)
+  (remove-hook 'change-major-mode-hook #'traceforge-git-log--forget-peer t)
+  (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-log--forget-peer t))
+
+(defun traceforge-git-log-set-refresh-buffers (buffers)
+  "開啟清單後以 BUFFERS 取代共用歷史重新整理鍵位的緩衝區。"
+  (unless (or (null buffers)
+              (and (buffer-live-p traceforge-git-log--buffer) (proper-list-p buffers)
+                   (cl-every (lambda (buf)
+                               (and (buffer-live-p buf) (not (eq buf traceforge-git-log--buffer))
+                                    (not (buffer-file-name buf))))
+                             buffers)))
+    (user-error "共用重新整理需要已開啟的歷史清單和專用的非檔案緩衝區"))
+  (dolist (buf traceforge-git-log--peers)
+    (when (and (buffer-live-p buf) (not (memq buf buffers)))
+      (with-current-buffer buf (traceforge-git-log--forget-peer))))
+  (setq traceforge-git-log--peers (delete-dups (copy-sequence buffers)))
+  (dolist (buf traceforge-git-log--peers)
+    (with-current-buffer buf
+      (add-hook 'kill-buffer-hook #'traceforge-git-log--forget-peer nil t)
+      (add-hook 'change-major-mode-hook #'traceforge-git-log--forget-peer nil t)
+      (add-hook 'after-set-visited-file-name-hook #'traceforge-git-log--forget-peer nil t)))
+  (when buffers (traceforge-git-log--keys)))
+
 (defun traceforge-git-log--keys ()
   "依目前方案重建清單鍵位，不啟用 Commit 動作。"
   (when (buffer-live-p traceforge-git-log--buffer)
@@ -338,11 +380,10 @@
         (dolist (key '([mouse-1] [double-mouse-1] [triple-mouse-1]))
           (define-key map key #'traceforge-git-log--click))
         (define-key map [escape] #'traceforge-workbench-focus)
-        (setq traceforge-git-log--maps
-              (when keys
-                (let ((refresh (make-sparse-keymap)))
-                  (dolist (key keys) (define-key refresh (kbd key) #'traceforge-git-log--refresh))
-                  (list (cons t refresh)))))
+        (setq traceforge-git-log--maps (traceforge-git-log--refresh-map keys #'traceforge-git-log--refresh))
+        (let ((peer-map (traceforge-git-log--refresh-map keys #'traceforge-git-log--refresh-from-peer)))
+          (dolist (buf traceforge-git-log--peers)
+            (with-current-buffer buf (setq traceforge-git-log--maps peer-map))))
         (setq traceforge-git-log--hint (concat "重新整理" (and keys (concat "  " (mapconcat #'traceforge-actions-key-name keys " / ")))))
         (use-local-map map)
         (traceforge-git-log--status)))))
@@ -352,6 +393,7 @@
   (when (eq (current-buffer) traceforge-git-log--buffer)
     (let ((selected (traceforge-git-log-selected-oid)))
       (setq traceforge-git-log--buffer nil)
+      (traceforge-git-log-set-refresh-buffers nil)
       (kill-local-variable 'traceforge-git-log--maps)
       (setq-default emulation-mode-map-alists
                     (remq 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists)))

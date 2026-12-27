@@ -306,6 +306,7 @@
 (defun traceforge-git--failure (reason)
   "清除舊預覽並向清單回報 REASON，保留選取。"
   (traceforge-git--close)
+  (traceforge-git--ensure-draft)
   (traceforge-workbench-show-left traceforge-git--id traceforge-git--buffer traceforge-git--draft)
   (traceforge-git--hint reason)
   (message "%s" reason))

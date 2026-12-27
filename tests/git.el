@@ -80,6 +80,27 @@
   (tf-git-key tf-git-toggle)
   (tf-git-deliver (tf-git-list)))
 
+(ert-deftest tf-git-head-reopen ()
+  "另存草稿後再開工具或收到比較錯誤，保留已另存的文件及原來的錯誤原因。"
+  (dolist (action '(show failure))
+    (tf-git
+      (tf-git-start)
+      (tf-git-key "<tab>")
+      (let ((draft (current-buffer)))
+        (unwind-protect
+            (progn
+              (insert "文件\n")
+              (write-file (expand-file-name "另存.txt" root))
+              (if (eq action 'show)
+                  (tf-git-key "C-k")
+                (traceforge-git--failure "測試比較失敗")
+                (should (string-search "測試比較失敗" (format-mode-line header-line-format))))
+              (should (get-buffer-window traceforge-git--draft))
+              (should-not (eq draft traceforge-git--draft))
+              (should (buffer-live-p draft))
+              (should (equal (with-current-buffer draft (buffer-string)) "文件\n")))
+          (when (buffer-live-p draft) (kill-buffer draft)))))))
+
 (ert-deftest tf-git-lazy ()
   (tf-git
     (should-not tf-git-jobs)

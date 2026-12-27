@@ -344,7 +344,9 @@
 
 (ert-deftest tf-gq-details-message-limit ()
   (tf-gq-with "refs"
-    (dolist (pair '(("x\r\r\n" . "x�") ("x\n\r" . "x\n�") ("\r\n\r\n" . "")))
+    (dolist (pair '(("x\r\r\n" . "x�") ("x\n\r" . "x\n�") ("\r\n\r\n" . "")
+                    ("x\r\r\r\n" . "x��") ("a\rb\r\n" . "a�b")
+                    ("a\r\rb\r\n" . "a��b") ("\n\r\r\n\r\n" . "\n�")))
       (let ((data (tf-gqd-replay (tf-gqd-wire (car pair)))))
         (should (equal (traceforge-git-details-message data) (cdr pair)))
         (should-not (traceforge-git-details-truncated data))))

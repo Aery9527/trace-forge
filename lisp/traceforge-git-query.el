@@ -688,11 +688,15 @@
 (defun traceforge-git-query--message-end (bytes)
   "找出 BYTES 移除結尾 LF 與 CRLF 後的長度。"
   (if (not (string-suffix-p "\n" bytes)) (length bytes)
-    ;; 正向比對大量重複換行群組會耗盡正規表示式堆疊。
+    ;; 末尾為 LF，連續換行內只有緊接另一個 CR 的 CR 未配對。
     (with-temp-buffer
       (set-buffer-multibyte nil)
       (insert bytes)
-      (or (re-search-backward (rx (or (not (in "\r\n")) (seq "\r" (not "\n")))) nil t) 0))))
+      (let ((end (point)))
+        (skip-chars-backward "\r\n")
+        (let ((first (point)))
+          (goto-char end)
+          (or (search-backward "\r\r" first t) (1- first)))))))
 
 (defun traceforge-git-query--details (oid bytes)
   "核對指定提交 OID 的九個欄位 BYTES。"

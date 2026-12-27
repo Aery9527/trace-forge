@@ -120,6 +120,134 @@
   (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list payload) (or code 0))))
     (tf-gql-get tf-gq-empty 0 failure)))
 
+(defun tf-gqf-start (path &optional oid skip)
+  "查詢 PATH 在 OID 略過 SKIP 筆後的歷史。"
+  (traceforge-git-query-log tf-gq-source #'tf-gq-reply oid skip path))
+
+(defun tf-gqf-get (path &optional oid skip failure)
+  "取得 PATH 在 OID 略過 SKIP 筆後的歷史，必要時核對 FAILURE。"
+  (setq tf-gq-replies nil)
+  (tf-gqf-start path oid skip)
+  (prog1 (tf-gq-result failure) (should-not (traceforge-git-query-busy-p))))
+
+(ert-deftest tf-gq-file-pages ()
+  (tf-gq-with "file-history"
+    (let ((tip (getenv "TF_OID_fileTip")) expected)
+      (cl-loop for skip from 0 to 900 by 100
+               for page = (if (zerop skip) (tf-gqf-get "live") (tf-gqf-get "live" tip skip))
+               for rows = (traceforge-git-page-rows page) do
+               (should (equal tip (traceforge-git-page-start page)))
+               (should (length= rows 100))
+               (if expected (should (equal expected (traceforge-git-revision-oid (car rows))))
+                 (should-not (equal tip (traceforge-git-revision-oid (car rows)))))
+               (cl-loop for row in rows for i downfrom (- 1001 skip) do
+                        (should (equal (number-to-string i) (traceforge-git-revision-subject row)))
+                        (should (equal (cond ((>= i 951) "live") ((>= i 10) "before") (t "early"))
+                                       (traceforge-git-revision-path row))))
+               (setq expected (traceforge-git-page-next page))
+               (should (eq (null expected) (= skip 900)))
+               (should (eq (traceforge-git-page-truncated page) (= skip 900)))))))
+
+(ert-deftest tf-gq-file-limits ()
+  (tf-gq-with "file-history"
+    (pcase-dolist (`(,id ,path ,skip ,count ,more)
+                   '(("step100" "before" 0 100 nil)
+                     ("step101" "before" 0 100 t)
+                     ("step101" "before" 100 1 nil)
+                     ("step1000" "live" 900 100 nil)))
+      (let* ((page (tf-gqf-get path (getenv (concat "TF_OID_" id)) skip))
+             (rows (traceforge-git-page-rows page)))
+        (should (length= rows count))
+        (should (eq (not (null (traceforge-git-page-next page))) more))
+        (should-not (traceforge-git-page-truncated page))
+        (unless more (should (equal "1" (traceforge-git-revision-subject (car (last rows))))))))))
+
+(ert-deftest tf-gq-file-literal ()
+  (tf-gq-with "file-names"
+    (let* ((name "--名 [x] 😀.txt") (path (copy-sequence name))
+           (prepare (symbol-function 'traceforge-run-console-prepare)) args)
+      (cl-letf (((symbol-function 'traceforge-run-console-prepare)
+                 (lambda (config source)
+                   (setq args (plist-get config :arguments))
+                   (funcall prepare config source))))
+        (tf-gqf-start path)
+        (aset path 0 ?a)
+        (let* ((page (tf-gq-result)) (rows (traceforge-git-page-rows page)))
+          (should (equal (mapcar #'traceforge-git-revision-subject rows) '("selected")))
+          (should (equal name (traceforge-git-revision-path (car rows))))
+          (should (equal (last args 3) (list (traceforge-git-page-start page) "--" name)))
+          (dolist (flag '("--literal-pathspecs" "--follow" "--name-status" "--no-ext-diff"
+                          "--no-textconv" "--find-renames=50%" "-l1000" "--max-count=101"
+                          "diff.orderFile=NUL" "diff.renameLimit=1000"))
+            (should (member flag args)))
+          (should-not (member "--skip=0" args)))))))
+
+(ert-deftest tf-gq-file-empty ()
+  (tf-gq-with "file-names"
+    (let ((page (tf-gqf-get "untracked")))
+      (should (traceforge-git-page-start page))
+      (should-not (traceforge-git-page-rows page))
+      (should-not (traceforge-git-page-next page))
+      (should-not (traceforge-git-page-truncated page))))
+  (tf-gq-with "unborn"
+    (tf-gqf-get "file" nil nil "目前 HEAD 沒有可讀取的提交")))
+
+(ert-deftest tf-gq-file-changes ()
+  (tf-gq-with "changes"
+    (dolist (pair '(("新 名" "old") ("delete" "delete")))
+      (let ((rows (traceforge-git-page-rows (tf-gqf-get (car pair)))))
+        (should (equal (mapcar #'traceforge-git-revision-path rows) pair))
+        (should (equal (mapcar #'traceforge-git-revision-oid rows)
+                       (list (getenv "TF_OID_changes") (getenv "TF_OID_initialFiles"))))))
+    (let* ((merge (getenv "TF_OID_mergeFiles"))
+           (page (tf-gqf-get "add" merge)))
+      (should (equal merge (traceforge-git-page-start page)))
+      (should (equal (mapcar #'traceforge-git-revision-path (traceforge-git-page-rows page)) '("add"))))))
+
+(ert-deftest tf-gq-file-shallow ()
+  (tf-gq-with "edge"
+    (let ((rows (traceforge-git-page-rows (tf-gqf-get "end"))))
+      (should (equal (mapcar #'traceforge-git-revision-path rows) '("end")))
+      (should (equal (getenv "TF_OID_edge") (traceforge-git-revision-oid (car rows))))
+      (should (length= (traceforge-git-revision-oid (car rows)) 64)))))
+
+(ert-deftest tf-gq-file-reject ()
+  (tf-gq-with "file-names"
+    (dolist (name '("" 2 "folder" "folder/" "/etc" "../secret" ".GIT/config" "NUL.txt"
+                    ":(top)file" "a:b" "a\\b" "a//b" "a?b" "a\0b" "a."))
+      (should-error (tf-gqf-start name) :type 'user-error))
+    (dolist (skip '(-1 1 200.5 901 1000))
+      (should-error (tf-gqf-start "file" tf-gq-empty skip) :type 'user-error))
+    (should-not (traceforge-git-query-busy-p))))
+
+(ert-deftest tf-gq-file-stop ()
+  (dolist (mode '(cancel revoke))
+    (tf-gq-with "file-names"
+      (let ((job (tf-gqf-start "folder/file")))
+        (should-error (tf-gqf-start "other") :type 'user-error)
+        (should (traceforge-git-query-active-p job))
+        (if (eq mode 'cancel) (should (traceforge-git-query-cancel job))
+          (setq tf-gq-token nil)
+          (run-hooks 'traceforge-trust-ui-session-hook))
+        (should-not tf-gq-replies)
+        (should-not (traceforge-git-query-busy-p))))))
+
+(ert-deftest tf-gq-file-status ()
+  (tf-gq-with "refs"
+    (let* ((id tf-gq-empty) (row (tf-gql-wire id "" "" "0" ""))
+           (merge (tf-gql-wire id (concat id " " id) "" "1" "")))
+      (dolist (suffix '("" "\nM\0" "\nX\0a\0" "\nR100\0old\0" "\nC101\0old\0new\0"
+                        "\nA\0file" "\nM\0a\0M\0b\0"))
+        (cl-letf (((symbol-function 'traceforge-run-console-start)
+                   (tf-gq-fake (list (concat row suffix)) 0)))
+          (tf-gqf-get "file" id 0 "Git")))
+      (cl-letf (((symbol-function 'traceforge-run-console-start)
+                 (tf-gq-fake (list (concat merge row "\nC100\0old\0new\0" row "\nD\0NUL\0")) 0)))
+        (should (equal (mapcar #'traceforge-git-revision-path
+                               (traceforge-git-page-rows (tf-gqf-get "file" id 0)))
+                       '(nil "new" nil))))
+      (should-not (traceforge-git-revision-path (car (traceforge-git-page-rows (tf-gql-replay row))))))))
+
 (ert-deftest tf-gq-log-display ()
   (tf-gq-with "refs"
     (let* ((bad (unibyte-string 255))

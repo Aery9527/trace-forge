@@ -342,6 +342,37 @@ if ($LogBenchmark) {
 }
 
 if (!$Benchmark -and !$Submit) {
+    $repo = New-QueryRepo 'file-history'
+    $records = [Text.StringBuilder]::new()
+    for ($i = 1; $i -le 1001; $i++) {
+        $stamp = 1700000000 + $i
+        $change = if ($i -eq 10) { 'R early before' }
+                  elseif ($i -eq 951) { 'R before live' }
+                  else {
+                      $path = if ($i -lt 10) { 'early' } elseif ($i -lt 951) { 'before' } else { 'live' }
+                      "M 100644 inline $path`ndata $($i.ToString().Length)`n$i"
+                  }
+        $null = $records.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata $($i.ToString().Length)`n$i`n$change`n`n")
+        if ($i -in 100,101,1000) { $null = $records.Append("reset refs/heads/step$i`nfrom refs/heads/main`n`n") }
+        if ($i % 37 -eq 0 -or $i -eq 1001) {
+            $null = $records.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 5`nother`nM 100644 inline other`ndata $($i.ToString().Length)`n$i`n`n")
+        }
+    }
+    Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $records.ToString()
+    foreach ($n in 100,101,1000) { $oids["step$n"] = Invoke-QueryGit @('rev-parse',"step$n") }
+    $oids.fileTip = Invoke-QueryGit @('rev-parse','HEAD')
+    $null = Invoke-QueryGit @('config','diff.orderFile','missing')
+    $null = Invoke-QueryGit @('config','diff.renames','false')
+    $repo = New-QueryRepo 'file-names'
+    [void][IO.Directory]::CreateDirectory("$repo/folder")
+    [IO.File]::WriteAllText("$repo/--名 [x] 😀.txt",'one')
+    [IO.File]::WriteAllText("$repo/folder/file",'two')
+    $null = Invoke-QueryGit @('add','.')
+    $null = Invoke-QueryGit @('commit','-qm','selected')
+    [IO.File]::WriteAllText("$repo/--名 x 😀.txt",'three')
+    $null = Invoke-QueryGit @('add','.')
+    $null = Invoke-QueryGit @('commit','-qm','unrelated')
+    [IO.File]::WriteAllText("$repo/untracked",'four')
     $repo = New-QueryRepo 'changes'
     foreach ($file in 'delete','edit','mode','type','old','exact','link','same') {
         [IO.File]::WriteAllText("$repo/$file",$file)
@@ -371,7 +402,7 @@ if (!$Benchmark -and !$Submit) {
     $tree = Invoke-QueryGit @('rev-parse','HEAD^{tree}')
     $oids['mergeFiles'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$parent,'-p',$second,'-m','merge')
     $oids['emptyFiles'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$second,'-m','empty')
-    foreach ($setting in 'diff.orderFile=nonexistent','diff.renames=copies','diff.relative=true',
+    foreach ($setting in 'diff.orderFile=nonexistent','diff.renames=copies','diff.renameLimit=1','diff.relative=true',
               'diff.external=not-a-program','diff.ignoreSubmodules=all') {
         $null = Invoke-QueryGit (@('config') + $setting.Split('='))
     }

@@ -21,6 +21,7 @@ $privateExe = Join-Path $privateDir 'emacs.exe'
 $init = Join-Path $temp '.emacs'
 $failed = [Collections.Generic.List[string]]::new()
 $lazyModules = 'traceforge-test-go-events.el','traceforge-tests.el'
+$gitCacheModules = 'traceforge-git-query.el','traceforge-git-marks.el','traceforge-git-content.el','traceforge-git-command.el','traceforge-git-submit.el'
 
 # 建立與真實使用者設定分開的測試工作區。
 function Initialize-LaunchFixture {
@@ -60,10 +61,10 @@ function Initialize-LaunchFixture {
                           'traceforge-java-workspace.el','traceforge-java-lsp.el','traceforge-java-source.el',
                           'traceforge-lsp-query.el','traceforge-navigation.el','traceforge-locations.el','traceforge-usages.el',
                           'traceforge-code.el','traceforge-maven.el','traceforge-terminal.el','traceforge-run.el',
-                          'traceforge-git-query.el','traceforge-git-marks.el','traceforge-git-message.el','traceforge-git.el','traceforge-run-console.el') {
+                          'traceforge-git-message.el','traceforge-git.el','traceforge-run-console.el') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
-    foreach ($module in $lazyModules) {
+    foreach ($module in ($lazyModules + $gitCacheModules)) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../lisp/$module") -Destination "$temp/lisp"
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../lisp/traceforge-run-go.el') -Destination "$temp/lisp"
@@ -417,7 +418,10 @@ function Assert-CommitEntry($View, [switch]$Custom) {
         throw "Commit 入口、載入時機或編輯區按鍵不符 $state"
     }
     Assert-SamePath $state.source (Join-Path $temp 'lisp/traceforge-git.el')
-    Assert-SamePath $state.query (Join-Path $temp 'lisp/traceforge-git-query.el')
+    if (!$state.cache) { throw '未使用 Git 快取' }
+    $expectedCache = [IO.Path]::GetFullPath($View.run.cache)
+    Assert-SamePath $state.cache $expectedCache
+    Assert-SamePath $state.query (Join-Path $expectedCache 'traceforge-git-query.elc')
     if ($script:gitCase) { Assert-SamePath $state.draft (Join-Path $temp 'lisp/traceforge-git-message.el') }
     if ($script:gitCase -and (!$state.panel -or !$state.submit -or !$state.'add-key' -or
         [bool]$state.'old-add' -eq [bool]$Custom -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
@@ -1598,6 +1602,25 @@ Test-LaunchCache 'Run 取得已驗證的快取，測試模組仍未載入' {
     Assert-RunEntry $view $false
 }
 
+foreach ($module in $gitCacheModules) {
+    Test-LaunchCache "改變 $module 後整組重編，啟動時只載入 Git 查詢與面板" {
+        $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
+        $file = Join-Path $sourceDir $module
+        $source = [IO.File]::ReadAllBytes($file)
+        try {
+            [IO.File]::AppendAllText($file, "`n;; 測試副本`n")
+            $view = Read-LaunchWindow $fromFile
+            $next = Assert-LaunchCore $view $true
+            if ($next -eq $dir -or ![IO.Directory]::Exists($dir)) { throw '沿用或移除舊鍵' }
+            Assert-CommitEntry $view
+            Assert-SamePath $view.git.cache $next
+            Assert-CacheCount 2
+        } finally {
+            [IO.File]::WriteAllBytes($file, $source)
+        }
+    }
+}
+
 Test-LaunchCache '測試樹原始碼改變時整組重編，保留舊鍵' {
     $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
     $file = Join-Path $sourceDir $lazyModules[1]
@@ -1612,37 +1635,45 @@ Test-LaunchCache '測試樹原始碼改變時整組重編，保留舊鍵' {
     }
 }
 
-Test-LaunchCache '缺少事件原始碼仍可使用工作台，Run 沒有快取' {
-    $file = Join-Path $sourceDir $lazyModules[0]
-    [IO.File]::Move($file, "$file.old")
-    try {
-        $view = Read-LaunchWindow $fromFile
-        $null = Assert-LaunchCore $view $false
-        Assert-RunEntry $view $false
-        if ($view.run.cache) { throw "缺檔仍指定快取 $($view.run.cache)" }
-    } finally {
-        [IO.File]::Move("$file.old", $file)
+foreach ($fileName in $lazyModules[0],'traceforge-git-submit.el') {
+    Test-LaunchCache "缺少 $fileName 仍可使用工作台，Run 與 Git 沒有快取" {
+        $file = Join-Path $sourceDir $fileName
+        [IO.File]::Move($file, "$file.old")
+        try {
+            $view = Read-LaunchWindow $fromFile
+            $null = Assert-LaunchCore $view $false
+            Assert-RunEntry $view $false
+            if ($view.run.cache -or $view.git.cache -or !$view.git.mode -or !$view.git.entry -or !$view.git.late) {
+                throw "缺檔仍指定快取或 Commit 入口錯誤 $($view.git)"
+            }
+            Assert-SamePath $view.git.query (Join-Path $sourceDir 'traceforge-git-query.el')
+        } finally {
+            [IO.File]::Move("$file.old", $file)
+        }
     }
 }
 
-foreach ($module in $lazyModules) {
-    Test-LaunchCache "延後載入的 $module 位元組碼異常時不混載，Run 沒有快取" {
+foreach ($module in ($lazyModules + $gitCacheModules)) {
+    Test-LaunchCache "$module 位元組碼異常時不混載，Run 與 Git 沒有快取" {
         $dir = Assert-LaunchCore (Read-LaunchWindow $fromFile) $true
         $file = Join-Path $dir "${module}c"
         if (![IO.File]::Exists($file)) { throw "未編譯 $module" }
-        if ($module -eq $lazyModules[0]) {
+        if ($module -in $lazyModules[0],$gitCacheModules[1]) {
             [IO.File]::Move($file, "$file.old")
         } else {
             [IO.File]::AppendAllText($file, '損壞')
         }
         $view = Read-LaunchWindow $fromFile
         $null = Assert-LaunchCore $view $false
-        if ($view.run.cache -or $view.core.log -notmatch '清除') { throw "快取退回狀態有誤 $($view.core.log)" }
+        if ($view.run.cache -or $view.git.cache -or !$view.git.late -or $view.core.log -notmatch '清除') {
+            throw "快取退回狀態有誤 $($view.core.log)"
+        }
+        Assert-SamePath $view.git.query (Join-Path $sourceDir 'traceforge-git-query.el')
         Assert-CacheCount 1
     }
 }
 
-Test-LaunchCache '首編只處理核心與兩個測試模組，忽略原始碼旁的舊位元組碼及未列入的檔案' {
+Test-LaunchCache '首編只處理核心、兩個測試模組及五個 Git 模組，忽略原始碼旁的舊位元組碼及未列入的檔案' {
     $other = Join-Path $sourceDir 'traceforge-other.el'
     try {
         [IO.File]::WriteAllText($other, '(error "不應載入")')
@@ -1651,13 +1682,13 @@ Test-LaunchCache '首編只處理核心與兩個測試模組，忽略原始碼�
         Assert-CacheCount 1
         if ([IO.File]::ReadAllText($firstCore + 'c') -ne '舊檔' -or
             @(Get-ChildItem -LiteralPath $sourceDir -Filter '*.elc').Count -ne 1 -or
-            @(Get-ChildItem -LiteralPath $dir -Filter '*.elc').Count -ne ($coreNames.Count + $lazyModules.Count)) {
+            @(Get-ChildItem -LiteralPath $dir -Filter '*.elc').Count -ne ($coreNames.Count + $lazyModules.Count + $gitCacheModules.Count)) {
             throw '編譯範圍錯誤'
         }
-        foreach ($name in $lazyModules) {
+        foreach ($name in ($lazyModules + $gitCacheModules)) {
             if (![IO.File]::Exists("$dir/${name}c") -or
                 (Get-FileHash -LiteralPath "$dir/$name").Hash -ne (Get-FileHash -LiteralPath "$sourceDir/$name").Hash) {
-                throw "測試模組副本或位元組碼不符 $name"
+                throw "模組副本或位元組碼不符 $name"
             }
         }
     } finally {

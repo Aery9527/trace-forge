@@ -170,10 +170,11 @@ function Assert-LaunchCache([string]$Cache, $Before, $Files) {
     if ($Before -and ($after.Key -ne $Before.Key -or $after.Receipt -cne $Before.Receipt -or
         $after.Time -ne $Before.Time)) { throw "快取曾變更 $Cache" }
     $compiled = @(Get-ChildItem -LiteralPath $after.Key -File -Filter '*.elc')
-    $lazy = 'traceforge-test-go-events.elc','traceforge-tests.elc'
-    if (!$Files -or $compiled.Count -ne ($Files.Count + $lazy.Count)) { throw "位元組碼數量不符 $Cache" }
-    foreach ($name in $lazy) {
-        if ($name -cnotin $compiled.Name) { throw "缺少延後載入的位元組碼 $name" }
+    $extra = 'traceforge-test-go-events.elc','traceforge-tests.elc','traceforge-git-query.elc',
+             'traceforge-git-marks.elc','traceforge-git-content.elc','traceforge-git-command.elc','traceforge-git-submit.elc'
+    if (!$Files -or $compiled.Count -ne ($Files.Count + $extra.Count)) { throw "位元組碼數量不符 $Cache" }
+    foreach ($name in $extra) {
+        if ($name -cnotin $compiled.Name) { throw "缺少核心以外的位元組碼 $name" }
     }
     foreach ($file in $Files) {
         if ([IO.Path]::GetFullPath($file) -notin $compiled.FullName) { throw "位元組碼來源不符 $file" }

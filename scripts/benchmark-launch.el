@@ -12,7 +12,7 @@
                  (string-prefix-p "traceforge-" (file-name-nondirectory (car entry)))
                  (not (member (file-name-nondirectory (car entry))
                               '("traceforge-shift.el" "traceforge-shift.dll"
-                                "traceforge-git-query.el" "traceforge-git.el"))))
+                                "traceforge-git-query.el" "traceforge-git-query.elc" "traceforge-git.el"))))
         (push (car entry) files)))
     (and (byte-code-function-p (symbol-function 'traceforge-appearance-options))
          (equal (mapcar #'file-name-nondirectory files)
@@ -46,14 +46,18 @@
 (defconst traceforge-benchmark-source (expand-file-name "../lisp/" (file-name-directory load-file-name)))
 
 (defun traceforge-benchmark-git-p ()
-  "核對 Commit 兩個模組來自安裝目錄且未開始查詢。"
+  "核對查詢來自快取、面板來自安裝目錄，且未查詢或載入其他提交模組。"
   (and (bound-and-true-p traceforge-git-mode)
        (eq (key-binding (kbd "M-0")) 'traceforge-git-toggle)
        (equal (cdr (assoc "Commit" (traceforge-workbench-tools))) "ActivateCommitToolWindow")
        (not (featurep 'traceforge-run-console))
        (not traceforge-git-query--current)
        (not traceforge-git--buffer)
-       (file-equal-p (expand-file-name "traceforge-git-query.el" traceforge-benchmark-source)
+       traceforge-git-cache-directory
+       (equal traceforge-git-cache-directory traceforge-run-cache-directory)
+       (not (seq-some #'featurep '(traceforge-git-marks traceforge-git-content
+                                   traceforge-git-command traceforge-git-submit)))
+       (file-equal-p (expand-file-name "traceforge-git-query.elc" traceforge-git-cache-directory)
                      (symbol-file 'traceforge-git-query-status 'defun))
        (file-equal-p (expand-file-name "traceforge-git.el" traceforge-benchmark-source)
                      (symbol-file 'traceforge-git-toggle 'defun))))

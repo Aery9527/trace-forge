@@ -14,6 +14,8 @@
   "延後載入執行模組的原始碼目錄。")
 (defvar traceforge-run-cache-directory nil
   "已驗證的位元組碼目錄，nil 表示延後載入時只讀原始碼。")
+(defvar traceforge-git-cache-directory nil
+  "與核心同一組的 Git 位元組碼目錄，nil 表示只讀原始碼。")
 (defvar traceforge-git-directory nil
   "Commit 查詢使用的原始碼目錄。")
 (defvar traceforge-terminal-directory nil
@@ -76,8 +78,11 @@
   "核心原始碼檔名，依相依順序編譯與載入。")
 
 (defconst traceforge-launch--cache-modules
-  (append traceforge-launch--modules '("traceforge-test-go-events.el" "traceforge-tests.el"))
-  "共同編譯與驗證的清單，核心之後的模組只在需要時載入。")
+  (append traceforge-launch--modules
+          '("traceforge-test-go-events.el" "traceforge-tests.el"
+            "traceforge-git-query.el" "traceforge-git-marks.el" "traceforge-git-content.el"
+            "traceforge-git-command.el" "traceforge-git-submit.el"))
+  "共同編譯與驗證的清單，核心以外只有 Git 查詢會在啟動時另外載入。")
 
 (defconst traceforge-launch--timeout 15 "啟動時等候批次編譯的秒數上限。")
 (defvar native-comp-jit-compilation)
@@ -167,7 +172,7 @@
        nil))))
 
 (defun traceforge-launch--load-core (source)
-  "依固定順序載入 SOURCE 對應的核心模組並啟用各項功能。"
+  "從 SOURCE 載入核心並啟用各項功能，回傳已驗證的快取目錄或 nil。"
   (let* ((gc-cons-threshold (max gc-cons-threshold (* 8 1024 1024)))
          (cache (traceforge-launch--cache source))
          (directory (or cache source)))
@@ -203,17 +208,20 @@
          (traceforge-terminal-mode 1))
         ("traceforge-run.el"
          (setq traceforge-run-directory source traceforge-run-cache-directory cache)
-         (traceforge-run-mode 1))))))
+         (traceforge-run-mode 1))))
+    cache))
 
-(defun traceforge-launch--git (source)
-  "在還原鍵位前從 SOURCE 登記 Commit，失敗時保留其餘工具。"
+(defun traceforge-launch--git (source cache)
+  "依 SOURCE 與已驗證的 CACHE 登記 Commit，失敗時保留其餘工具。"
   (condition-case failure
       (let ((native-comp-jit-compilation nil))
-        (load (expand-file-name "traceforge-git-query.el" source) nil t t)
+        (load (expand-file-name (if cache "traceforge-git-query.elc" "traceforge-git-query.el")
+                                (or cache source)) nil t t)
         (load (expand-file-name "traceforge-git.el" source) nil t t)
-        (setq traceforge-git-directory source)
+        (setq traceforge-git-directory source traceforge-git-cache-directory cache)
         (traceforge-git-mode 1))
     ((error quit)
+     (setq traceforge-git-cache-directory nil)
      (when (bound-and-true-p traceforge-git-mode) (traceforge-git-mode -1))
      (message "無法啟用 Commit：%s" (error-message-string failure)))))
 
@@ -275,8 +283,7 @@
             (file-name-as-directory (expand-file-name (traceforge-launch-path "TRACEFORGE_ROOT"))))
       (traceforge-configure-storage)
       (let ((source (expand-file-name "../lisp/" (file-name-directory load-file-name))))
-        (traceforge-launch--load-core source)
-        (traceforge-launch--git source))
+        (traceforge-launch--git source (traceforge-launch--load-core source)))
       (traceforge-settings-enable)
       (traceforge-launch-plugins)
       (add-hook 'window-setup-hook #'traceforge-launch--shift 88)

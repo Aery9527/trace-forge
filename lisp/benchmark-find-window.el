@@ -17,7 +17,7 @@
                  (string-prefix-p "traceforge-" (file-name-nondirectory (car entry)))
                  (not (member (file-name-nondirectory (car entry))
                               '("traceforge-shift.el" "traceforge-shift.dll"
-                                "traceforge-git-query.el" "traceforge-git.el"))))
+                                "traceforge-git-query.el" "traceforge-git-query.elc" "traceforge-git.el"))))
         (push (car entry) files)))
     (let ((dir (file-name-directory (car files))))
       (unless (and (equal (file-name-directory (directory-file-name dir)) cache)

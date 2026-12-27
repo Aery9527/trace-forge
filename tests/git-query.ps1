@@ -21,7 +21,8 @@ $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
 if ($Submit -and $Benchmark) { throw '提交測試不可搭配其他量測' }
-if ($Benchmark -and $Compile) { throw '量測只使用原始碼' }
+$cachedMix = $MixedBenchmark -and $Compile
+if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測可指定編譯快取' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
 foreach ($tool in $Git,$emacs,$Python) {
@@ -192,6 +193,12 @@ function Invoke-QueryEmacs([string[]]$Options) {
     $info.Environment['TF_ERT_LOG'] = "$lab/result.log"
     $info.Environment.Remove('TF_BULK_ADD') | Out-Null
     if ($bulk) { $info.Environment['TF_BULK_ADD'] = $(if ($MixedBenchmark) { 'commit' } else { '1' }) }
+    if ($cachedMix) {
+        $info.Environment['TRACEFORGE_ROOT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo))
+        $info.Environment['TRACEFORGE_FILE'] = ''
+        $info.Environment['TRACEFORGE_NO_PLUGINS'] = '1'
+        $info.Environment['TRACEFORGE_NO_LSP'] = '1'
+    }
     $info.Environment['TRACEFORGE_GIT'] = $Git
     $info.Environment['TRACEFORGE_SHELL'] = "$PSHOME/pwsh.exe"
     $info.Environment['GIT_DIR'] = "$lab/wrong/.git"
@@ -258,7 +265,13 @@ if ($Submit -or $SubmitBenchmark) {
         [IO.File]::Copy("$root/lisp/$file", "$lib/$file")
     }
 }
-if ($Compile) {
+if ($cachedMix) {
+    Get-ChildItem -LiteralPath "$root/lisp" -File -Filter 'traceforge-*.el' | Copy-Item -Destination $lib -Force
+    [IO.File]::Copy("$root/native/traceforge-shift.el","$lab/native/traceforge-shift.el")
+    [IO.File]::Copy("$root/scripts/bootstrap.el","$lab/scripts/bootstrap.el")
+    $trust = @(1, @(,@(($repo.Replace('\','/').TrimEnd('/') + '/'),'trusted')))
+    [IO.File]::WriteAllText("$init/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
+} elseif ($Compile) {
     Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-query.el")
     if (![IO.File]::Exists("$lib/traceforge-git-query.elc")) { throw '未產生編譯結果' }
     if ($Submit) {
@@ -278,7 +291,9 @@ if ($Compile) {
         Invoke-QueryEmacs $checks
     }
 }
-$options = @('-l',"$PSScriptRoot/git-query.el")
+$options = @()
+if ($cachedMix) { $options += @('-l',"$lab/scripts/bootstrap.el",'-l',"$PSScriptRoot/git-benchmark-cache.el") }
+$options += @('-l',"$PSScriptRoot/git-query.el")
 if ($Submit -or $SubmitBenchmark) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
 elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el") }
 if ($SubmitBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-submit.el") }

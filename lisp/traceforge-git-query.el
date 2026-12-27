@@ -169,6 +169,7 @@
   "一次查詢的授權、程序與尚未交付的資料。"
   root token                            ; 提出要求時的工作台與信任識別子。
   source program oid                    ; 安裝目錄、Git 完整路徑、選用的版本。
+  blobs                                 ; 提交內比較的兩側物件識別碼，缺側為 nil。
   disk base pair files                  ; 比較時的磁碟請求、原始版本、兩側內容及暫存位置。
   callback timer                        ; 交付前先解除回呼及期限。
   reservation notified                  ; 選用的預約識別物件與是否已通知。
@@ -320,7 +321,12 @@
             ('refs '("for-each-ref" "--count=10001" "--sort=refname"
                      "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)%00%(HEAD)"
                      "refs/heads" "refs/remotes"))
-            ('blob (list "cat-file" "blob" (traceforge-git-job-oid job))))))
+            ((or 'blob 'left 'right)
+             (list "cat-file" "blob"
+                   (pcase phase
+                     ('left (car (traceforge-git-job-blobs job)))
+                     ('right (cdr (traceforge-git-job-blobs job)))
+                     (_ (traceforge-git-job-oid job))))))))
 
 (defun traceforge-git-query--root (job bytes)
   "比對 JOB 與 BYTES 回報的前綴和實際工作樹根，防止工作樹另指其他位置。"
@@ -433,6 +439,10 @@
       (let ((trusted (traceforge-git-query--trusted-p job)))
         (when (or (traceforge-git-job-reservation job) (and trusted (not traceforge-git-query--current)))
           (unless trusted (setq result nil reason traceforge-git-query--trust))
+          (when reason
+            (pcase (traceforge-git-job-phase job)
+              ('left (setq reason (concat "左側" reason)))
+              ('right (setq reason (concat "右側" reason)))))
           (when (and trusted reason (traceforge-git-details-p details))
             (setf (traceforge-git-details-changes-error details) reason)
             (setq result details reason nil))
@@ -450,6 +460,7 @@
   '((root 65536 "64 KiB") (symbol 65536 "64 KiB") (status 4194304 "4 MiB") (refs 4194304 "4 MiB")
     (parents 1048576 "1 MiB") (changes 4194304 "4 MiB")
     (tip 65536 "64 KiB") (log 4194304 "4 MiB") (details 1048576 "1 MiB") (blob 1048576 "1 MiB")
+    (left 1048576 "1 MiB") (right 1048576 "1 MiB")
     (disk 1400000 "1,400,000 位元組") (diff 4194304 "4 MiB"))
   "各階段的位元組上限與顯示單位。")
 
@@ -460,9 +471,11 @@
     (let ((limit (alist-get (traceforge-git-job-phase job) traceforge-git-query--limits)))
       (if (> (cl-incf (traceforge-git-job-size job) (length bytes)) (car limit))
           (traceforge-git-query--finish
-           job nil (format (if (and (traceforge-git-job-disk job) (eq (traceforge-git-job-phase job) 'blob))
-                               "左側檔案超過 %s" "Git 輸出超過 %s")
-                            (cadr limit)))
+           job nil (format (pcase (traceforge-git-job-phase job)
+                             ((or 'left 'right) "檔案超過 %s")
+                             ('blob (if (traceforge-git-job-disk job) "左側檔案超過 %s" "Git 輸出超過 %s"))
+                             (_ "Git 輸出超過 %s"))
+                           (cadr limit)))
         (push bytes (traceforge-git-job-parts job))))))
 
 (defun traceforge-git-query--failure (phase bytes code)
@@ -470,7 +483,7 @@
   (cond
    ((eq phase 'disk) (format "無法讀取右側檔案，結束碼 %s" code))
    ((eq phase 'diff) (format "Git 比較失敗，結束碼 %s" code))
-   ((eq phase 'blob) (format "無法取得 Git 物件，結束碼 %s" code))
+   ((memq phase '(blob left right)) (format "無法取得 Git 物件，結束碼 %s" code))
    ((string-search "dubious ownership" bytes)
     "Git 無法確認儲存庫擁有者，請檢查擁有權與 safe.directory 設定")
    ((string-search "not a git repository" bytes) traceforge-git-query--no-repo)
@@ -514,14 +527,15 @@
 
 (defun traceforge-git-query--launch (job phase)
   "在新的專用緩衝區啟動 JOB 的 PHASE。"
+  ;; 準備請求時也可能失敗，先記下本次讀取的側別。
+  (setf (traceforge-git-job-phase job) phase)
   (unless (traceforge-git-query--authorized-p job)
     (user-error "%s" traceforge-git-query--trust))
   (traceforge-git-query--repository (traceforge-git-job-root job))
   (let ((request (traceforge-git-query--request job phase)))
     (traceforge-git-query--authorize job)
     (when (eq job traceforge-git-query--current)
-      (setf (traceforge-git-job-phase job) phase
-            (traceforge-git-job-owner job) (generate-new-buffer " *Git query*"))
+      (setf (traceforge-git-job-owner job) (generate-new-buffer " *Git query*"))
       (with-current-buffer (traceforge-git-job-owner job)
         (traceforge-run-console-start
          request (lambda (code reason)
@@ -718,10 +732,11 @@
                   (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil))))))
         ((error quit) (traceforge-git-query--finish job nil (error-message-string err)))))))
 
-(defun traceforge-git-query--disk (job bytes)
-  "用 JOB 的左側版本及磁碟回覆 BYTES 準備比較。"
-  (let ((pair (traceforge-git-patch-prepare
-               (traceforge-git-job-base job) (traceforge-git-files-decode bytes))))
+(defun traceforge-git-query--prepare (job right)
+  "用 JOB 的左側版本和 RIGHT 原始內容準備比較。"
+  ;; 兩側已讀取完成，解碼失敗時由文字模組指出側別。
+  (setf (traceforge-git-job-phase job) 'prepare)
+  (let ((pair (traceforge-git-patch-prepare (traceforge-git-job-base job) right)))
     (setf (traceforge-git-job-base job) nil)
     (if (eq (traceforge-git-patch-state pair) 'pending)
         (progn
@@ -853,6 +868,7 @@
 (defun traceforge-git-query--advance (job bytes)
   "依 JOB 目前階段解讀完整的 BYTES，再啟動下一階段或交付結果。"
   (let ((oid (traceforge-git-job-oid job))
+        (blobs (traceforge-git-job-blobs job))
         (disk (traceforge-git-job-disk job)))
     (pcase (traceforge-git-job-phase job)
       ('root
@@ -861,6 +877,7 @@
        (traceforge-git-query--launch job (cond ((traceforge-git-job-skip job) (if oid 'log 'tip))
                                                 ((traceforge-git-job-details job) 'details)
                                                 ((traceforge-git-job-branches job) 'symbol)
+                                                (blobs (if (car blobs) 'left 'right))
                                                 (oid 'blob) (disk 'disk) (t 'status))))
       ('details
        (let ((data (traceforge-git-query--details oid bytes)))
@@ -877,7 +894,15 @@
        (traceforge-git-query--verify oid bytes)
        (if disk (traceforge-git-query--from-blob job bytes)
          (traceforge-git-query--finish job bytes nil)))
-      ('disk (traceforge-git-query--disk job bytes))
+      ('left
+       (setf (traceforge-git-job-base job) (traceforge-git-query--verify (car blobs) bytes))
+       (cond
+        ((not (cdr blobs)) (traceforge-git-query--prepare job nil))
+        ((equal (car blobs) (cdr blobs)) (traceforge-git-query--prepare job bytes))
+        (t (traceforge-git-query--release job)
+           (traceforge-git-query--launch job 'right))))
+      ('right (traceforge-git-query--prepare job (traceforge-git-query--verify (cdr blobs) bytes)))
+      ('disk (traceforge-git-query--prepare job (traceforge-git-files-decode bytes)))
       ('diff (traceforge-git-query--finish
               job (traceforge-git-patch-parse (traceforge-git-job-pair job) bytes) nil))
       ((or 'status 'refs 'changes)
@@ -1001,6 +1026,20 @@
     (setf (traceforge-git-job-disk job)
           (traceforge-git-files-disk source (traceforge-git-job-root job) path))))
 
+(defun traceforge-git-query--change-blobs (job change)
+  "為 JOB 複製 CHANGE 的左右識別碼。比較內容不使用路徑。"
+  (when (traceforge-git-change-limited change)
+    (user-error "無法比較符號連結或子模組的內容"))
+  (let* ((source (traceforge-git-job-source job))
+         (old (traceforge-git-change-old-oid change)) (new (traceforge-git-change-oid change))
+         (left (and old (traceforge-git-query--oid old)))
+         (right (and new (traceforge-git-query--oid new))))
+    (unless (and (or left right) (or (not left) (not right) (length= left (length right))))
+      (user-error "Git 比較物件識別碼無效"))
+    (setf (traceforge-git-job-blobs job) (cons left right))
+    (traceforge-git-query-load source 'traceforge-git-patch 'traceforge-git-patch-prepare)
+    (traceforge-git-query-load source 'traceforge-git-files 'traceforge-git-files-diff)))
+
 (defun traceforge-git-query--nonpreempting-p (target)
   "分支、歷史和詳情查詢的 TARGET 只能使用空閒位置。"
   (or (eq target 'branches) (memq (car-safe target) '(log details))))
@@ -1028,6 +1067,7 @@
      ((eq (car-safe target) 'log)
       (setf (traceforge-git-job-oid job) (nth 1 target) (traceforge-git-job-skip job) (nth 2 target)))
      ((eq target 'branches) (setf (traceforge-git-job-branches job) t))
+     ((traceforge-git-change-p target) (traceforge-git-query--change-blobs job target))
      ((traceforge-git-entry-p target) (traceforge-git-query--compare job target))
      (t (setf (traceforge-git-job-oid job) target)))
     ;; 載入模組與清理舊程序期間都可能有新的預約。
@@ -1086,6 +1126,12 @@
 回傳查詢物件。取消、取代或信任失效時不通知。"
   (unless (traceforge-git-entry-p entry) (user-error "請先選擇 Git 變更項目"))
   (traceforge-git-query--start source entry callback))
+
+(defun traceforge-git-query-compare-change (source change callback)
+  "用工作台 Lisp 目錄 SOURCE 比較 CHANGE 兩側的 Git 物件，將結果或失敗原因交給 CALLBACK。
+回傳查詢物件。取消、取代或信任失效時不通知。"
+  (unless (traceforge-git-change-p change) (user-error "請先選擇提交中的檔案變更"))
+  (traceforge-git-query--start source change callback))
 
 (provide 'traceforge-git-query)
 ;;; traceforge-git-query.el ends here

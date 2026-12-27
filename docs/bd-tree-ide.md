@@ -84,7 +84,7 @@
     - [Git 加入前的路徑檢查](../scripts/sd-leaf-git-paths.md): 攔截工作樹內改指其他位置的路徑。
     - [Git 差異的磁碟內容](../scripts/sd-leaf-git-disk.md): 逐段檢查路徑，從同一控制代碼核對並讀取目前檔案。
     - [Git 文字與差異區塊](../lisp/sd-leaf-git-patch.md): 辨認兩側文字與格式，逐行核對 Git 差異。
-    - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更、差異所需的原始版本、分支清單、分頁提交歷史、提交詳情與該次檔案變更。
+    - [Git 查詢](../lisp/sd-leaf-git-query.md): 非同步取得目前工作樹的變更、差異所需的原始版本、分支清單、分頁提交歷史、提交詳情、該次檔案變更與提交前後的檔案內容比較。
     - [Git 分支瀏覽](../lisp/sd-leaf-git-branches.md): 在唯讀彈窗篩選與選取本機及遠端追蹤分支。
     - [Git 歷史清單](../lisp/sd-leaf-git-log.md): 分頁呈現提交、保留選取並核對前後頁是否接續。
     - [Git 提交檢視](../lisp/sd-leaf-git-inspector.md): 依選取版本讀取並呈現變更清單與提交詳情。

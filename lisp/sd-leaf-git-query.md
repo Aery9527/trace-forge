@@ -21,15 +21,18 @@ flowchart TB
     Start["清單、版本或比較要求"] --> Guard["核對工作台、信任與工具"]
     Guard --> Root["核對 Git 工作樹根"]
     Root -->|清單| Batch["核對標頭並分批解析變更"]
-    Batch -->|未完| Pause["讓出操作時間"]
-    Pause -->|仍有效| Batch
+    Batch -->|續| Pause["讓出操作時間"]
+    Pause -->|有效| Batch
     Batch -->|清單完成且分支明確| Deliver["清理並確認授權後交付"]
     Batch -->|完成但分支名有歧義| Symbol["確認 HEAD 指向"]
     Symbol --> Deliver
     Root -->|有識別碼| Verify["讀取並核對物件"]
     Verify -->|版本| Deliver
-    Verify -->|比較| Disk["讀取磁碟內容"]
-    Root -->|比較且無識別碼| Disk
+    Verify -->|提交內不同物件| Next["讀取並核對右側物件"]
+    Next --> Prepare
+    Verify -->|單側或同物件| Prepare
+    Verify -->|與工作樹比較| Disk["讀取磁碟內容"]
+    Root -->|工作樹無基準| Disk
     Disk --> Prepare["核對文字格式"]
     Prepare -->|不必比對| Deliver
     Prepare -->|兩側都有不同文字| Diff["以暫存檔執行 Git 比較"]
@@ -63,6 +66,13 @@ flowchart TB
 - 預約查詢啟動後若信任失效，立即停止或在交付前攔下，僅通知一次失去信任，不交付清單或 HEAD。呼叫端主動取消時仍不通知。
 - 清單完成、失敗與取消都保留預約，讓持有者能進行下一步。`traceforge-git-query-release` 只在識別物件相同且沒有查詢進行時釋放預約並回傳 t。其他情況回傳 nil。持有者負責在收尾時釋放，可在完成函式內釋放。
 - 提交流程可共用 `traceforge-git-query-authorize` 核對根目錄與信任識別子、`traceforge-git-query-program` 取得 Git 位置、`traceforge-git-query-load` 載入並核對模組來源，以及 `traceforge-git-query-cleanup` 清理自有暫存檔。清理失敗沿用比較的重試與提示規則。只在結束 Emacs 時呼叫 `traceforge-git-query-flush`，停止背景重試並同步清理所有等待中的目錄。所有目錄共享三次等待，排定的等待時間合計最多 300 毫秒。仍失敗才提示完整路徑。可重複呼叫，沒有待清理項目時不等待。
+
+## 提交前後的檔案比較
+
+- `traceforge-git-query-compare-change` 接受工作台 Lisp 目錄、提交變更清單的一筆 `traceforge-git-change` 和完成函式。以 `old-oid`、`oid` 分別表示左、右側。拒絕兩側皆缺、識別碼無效、長度不同或 `limited` 的項目。路徑的 `reason` 不影響比較。
+- 取代原工作前先複製識別碼，依來源核對並載入比較模組。檢查失敗或已有預約時保留原工作。通過後可取代正在執行的普通查詢。整次沿用一個查詢和 30 秒期限，取消、取代或授權失效時不通知。
+- 核對工作樹根後依序讀取存在的兩側，各限 1 MiB 並核對物件內容。識別碼相同只讀一次。讀取失敗或過大時指出側別。只使用 Git 物件，不以變更路徑讀取工作樹檔案。沿用下節的文字處理、暫存比較、清理及交付規則。
+- 變更清單測試涵蓋初始提交的新增、刪除、更名後修改、內容不變但同時更名與改權限、只改權限與合併提交相對第一父版本的結果。新增空檔時左側不存在，右側存在但沒有文字。純更名與只改權限時內容相同，不啟動差異程序。
 
 ## 檔案比較
 

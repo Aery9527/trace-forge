@@ -147,6 +147,57 @@
     (traceforge-actions-reset "CheckinProject")
     (should (equal (traceforge-actions-keys tf-action-git) '("M-9")))))
 
+(defconst tf-action-add "ChangesView.AddUnversioned")
+
+(ert-deftest tf-actions-git-add-occupied ()
+  (dolist (scope '(global commit))
+    (tf-with-actions
+      (traceforge-actions-set-tool 'commit)
+      (traceforge-actions-register "Other" #'backward-char (list :context scope))
+      (traceforge-actions-copy tf-action-copy)
+      (traceforge-actions-bind "Other" '("C-M-a"))
+      (traceforge-actions-register tf-action-add #'forward-char '(:context commit :keys ("C-M-a")))
+      (should-not (traceforge-actions-keys tf-action-add))
+      (should (eq (key-binding (kbd "C-M-a")) #'backward-char))
+      (if (eq scope 'commit)
+          (should-error (traceforge-actions-bind tf-action-add '("C-M-a")) :type 'user-error)
+        (traceforge-actions-bind tf-action-add '("C-M-a"))
+        (should (eq (key-binding (kbd "C-M-a")) #'forward-char))
+        (traceforge-actions-set-tool nil)
+        (should (eq (key-binding (kbd "C-M-a")) #'backward-char))
+        (traceforge-actions-set-tool 'commit)
+        (traceforge-actions-reset tf-action-add)
+        (should (eq (key-binding (kbd "C-M-a")) #'backward-char)))
+      (traceforge-actions-bind "Other" nil)
+      (should (eq (key-binding (kbd "C-M-a")) #'forward-char))
+      (traceforge-actions-bind tf-action-add nil)
+      (should (eq (key-binding (kbd "C-M-a")) #'ignore))
+      (traceforge-actions-reset tf-action-add)
+      (should (equal (traceforge-actions-keys tf-action-add) '("C-M-a"))))))
+
+(ert-deftest tf-actions-git-add-chord ()
+  (dolist (scope '(global commit diff editor))
+    (tf-with-actions
+      (traceforge-actions-register tf-action-add #'forward-char '(:context commit :keys ("C-M-a")))
+      (traceforge-actions-register "Other" #'backward-char (list :context scope :keys '("C-M-a C-h")))
+      (should-not (traceforge-actions-keys tf-action-add))
+      (should (equal (traceforge-actions-find "C-M-a C-h") '("Other")))
+      (traceforge-actions-unregister "Other")
+      (should (equal (traceforge-actions-keys tf-action-add) '("C-M-a"))))))
+
+(ert-deftest tf-actions-git-add-focus ()
+  (tf-with-actions
+    (traceforge-actions-register tf-action-add #'forward-char '(:context commit :keys ("C-M-a")))
+    (traceforge-actions-register "Editor" #'backward-char '(:context editor :keys ("C-M-a")))
+    (traceforge-actions-register "Diff.ApplyRightSide" #'next-line '(:context diff :keys ("C-M-a")))
+    (should (equal (traceforge-actions-name tf-action-add) "Add to VCS"))
+    (should (equal (traceforge-actions-find "C-M-a") (list "Editor" tf-action-add "Diff.ApplyRightSide")))
+    (should (eq (key-binding (kbd "C-M-a")) #'backward-char))
+    (traceforge-actions-set-tool 'commit)
+    (should (eq (key-binding (kbd "C-M-a")) #'forward-char))
+    (traceforge-actions-set-tool 'diff)
+    (should (eq (key-binding (kbd "C-M-a")) #'next-line))))
+
 (defun tf-register-completion ()
   "建立 Windows 版預設補全動作。"
   (traceforge-actions-register tf-action-complete #'completion-at-point

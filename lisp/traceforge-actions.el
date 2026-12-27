@@ -70,6 +70,7 @@
     ("ActivateCommitToolWindow" . "Commit")
     ("CheckinProject" . "Commit…")
     ("ActivateVersionControlToolWindow" . "Git")
+    ("ChangesView.AddUnversioned" . "Add to VCS")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")
@@ -211,7 +212,8 @@
   (mapcar (lambda (scheme) (copy-sequence (car scheme)))
           (append traceforge-actions--builtins traceforge-actions--copies)))
 
-(defconst traceforge-actions--yielding '("CheckinProject" "ActivateVersionControlToolWindow")
+(defconst traceforge-actions--yielding
+  '("CheckinProject" "ActivateVersionControlToolWindow" "ChangesView.AddUnversioned")
   "個人方案和外掛已有的同鍵或前綴可優先於這些動作的預設鍵。")
 
 (defun traceforge-actions--override (id scheme)
@@ -228,7 +230,8 @@
                       for other in (if entry (cdr entry) defaults)
                       for events = (traceforge-actions--events other)
                       thereis (if (= (length input) (length events))
-                                  (and (eq context (nth 2 action)) (equal input events))
+                                  (and (or (eq context 'global) (eq context (nth 2 action)))
+                                       (equal input events))
                                 (if (< (length input) (length events))
                                     (equal input (seq-take events (length input)))
                                   (equal events (seq-take input (length events)))))))))

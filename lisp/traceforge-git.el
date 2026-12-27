@@ -9,6 +9,7 @@
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
+(declare-function traceforge-git-branches-open "traceforge-git-branches" (source))
 (declare-function traceforge-git-message-text "traceforge-git-message" (draft))
 (declare-function traceforge-git-message-clear "traceforge-git-message" (draft))
 (declare-function traceforge-git-marks-selected "traceforge-git-marks" (marks))
@@ -53,6 +54,7 @@
 (defvar traceforge-git--hint nil "比較進度或失敗說明。")
 
 (defvar traceforge-git-directory nil "工作台的 Lisp 來源目錄。")
+(defvar traceforge-git--close-branches nil "本次開窗時核對過來源的關閉函式。")
 (defvar traceforge-git--draft nil "本次工作台的提交訊息草稿。")
 (defvar traceforge-git--stopping nil "工作台已同意停用或正在撤回啟動，不再保存。")
 (defvar traceforge-git--buffer nil "本次工作台的變更清單。")
@@ -64,6 +66,7 @@
 (defconst traceforge-git--output-id "ActivateVersionControlToolWindow")
 (defconst traceforge-git--add-id "ChangesView.AddUnversioned")
 (defconst traceforge-git--refresh "Refresh")
+(defconst traceforge-git--branches-id "Git.Branches")
 (defconst traceforge-git--trust "專案未受信任或含安全預覽目錄，無法顯示變更。")
 (defvar traceforge-git--installed nil "本次模式已登記的動作。")
 (defvar traceforge-git--root nil "啟用時的工作台根目錄。")
@@ -1268,8 +1271,21 @@
   (let ((traceforge-git--stopping t))
     (traceforge-git-mode -1)))
 
+(defun traceforge-git--branches ()
+  "開啟唯讀分支彈窗。"
+  (interactive)
+  (traceforge-git-query-authorize traceforge-git--root (traceforge-trust-ui-session))
+  (dolist (entry '(traceforge-git-branches-open traceforge-git-branches-close))
+    (traceforge-git-query-load traceforge-git-directory 'traceforge-git-branches entry))
+  (let ((close (symbol-function 'traceforge-git-branches-close)))
+    (traceforge-git-branches-open traceforge-git-directory)
+    (setq traceforge-git--close-branches close)))
+
 (defun traceforge-git--disable ()
   "只撤回本次登記和建立的資源。"
+  (when-let* ((close traceforge-git--close-branches))
+    (setq traceforge-git--close-branches nil)
+    (funcall close))
   (traceforge-git--withdraw)
   (when (member traceforge-git--output-id traceforge-git--installed)
     (traceforge-workbench-unregister-bottom traceforge-git--output-id))
@@ -1310,6 +1326,8 @@
   (traceforge-actions-register traceforge-git--refresh #'traceforge-git-refresh
                                '(:context commit :keys ("C-<f5>")))
   (push traceforge-git--refresh traceforge-git--installed)
+  (traceforge-actions-register traceforge-git--branches-id #'traceforge-git--branches '(:keys ("C-~")))
+  (push traceforge-git--branches-id traceforge-git--installed)
   (traceforge-actions-register traceforge-git--add-id #'traceforge-git--add
                                '(:context commit :keys ("C-M-a")))
   (push traceforge-git--add-id traceforge-git--installed)

@@ -92,7 +92,7 @@
     - [Git 提交內容](../lisp/sd-leaf-git-content.md): 依最新清單核對勾選，整理字面路徑與提交訊息。
     - [Git 提交命令](../lisp/sd-leaf-git-command.md): 準備提交各階段的命令，核對操作路徑與試跑結果。
     - [Git 提交流程](../lisp/sd-leaf-git-submit.md): 核對確認過的變更、執行本機提交並重查結果。
-    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看最新輸出。後續整合分支與歷史。
+    - [版本控制](../lisp/sd-leaf-git.md): 在 Commit 工具窗列出變更、檢視差異、開啟來源與本機提交，在 Git 工具窗查看最新輸出，提供分支瀏覽入口。後續整合歷史。
     - [資料庫](../lisp/sd-leaf-database.md) (planned): 提供資料來源、結構樹、SQL 主控台、結果表格與交易操作。
     - [技術文件](../lisp/sd-leaf-preview.md) (planned): 提供 Markdown 與離線 Mermaid 預覽。
 - `depends`:

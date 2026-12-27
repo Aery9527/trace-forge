@@ -20,7 +20,7 @@
     - [位置清單](../lisp/sd-leaf-locations.md): 載入多個候選位置的選取介面。
     - [專案用法](../lisp/sd-leaf-usages.md): 載入工具窗使用的用法回覆處理。
     - [Git 查詢](../lisp/sd-leaf-git-query.md): 載入查詢介面，啟動時不執行 Git。
-    - [版本控制](../lisp/sd-leaf-git.md): 在還原鍵位前登記 Commit 變更清單及 Git 輸出工具窗。
+    - [版本控制](../lisp/sd-leaf-git.md): 在還原鍵位前登記 Commit 變更清單、Git 輸出工具窗與分支瀏覽動作。
     - [Run 工具窗](../lisp/sd-leaf-run.md): 在還原鍵位前登記執行動作，提供原始碼及已驗證的快取目錄。
     - [終端機工具窗](../lisp/sd-leaf-terminal.md): 在還原鍵位前登記入口，指定延後載入的原始碼目錄。
     - [Java 建置專案操作](../lisp/sd-leaf-maven.md): 還原鍵位前登記載入與同步入口。
@@ -128,7 +128,7 @@ flowchart LR
 - 跨檔搜尋之後載入輕量的自動啟動協調器。以安裝端的原始碼目錄和初始化檔旁的 [Go 檢查腳本](check-go-workspace.ps1)、[Python 檢查腳本](check-python-workspace.ps1) 與 [Java 檢查腳本](check-java-workspace.ps1) 設定完整路徑。同時指定初始化檔旁的[編輯路徑檢查腳本](check-edit-paths.ps1)，啟動時不載入改名與快速修正模組。Go、Python、Java 各自的工作區及服務模組、Java 類別原始碼模組與共用的工作區檢查、Eglot 連線模組不加入核心快取。首次詢問的啟動通知結束後啟用協調器，不等候使用者回答。詢問尚未決定時不自動連線。啟用過程出錯或中止只顯示原因，保留工作台。
 - 協調器之後依序載入語言服務查詢、文件跳轉、位置清單、專案用法、程式開發、Java 建置專案操作、終端機工具窗與 Run 工具窗，合計 26 個核心模組。載入最後四個模組後各自啟用。啟用建置操作只登記動作、名稱提供者與監聽，不讀取建置檔或儲存庫，不載入 Java 服務。安全模式、`-NoPlugins` 或 `-NoLsp` 仍保留導覽、符號重新命名與快速修正鍵位。無法查詢時顯示原因，返回和前進不要求連線。
 - 啟動器先將 `traceforge-run-directory` 設為 Lisp 原始碼目錄，將 `traceforge-run-cache-directory` 設為已驗證的快取目錄或 `nil`，再啟用 Run 工具窗。安全預覽、`-NoPlugins`、`-NoLsp` 都保留 Run、RunClass、Rerun、RerunTests、Stop 與 ActivateRunToolWindow。啟動時不載入 Run 操作介面、執行主控台、Go 測試模組、測試結果樹、測試分頁、Python、Go、純 Java 與 Gradle 執行設定，也不載入 Maven 執行路徑、建置請求及執行準備模組。只有在受信任的專案中手動要求執行，才可啟動程式。
-- 核心啟用後、還原個人設定前，從與核心相同的目錄載入 Git 查詢。快取通過驗證時使用 `traceforge-git-query.elc`，否則使用安裝端 `traceforge-git-query.el`。再以安裝端絕對路徑載入 `traceforge-git.el`，指定 Lisp 來源目錄和已驗證的快取目錄，啟用 Commit 和 Git 輸出。整組退回原始碼時，Git 不指定快取。啟動測試在 Commit 清單核對 Refresh 與 Add to VCS 的預設鍵及個人改鍵。Commit 面板不加入快取。兩個模組都不列入核心，載入期間停用背景原生編譯。安全預覽、`-NoPlugins` 與 `-NoLsp` 均保留入口，啟動時不查詢 Git，也不載入勾選、提交訊息、提交內容、命令與提交流程。載入或啟用出錯、中止時提示原因，不留下本次登記的動作與入口，繼續還原設定並處理外掛。
+- 核心啟用後、還原個人設定前，從與核心相同的目錄載入 Git 查詢。快取通過驗證時使用 `traceforge-git-query.elc`，否則使用安裝端 `traceforge-git-query.el`。再以安裝端絕對路徑載入 `traceforge-git.el`，指定 Lisp 來源目錄和已驗證的快取目錄，啟用 Commit、Git 輸出及分支瀏覽動作。整組退回原始碼時，Git 不指定快取。啟動測試在 Commit 清單核對 Refresh 與 Add to VCS 的預設鍵及個人改鍵。Commit 面板不加入快取。兩個模組都不列入核心，載入期間停用背景原生編譯。安全預覽、`-NoPlugins` 與 `-NoLsp` 均保留入口，啟動時不查詢 Git，也不載入分支彈窗、勾選、提交訊息、提交內容、命令與提交流程。載入或啟用出錯、中止時提示原因，不留下本次登記的動作與入口，繼續還原設定並處理外掛。
 - 終端機工具窗使用安裝端的 Lisp 原始碼目錄，與核心快取分開。工作台啟動時登記 Terminal 和預設 Alt+F12，可由個人方案改鍵。安全預覽、`-NoPlugins`、`-NoLsp` 都保留入口。啟動時不載入終端工作階段、操作介面或 eat，也不啟動終端連線。使用者要求開啟並通過專案信任檢查後才載入。
 - `-NoLsp` 在本次啟用協調器前停用自動連線。啟動器每次都依本次參數指定 `TRACEFORGE_NO_LSP`，略過為 1，否則為 0。`-NoPlugins` 和設定檔損壞都不影響此選擇。
 - 信任狀態適用於本次專案，開啟外部檔案不改變專案根。未信任前核心不啟動專案提供或由專案設定選擇的工具。啟用的本機外掛另行授權。內建檔案模式仍可能使用已安裝的外部工具。此機制不提供沙箱。

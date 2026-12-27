@@ -2,7 +2,7 @@
 
 ## 概觀
 
-- TraceForge 的目標是在 Windows 原生 GNU Emacs GUI 中完整取代 IntelliJ IDEA、GoLand、PyCharm 與 DataGrip。以符合[各產品基準](docs/bd-tree-ide.md)的 UI 操作為首要要求。
+- TraceForge 的目標是在 Windows 原生 GNU Emacs GUI 中完整取代 IntelliJ IDEA、GoLand、PyCharm 與 DataGrip。以符合[各產品基準](docs/bd-forest-ide.md#產品與版本基準)的 UI 操作為首要要求。
 - 實作前必須閱讀 [README.md](README.md)；其中定義產品範圍、能力邊界、Roadmap 與驗收標準。
 
 ## 文件守則

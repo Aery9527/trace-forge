@@ -10,9 +10,9 @@
 
 ### Maven
 
-在 Windows 原生 Emacs 31.1、PowerShell 7.6 與 JDT LS 1.61.0 的安裝環境執行[量測腳本](benchmark-maven.ps1)。指定可信任的 JDK 21 和[隔離試驗](../docs/java-maven-trial.md)中含 resources 3.4.0 與 compiler 3.15.0 的乾淨測試庫。不要使用個人儲存庫。外掛可執行程式碼，清單只能核對副本，不能證明來源可信。
+在 Windows 原生 Emacs 31.1、PowerShell 7.6 與 JDT LS 1.61.0 的安裝環境執行[量測腳本](benchmark-maven.ps1)。指定可信任的 JDK 21 與乾淨測試庫。原樣本使用 [Apache Maven 3.9.16](https://maven.apache.org/download.cgi)，以官方 [SHA-512](https://downloads.apache.org/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip.sha512) 核對，壓縮檔 SHA-256 為 `5AF3B743DD8B876B5C45DA33B676251E5F1687712644ABB4EE519CA56E1D89CE`。準備測試庫時以 HTTPS 存取 Maven Central，採嚴格校驗，在無相依範例執行至 `test-compile`，固定 resources 3.4.0 和 compiler 3.15.0，另以 JDK 封裝測試 JAR。下列 229 筆是這份樣本的清單，compiler 3.14.1 的對照庫只有 217 筆。不要使用個人儲存庫。外掛可執行程式碼，清單只能核對副本，不能證明來源可信。
 
-將測試庫放在 `local`，在同一層放置 `manifest.txt`。每行依序為 SHA-256 十六進位值、一個空格與以反斜線分隔的相對路徑。只複製清單中的 229 個檔案，總大小上限 16 MiB。以下路徑為示例。
+將測試庫放在 `local`，在同一層放置 `manifest.txt`。對測試庫內各檔計算摘要並依下列格式建立清單。重建後的摘要不保證與原樣本相同。每行依序為 SHA-256 十六進位值、一個空格與以反斜線分隔的相對路徑。只複製清單中的 229 個檔案，總大小上限 16 MiB。以下路徑為示例。
 
 ```powershell
 pwsh -NoProfile -File lisp/benchmark-maven.ps1 -JavaHome 'D:\JDK\21' -Repository 'D:\MavenLab\local'

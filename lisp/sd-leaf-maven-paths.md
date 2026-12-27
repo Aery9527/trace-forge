@@ -28,7 +28,7 @@ flowchart TD
 - 主模組由 `projectRoot` 指定。從包含此檔案的所有 `kind=3` 目錄中取最深者。最深處有多筆、標記為測試、缺少 `output` 或輸出與主模組輸出不同時拒絕，不退回外層來源。省略 `attributes` 視為沒有測試標記。選出的 `:source` 必須是主模組的 `src/main/java`，不支援自訂來源目錄。
 - 執行清單中每個目錄都須是專案內一個已列出模組的 `target/classes`。排除 `provided` 後的第一項必須是主模組的輸出，避免其他類別優先載入。依這些目錄反推要建置的模組，包括間接相依。未引用的模組不列入。不得用 `kind=2` 的 Eclipse 專案名稱猜測磁碟路徑。
 - `kind=2` 的 `maven.scope` 為 `compile` 或 `runtime` 的項數須等於主模組以外的輸出目錄數。`test` 不計，其他或缺少範圍時拒絕。這只能確認數量，無法證明名稱與目錄逐一對應。
-- 執行清單中每個 JAR 都須在核准儲存庫內，並依完整路徑對應至 `kind=1`。`compile`、`runtime` 保留，`provided` 排除。拒絕其他範圍、缺少範圍或同一路徑有不同範圍。[隔離試驗](../docs/java-maven-trial.md)中的 `slf4j-api` 同時帶有 `test=true` 與 `maven.scope=runtime`，仍需保留。
+- 執行清單中每個 JAR 都須在核准儲存庫內，並依完整路徑對應至 `kind=1`。`compile`、`runtime` 保留，`provided` 排除。拒絕其他範圍、缺少範圍或同一路徑有不同範圍。例如 JDT LS 1.61.0 回傳的 `slf4j-api` 同時帶有 `test=true` 與 `maven.scope=runtime`，仍需保留。
 - 輸出屬性表的 `:modules`、`:classpath` 為模組根目錄清單與執行類別路徑清單，`:source`、`:output` 為主要來源目錄及主輸出目錄，均為以正斜線分隔的完整路徑。模組和類別路徑沿用執行清單順序。失敗以 `user-error` 指出原因。
 
 ## 限制與錯誤

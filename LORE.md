@@ -2,7 +2,7 @@
 
 ## Overview
 
-- TraceForge targets full replacement of IntelliJ IDEA, GoLand, PyCharm and DataGrip in Windows-native GNU Emacs GUI. Match UI operations to the [product baselines](docs/bd-tree-ide.md) first.
+- TraceForge targets full replacement of IntelliJ IDEA, GoLand, PyCharm and DataGrip in Windows-native GNU Emacs GUI. Match UI operations to the [product baselines](docs/bd-forest-ide.md#產品與版本基準) first.
 - MUST read [README.md](README.md) before implementing; it defines the product scope, capability boundaries, roadmap, and acceptance criteria.
 
 ## Document Rules

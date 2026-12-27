@@ -6,7 +6,7 @@
 
 ## 職責
 
-[事件解析](traceforge-test-go-events.el) 在記憶體內處理一個套件的一次 `go test -json` 合併輸出。依[本機試驗](../docs/go-test-trial.md)區分套件、測試與建置訊息。只用 Emacs 內建功能。呼叫端負責解碼、啟動、停止、顯示和來源跳轉。
+[事件解析](traceforge-test-go-events.el) 在記憶體內處理一個套件的一次 `go test -json` 合併輸出。區分套件、測試與建置訊息。套件回報 `pass` 後仍可能收到 `build-output`，不能提早結算。只用 Emacs 內建功能。呼叫端負責解碼、啟動、停止、顯示和來源跳轉。
 
 ```mermaid
 flowchart TD

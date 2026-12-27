@@ -8,7 +8,9 @@
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
-(declare-function traceforge-git-message-create "traceforge-git-message" ())
+(declare-function traceforge-git-message-create "traceforge-git-message" (&optional root))
+(declare-function traceforge-git-message-save "traceforge-git-message" (draft))
+(declare-function traceforge-git-message-blank-text-p "traceforge-git-message" (text))
 
 (declare-function traceforge-git-marks-create "traceforge-git-marks" ())
 (declare-function traceforge-git-marks-add "traceforge-git-marks" (marks row before))
@@ -43,6 +45,7 @@
 
 (defvar traceforge-git-directory nil "工作台的 Lisp 來源目錄。")
 (defvar traceforge-git--draft nil "本次工作台的提交訊息草稿。")
+(defvar traceforge-git--stopping nil "工作台已同意停用或正在撤回啟動，不再保存。")
 (defvar traceforge-git--buffer nil "本次工作台的變更清單。")
 (defvar traceforge-git--watch nil "等待查詢交付時核對是否已中止的計時器。")
 (defvar traceforge-git--timer nil "下一批待繪製的變更或已交付的檔案比較。")
@@ -679,13 +682,23 @@
   "保護工具窗管理的草稿本體，允許刪除間接複本。"
   (not (eq (current-buffer) traceforge-git--draft)))
 
+(defun traceforge-git--release-draft ()
+  "解除刪除保護，保留已另存為檔案的緩衝區。"
+  (when (buffer-live-p traceforge-git--draft)
+    (with-current-buffer traceforge-git--draft
+      (remove-hook 'kill-buffer-query-functions #'traceforge-git--keep-draft t)
+      (unless buffer-file-name (kill-buffer))))
+  (setq traceforge-git--draft nil))
+
 (defun traceforge-git--ensure-draft ()
   "首次開啟時載入訊息模組。失敗則保留清單供操作。"
+  (when (and (buffer-live-p traceforge-git--draft) (buffer-file-name traceforge-git--draft))
+    (traceforge-git--release-draft))
   (unless (buffer-live-p traceforge-git--draft)
     (condition-case err
         (progn
           (traceforge-git-query-load traceforge-git-directory 'traceforge-git-message 'traceforge-git-message-create)
-          (setq traceforge-git--draft (traceforge-git-message-create))
+          (setq traceforge-git--draft (traceforge-git-message-create traceforge-git--root))
           (with-current-buffer traceforge-git--draft
             (use-local-map (copy-keymap (current-local-map)))
             (local-set-key [backtab] #'traceforge-git--focus-list)
@@ -731,13 +744,35 @@
                                 "請重新整理變更清單。"
                               traceforge-git--trust))))
 
+(defun traceforge-git--save-draft ()
+  "關閉前保存已開啟的草稿，失敗時阻止關閉。"
+  (or (not (buffer-live-p traceforge-git--draft))
+      (condition-case failure
+          (with-current-buffer traceforge-git--draft
+            (cond
+             (buffer-file-name t)
+             ((eq major-mode 'traceforge-git-message-mode)
+              (traceforge-git-message-save traceforge-git--draft))
+             (t
+              (save-restriction
+                (widen)
+                (or (traceforge-git-message-blank-text-p
+                     (buffer-substring-no-properties (point-min) (point-max)))
+                    (user-error "草稿模式已變更，請先複製文字到別處，再清空訊息後關閉"))))))
+        ((error quit)
+         (message "無法保存提交訊息。%s" (error-message-string failure))
+         nil))))
+
 (defun traceforge-git--stop ()
-  "工作台停用時移除模組。"
-  (traceforge-git-mode -1))
+  "工作台清理時直接移除模組，避免重複保存或在啟動失敗時保存。"
+  (let ((traceforge-git--stopping t))
+    (traceforge-git-mode -1)))
 
 (defun traceforge-git--disable ()
   "只撤回本次登記和建立的資源。"
   (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
+  (remove-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
+  (remove-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)
   (remove-hook 'traceforge-trust-changed-hook #'traceforge-git--trust-changed)
   (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git--session)
   (remove-hook 'traceforge-git-diff-mode-hook #'traceforge-git--bind-source)
@@ -749,11 +784,7 @@
     (with-current-buffer traceforge-git--buffer
       (remove-hook 'kill-buffer-query-functions #'ignore t)
       (kill-buffer)))
-  (when (buffer-live-p traceforge-git--draft)
-    (with-current-buffer traceforge-git--draft
-      (remove-hook 'kill-buffer-query-functions #'traceforge-git--keep-draft t)
-      (kill-buffer)))
-  (setq traceforge-git--draft nil)
+  (traceforge-git--release-draft)
   (mapc #'traceforge-actions-unregister traceforge-git--installed)
   (setq traceforge-git--installed nil traceforge-git--root nil
         traceforge-git--buffer nil traceforge-git--token nil traceforge-git--marks nil))
@@ -780,6 +811,8 @@
   (add-hook 'traceforge-git-diff-mode-hook #'traceforge-git--bind-source)
   (traceforge-workbench-register-left traceforge-git--id "Commit" "\ue73e")
   (add-hook 'traceforge-workbench-stop-hook #'traceforge-git--stop)
+  (add-hook 'traceforge-workbench-stop-query-functions #'traceforge-git--save-draft)
+  (add-hook 'kill-emacs-query-functions #'traceforge-git--save-draft)
   (add-hook 'traceforge-trust-changed-hook #'traceforge-git--trust-changed)
   (add-hook 'traceforge-trust-ui-session-hook #'traceforge-git--session))
 
@@ -787,7 +820,9 @@
   "為目前工作台提供 Commit 視窗。"
   :global t :group 'tools
   (if (not traceforge-git-mode)
-      (traceforge-git--disable)
+      (if (or traceforge-git--stopping (traceforge-git--save-draft))
+          (traceforge-git--disable)
+        (setq traceforge-git-mode t))
     (unless traceforge-git--installed
       (condition-case err (traceforge-git--enable)
         ((error quit)

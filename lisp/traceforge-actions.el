@@ -29,6 +29,7 @@
 (defvar-local traceforge-actions--paused nil "目前緩衝區的暫停範圍。keys 只讓出鍵位，t 也停用動作。")
 (defvar-local traceforge-actions--tool nil "主模式啟用後指定的工具視窗。")
 (defvar-local traceforge-actions--diff nil "目前緩衝區是否套用差異檢視鍵位。")
+(defvar-local traceforge-actions--git-changes nil "目前緩衝區是否為 Git Log 變更清單。")
 (defvar-local traceforge-actions--commit nil "目前緩衝區是否套用 Commit 鍵位。")
 (defvar-local traceforge-actions--editor nil "目前緩衝區是否為編輯區。")
 (defvar-local traceforge-actions--global nil "目前緩衝區是否套用全域動作鍵位。")
@@ -260,7 +261,9 @@
   "依目前緩衝區的情境判斷已註冊的 ACTION 是否可用。"
   (if (eq traceforge-actions--paused 'keys)
       (and (not (minibufferp)) (eq (nth 2 action) 'global))
-    (and (symbol-value (nth 2 (assq (nth 2 action) traceforge-actions--contexts))) t)))
+    (or (and (symbol-value (nth 2 (assq (nth 2 action) traceforge-actions--contexts))) t)
+        (and traceforge-actions--git-changes
+             (traceforge-actions--shared-p 'git-changes (car action) (nth 2 action))))))
 
 (defun traceforge-actions-available-p (id)
   "判斷目前緩衝區能否執行動作 ID，不呼叫命令。未註冊時提示錯誤。"
@@ -417,8 +420,10 @@
     (seq-difference known (traceforge-actions--bindings action scheme) #'equal)))
 
 (defun traceforge-actions--shared-p (scope id context)
-  "僅讓差異檢視借用編輯區的複製與全選鍵位，不改變登記情境。"
-  (and (eq scope 'diff) (eq context 'editor) (member id '("$Copy" "$SelectAll"))))
+  "判斷 SCOPE 是否借用 CONTEXT 的 ID 鍵位，不改變登記情境。"
+  (pcase scope
+    ('diff (and (eq context 'editor) (member id '("$Copy" "$SelectAll"))))
+    ('git-changes (and (eq context 'commit) (equal id "Diff.ShowDiff")))))
 
 (defun traceforge-actions--map (scheme entries scope)
   "以 SCHEME 和 ENTRIES 建立鍵位表，包含 SCOPE 與全域動作。"
@@ -455,13 +460,18 @@
         (when (equal profile (car scheme))
           (setq maps
                 (cl-loop for (scope _ flag) in traceforge-actions--contexts
-                         collect (cons flag (traceforge-actions--map scheme entries scope)))))))
+                         collect (cons flag (traceforge-actions--map scheme entries scope))))
+          ;; 變更清單只借用既有動作，不另設登記情境或設定分類。
+          (when (assoc "Diff.ShowDiff" traceforge-actions--registry)
+            (push (cons 'traceforge-actions--git-changes (traceforge-actions--map scheme entries 'git-changes))
+                  maps)))))
     maps))
 
 (defun traceforge-actions--context ()
   "根據緩衝區用途更新適用的動作情境。"
   (setq traceforge-actions--global (not (or traceforge-actions--paused (minibufferp)))
         traceforge-actions--diff (and traceforge-actions--global (eq traceforge-actions--tool 'diff))
+        traceforge-actions--git-changes (and traceforge-actions--global (eq traceforge-actions--tool 'git-changes))
         traceforge-actions--commit (and traceforge-actions--global (eq traceforge-actions--tool 'commit))
         traceforge-actions--editor
         (and traceforge-actions--global (not traceforge-actions--tool)
@@ -470,7 +480,7 @@
 
 (defun traceforge-actions-set-tool (tool)
   "設定主模式後，以 TOOL 指定目前緩衝區的工具情境。nil 恢復自動判斷。"
-  (unless (memq tool '(nil commit diff)) (user-error "未知的工具視窗情境 %s" tool))
+  (unless (memq tool '(nil commit diff git-changes)) (user-error "未知的工具視窗情境 %s" tool))
   (setq traceforge-actions--tool tool)
   (traceforge-actions--context))
 

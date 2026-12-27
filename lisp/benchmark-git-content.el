@@ -68,5 +68,29 @@
     (tf-content-bench--report 'paths check)
     (tf-content-bench--report 'encode encode)))
 
+(defun tf-content-bench--add ()
+  "量測一萬筆未追蹤檔案，核對每一條包含及排除規格。"
+  (let* ((gc-cons-threshold (* 32 1024 1024))
+         (rows (cl-loop for i from 1 to 10000
+                        collect (make-traceforge-git-entry :path (format "專案/來源/檔案 %05d.txt" i) :xy "??")))
+         (before (reverse (mapcar #'copy-sequence rows)))
+         (expected
+          (encode-coding-string
+           (mapconcat (lambda (row)
+                        (let ((name (traceforge-git-entry-path row)))
+                          (format ":(top,literal)%s\0:(top,exclude,literal)%s/\0" name name)))
+                      rows "")
+           'utf-8-unix))
+         samples)
+    (princ (format "add-bytes %d\n" (length expected)))
+    (dotimes (_ 22)
+      (let* ((start (float-time))
+             (bytes (traceforge-git-content-add before rows)))
+        (push (* 1000.0 (- (float-time) start)) samples)
+        (unless (and (not (multibyte-string-p bytes)) (equal bytes expected))
+          (error "加入路徑輸出不符"))))
+    (tf-content-bench--report 'add samples)))
+
 (tf-content-bench--run)
+(tf-content-bench--add)
 ;;; benchmark-git-content.el ends here

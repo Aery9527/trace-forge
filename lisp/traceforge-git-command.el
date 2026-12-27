@@ -1,4 +1,4 @@
-;;; traceforge-git-command.el --- Git 提交命令與試跑核對 -*- lexical-binding: t; -*-
+;;; traceforge-git-command.el --- Git 加入、提交命令與試跑核對 -*- lexical-binding: t; -*-
 (require 'traceforge-git-query)
 (require 'traceforge-git-marks)
 
@@ -45,6 +45,10 @@
                 ('inspect (append '("rev-parse" "--path-format=absolute")
                                   (cl-loop for name in traceforge-git-command--flags
                                            append (list "--git-path" name))))
+                ('add
+                 (traceforge-git-command--directory (list files) '("paths"))
+                 (list "-c" "add.ignoreErrors=false" "add"
+                       (concat "--pathspec-from-file=" files) "--pathspec-file-nul"))
                 ((or 'trial 'diagnose 'commit) (traceforge-git-command--submit files (not (eq phase 'commit))))
                 (_ (user-error "未知的 Git 提交階段"))))
         (env (cons "GIT_TERMINAL_PROMPT=0"

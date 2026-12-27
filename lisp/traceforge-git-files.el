@@ -51,7 +51,7 @@
       (user-error "%s" traceforge-git-files--invalid)))))
 
 (cl-defstruct traceforge-git-files
-  "一次比較或提交的專用目錄及可安全清理的項目。"
+  "一次比較、加入或提交的專用目錄及可安全清理的項目。"
   directory identity purpose owned removed)
 
 (defconst traceforge-git-files--base "base")
@@ -64,8 +64,8 @@
       (file-attribute-file-identifier attrs))))
 
 (defun traceforge-git-files-create (root &optional purpose)
-  "在工作樹 ROOT 外建立暫存目錄。PURPOSE 為 nil 時用於比較，commit 則用於提交。"
-  (unless (memq purpose '(nil commit)) (user-error "Git 暫存檔用途無效"))
+  "在工作樹 ROOT 外建立暫存目錄。PURPOSE 支援比較 nil、加入 add 或提交 commit。"
+  (unless (memq purpose '(nil add commit)) (user-error "Git 暫存檔用途無效"))
   (let ((parent (expand-file-name (if purpose "cache/commit/" "cache/diff/") user-emacs-directory))
         (prefix (if purpose "submit-" "compare-")))
     (unless (and (string-match-p (rx bos (in "A-Za-z") ":" (in "/\\")) user-emacs-directory)
@@ -128,6 +128,14 @@
                                                      'utf-8-unix))
   (traceforge-git-files--request (traceforge-git-files-directory temp)))
 
+(defun traceforge-git-files-add (temp bytes authorize)
+  "由 AUTHORIZE 確認授權，在 TEMP 寫入待加入的路徑 BYTES 並回傳檔名。"
+  (unless (eq (traceforge-git-files-purpose temp) 'add) (user-error "Git 暫存檔用途不符"))
+  (unless (and (stringp bytes) (not (multibyte-string-p bytes)) (not (string-empty-p bytes)))
+    (user-error "加入版本控制需要非空的路徑位元組字串"))
+  (funcall authorize)
+  (traceforge-git-files--write temp "paths" bytes))
+
 (defun traceforge-git-files-commit (temp content authorize)
   "將 CONTENT 的路徑與訊息寫入 TEMP，逐檔呼叫 AUTHORIZE，回傳兩個檔案路徑。"
   (unless (eq (traceforge-git-files-purpose temp) 'commit) (user-error "Git 暫存檔用途不符"))
@@ -141,11 +149,13 @@
     (cons paths (traceforge-git-files--write temp "message" (cdr content)))))
 
 (defun traceforge-git-files-verify (temp)
-  "確認 TEMP 仍是本次的提交目錄，且只有原來的兩個檔案。"
+  "確認 TEMP 是本次加入或提交的目錄，且只有該用途的原始檔案。"
   (let ((dir (traceforge-git-files-directory temp))
         (owned (traceforge-git-files-owned temp))
-        (names '("message" "paths")))
-    (unless (and (eq (traceforge-git-files-purpose temp) 'commit)
+        (names (pcase (traceforge-git-files-purpose temp)
+                 ('add '("paths"))
+                 ('commit '("message" "paths")))))
+    (unless (and names
                  (traceforge-git-files--live-p temp)
                  (equal names (directory-files dir nil directory-files-no-dot-files-regexp))
                  (seq-every-p (lambda (name)
@@ -153,7 +163,7 @@
                                        (item (assoc path owned)))
                                   (and item (equal (cdr item) (traceforge-git-files--id path nil)))))
                               names))
-      (user-error "Git 提交暫存目錄或檔案已變更"))
+      (user-error "Git 暫存目錄或檔案已變更"))
     t))
 
 (defun traceforge-git-files--discard (item)

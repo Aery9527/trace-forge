@@ -66,6 +66,24 @@
     (dolist (phase '(trial diagnose commit))
       (should-error (traceforge-git-command-settings phase pair) :type 'user-error))))
 
+(ert-deftest tf-cc-add ()
+  (let* ((initial-environment '("GIT_INDEX_FILE=x" "Git_Literal_Pathspecs=1" "GIT_REDIRECT_STDERR=NUL"
+                                "GIT_AUTHOR_EMAIL=a" "GIT_DIR=y" "PATH=z"))
+         (settings (traceforge-git-command-settings 'add (car tf-cc-pair))))
+    (should (equal (plist-get settings :arguments)
+                   (list "--no-pager" "--no-lazy-fetch" "-c" "core.fsmonitor=false" "-c" "add.ignoreErrors=false"
+                         "add" (concat "--pathspec-from-file=" (car tf-cc-pair)) "--pathspec-file-nul")))
+    (should (equal (plist-get settings :environment) '("GIT_TERMINAL_PROMPT=0")))
+    (should (equal (sort (copy-sequence (plist-get settings :unset-environment)) #'string<)
+                   '("GIT_DIR" "GIT_INDEX_FILE" "GIT_REDIRECT_STDERR" "Git_Literal_Pathspecs")))))
+
+(ert-deftest tf-cc-add-denied ()
+  (dolist (bad (list nil "paths" "temp/paths" "//host/t/paths" "C:/x/../paths" "C:/a/paths\0"
+                     (cdr tf-cc-pair) tf-cc-pair))
+    (should-error (traceforge-git-command-settings 'add bad) :type 'user-error))
+  (dolist (phase '(trial diagnose commit))
+    (should-error (traceforge-git-command-settings phase (car tf-cc-pair)) :type 'user-error)))
+
 (defun tf-cc-paths (dir)
   "為模擬管理目錄 DIR 準備完整的預查回報。"
   (concat (mapconcat (lambda (name) (concat dir name)) tf-cc-flags "\n") "\n"))

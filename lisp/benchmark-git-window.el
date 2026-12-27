@@ -1,5 +1,5 @@
 ;;; benchmark-git-window.el --- Git 工具窗原生操作量測 -*- lexical-binding: t; -*-
-;; 由 tests/git-query.ps1 -LogWindowBenchmark 在隔離工作台載入。
+;; 由 tests/git-query.ps1 -LogWindowBenchmark 或 -LogBranchBenchmark 在隔離工作台載入。
 (require 'ert)
 (require 'json)
 
@@ -36,15 +36,15 @@
     (advice-add fn :around (apply-partially #'tf-git-window--watch fn)))
   (should-not (featurep 'traceforge-git-log)))
 
-(defun tf-git-window--selected ()
-  "核對目前可操作的首頁並回傳所選版本。"
+(defun tf-git-window--selected (&optional oid)
+  "核對目前可操作的首頁並回傳所選版本，OID 指定分支起點。"
   (should (eq (window-buffer) traceforge-git-log--buffer))
   (should (eq (current-buffer) traceforge-git-log--buffer))
   (should-not traceforge-git-log--request)
   (should-not traceforge-git-log--paused)
   (should-not traceforge-git-log--notice)
   (should (= 100 traceforge-git-log--count))
-  (should (equal (getenv "TF_OID_logbench") traceforge-git-log--start))
+  (should (equal (or oid (getenv "TF_OID_logbench")) traceforge-git-log--start))
   (should (= (point) (overlay-start traceforge-git-log--selection)))
   (traceforge-git-revision-oid (get-text-property (point) 'traceforge-git-log-row)))
 
@@ -95,6 +95,83 @@
     (redisplay t)
     result))
 
+(defun tf-git-window--key (label key)
+  "送出單一按鍵 KEY，分開記錄 LABEL 與重畫。"
+  (tf-git-window--watch label #'execute-kbd-macro key)
+  (set-buffer (window-buffer)))
+
+(defun tf-git-window--wait (popup)
+  "等待 POPUP 的分支或歷史查詢，計入最後一次重畫。"
+  (let ((limit (+ (float-time) 6)))
+    (while (and (if popup traceforge-git-branches--request traceforge-git-log--request)
+                (< (float-time) limit))
+      (accept-process-output nil 0.005))
+    (tf-git-window--watch 'draw #'redisplay t)))
+
+(defun tf-git-window--check-branch (name oid selected deliveries)
+  "確認分支 NAME 的首頁 OID、選取 SELECTED 與交付次數 DELIVERIES。"
+  (let ((until (+ (float-time) 0.15)))
+    (dotimes (i 2)
+      (when (= i 1)
+        (while (< (float-time) until) (accept-process-output nil 0.005)))
+      (should-not traceforge-git-branches--frame)
+      (should (equal traceforge-git-log--branch name))
+      (should (equal selected (tf-git-window--selected oid)))
+      (should (= 1 (cl-count "traceforge-git-query-branches" tf-git-window--calls :key (lambda (c) (aref c 0)) :test #'equal)))
+      (should (= 1 tf-git-window--queries))
+      (should (= deliveries tf-git-window--deliveries)))))
+
+(defun tf-git-window--branch-round (origin alternate)
+  "從 ORIGIN 選取分支、移到第二筆再更新。ALTERNATE 切換分支。"
+  (let* ((digits (if alternate "00998" "00999"))
+         (name (concat "refs/heads/feature/" digits))
+         (oid (getenv (if alternate "TF_OID_logthird" "TF_OID_logsecond")))
+         (second (getenv (if alternate "TF_OID_logfourth" "TF_OID_logthird")))
+         (tf-git-window--queries 0) (tf-git-window--deliveries 0)
+         (tf-git-window--calls nil)
+         (start (float-time)) shown filter enter total refresh opening width height)
+    (tf-git-window--key 'popup (kbd "C-~"))
+    (tf-git-window--wait t)
+    (setq shown (tf-git-window--elapsed start))
+    (should-not traceforge-git-branches--request)
+    (should (length= traceforge-git-branches--matches 1000))
+    (should (eq (current-buffer) traceforge-git-branches--input))
+    (let ((before (float-time)))
+      (mapc (lambda (digit) (tf-git-window--key 'digit (vector digit))) digits)
+      (tf-git-window--watch 'draw #'redisplay t)
+      (setq filter (tf-git-window--elapsed before)))
+    (should (length= traceforge-git-branches--matches 1))
+    (should (equal name (traceforge-git-ref-name (aref traceforge-git-branches--matches 0))))
+    (with-current-buffer traceforge-git-branches--footer
+      (should (string-search "Enter 查看歷史" (buffer-string))))
+    (let ((before (float-time)))
+      (tf-git-window--key 'enter [return])
+      (tf-git-window--wait nil)
+      (setq enter (tf-git-window--elapsed before) total (tf-git-window--elapsed start)))
+    (tf-git-window--check-branch name oid oid 1)
+    (dolist (pair '((traceforge-git-branches-open . "traceforge-git-branches.el")
+                    (traceforge-git-log-open . "traceforge-git-log.el")))
+      (should (file-equal-p (symbol-file (car pair) 'defun)
+                            (expand-file-name (cdr pair) traceforge-git-directory))))
+    (tf-git-window--key 'down [down])
+    (should (equal second (tf-git-window--selected oid)))
+    (setq opening (vconcat (nreverse tf-git-window--calls))
+          tf-git-window--calls nil tf-git-window--queries 0 tf-git-window--deliveries 0)
+    (let ((before (float-time)))
+      (tf-git-window--key 'refresh (kbd "C-<f5>"))
+      (tf-git-window--wait nil)
+      (setq refresh (tf-git-window--elapsed before)))
+    (tf-git-window--check-branch name oid second 2)
+    (setq width (window-body-width) height (window-body-height))
+    (tf-git-window--key 'hide (kbd "M-9"))
+    (should (eq origin (selected-window)))
+    (should-not (get-buffer-window traceforge-git-log--buffer t))
+    (tf-git-window--watch 'draw #'redisplay t)
+    (let ((calls (vconcat opening (nreverse tf-git-window--calls))))
+      (list :branch name :shown shown :filter filter :enter enter :total total :refresh refresh
+            :width width :height height :calls calls
+            :peak (seq-reduce (lambda (a b) (if (> (aref b 1) (aref a 1)) b a)) calls (aref calls 0))))))
+
 (defun tf-git-window--measure ()
   "輸出首次與二十次暖機樣本。"
   (traceforge-workbench-focus)
@@ -102,10 +179,16 @@
   (set-frame-size nil 185 49)
   (redisplay t)
   (tf-git-window--setup)
-  (let* ((origin (selected-window))
-         (first (tf-git-window--round origin nil))
-         (selected (getenv "TF_OID_logsecond"))
-         (warm (cl-loop repeat 20 collect (tf-git-window--round origin selected))))
+  (let ((origin (selected-window)) first warm)
+    (if (getenv "TF_OID_logfourth")
+        (progn
+          (should-not (featurep 'traceforge-git-branches))
+          (dolist (fn '(traceforge-git-query-branches traceforge-git-branches--finish))
+            (advice-add fn :around (apply-partially #'tf-git-window--watch fn)))
+          (setq first (tf-git-window--branch-round origin nil)
+                warm (cl-loop for i below 20 collect (tf-git-window--branch-round origin (zerop (% i 2))))))
+      (setq first (tf-git-window--round origin nil)
+            warm (cl-loop repeat 20 collect (tf-git-window--round origin (getenv "TF_OID_logsecond")))))
     (json-serialize (list :first first :warm (vconcat warm)))))
 
 (defun tf-git-window--run ()

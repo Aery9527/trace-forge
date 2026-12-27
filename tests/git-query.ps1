@@ -10,6 +10,7 @@ param(
     [switch]$BranchesBenchmark,
     [switch]$LogBenchmark,
     [switch]$LogWindowBenchmark,
+    [switch]$LogBranchBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -19,7 +20,8 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if (([int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($LogBranchBenchmark) { $LogWindowBenchmark = $true }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($LogWindowBenchmark -or $BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
@@ -151,24 +153,28 @@ function Initialize-QueryWorkbench {
     [IO.File]::WriteAllText("$init/trust.json", (ConvertTo-Json -InputObject $trust -Depth 5 -Compress))
 }
 
-function New-LogBenchmarkRepo {
-    $repo = New-QueryRepo 'logbench'
+function Invoke-LogImport([string[]]$Options, [string]$Data) {
     $info = New-QueryProcess $Git $repo
     $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
     $info.RedirectStandardInput = $true
     $info.StandardInputEncoding = [Text.Encoding]::ASCII
-    foreach ($arg in 'fast-import','--quiet','--date-format=raw') { $info.ArgumentList.Add($arg) }
+    foreach ($arg in $Options) { $info.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($info)
+    $errors = $proc.StandardError.ReadToEndAsync()
+    $proc.StandardInput.Write($Data)
+    $proc.StandardInput.Close()
+    if (!$proc.WaitForExit(30000)) { throw "匯入歷史逾時 $($proc.Id)" }
+    if ($proc.ExitCode) { throw "匯入歷史失敗 $($errors.Result)" }
+}
+
+function New-LogBenchmarkRepo {
+    $repo = New-QueryRepo 'logbench'
     $inputData = [Text.StringBuilder]::new()
     for ($i = 1; $i -le 10000; $i++) {
         $stamp = 1700000000 + $i
         $null = $inputData.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata 7`nmessage`n`n")
     }
-    $proc = [Diagnostics.Process]::Start($info)
-    $errors = $proc.StandardError.ReadToEndAsync()
-    $proc.StandardInput.Write($inputData.ToString())
-    $proc.StandardInput.Close()
-    if (!$proc.WaitForExit(30000)) { throw "匯入歷史逾時 $($proc.Id)" }
-    if ($proc.ExitCode) { throw "匯入歷史失敗 $($errors.Result)" }
+    Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $inputData.ToString()
     if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
     return $repo
 }
@@ -178,6 +184,21 @@ if ($LogWindowBenchmark) {
     $oids = @{
         logbench = Invoke-QueryGit @('rev-parse','HEAD')
         logsecond = Invoke-QueryGit @('rev-parse','HEAD~1')
+    }
+    if ($LogBranchBenchmark) {
+        $oids.logthird = Invoke-QueryGit @('rev-parse','HEAD~2')
+        $oids.logfourth = Invoke-QueryGit @('rev-parse','HEAD~3')
+        $rows = 1..999 | ForEach-Object {
+            $id = if ($_ -eq 998) { $oids.logthird } else { $oids.logsecond }
+            "create refs/heads/feature/{0:D5} $id" -f $_
+        }
+        Invoke-LogImport @('update-ref','--stdin') (($rows -join "`n") + "`n")
+        $null = Invoke-QueryGit @('pack-refs','--all')
+        $refs = Invoke-QueryGit @('for-each-ref','--format=%(objectname) %(refname)','refs/heads')
+        $packed = [IO.File]::ReadAllLines("$repo/.git/packed-refs") -cmatch ' refs/heads/'
+        if ($packed.Length -ne 1000 -or ($packed -join "`n") -cne $refs.Replace("`r`n","`n") -or
+            (Invoke-QueryGit @('symbolic-ref','HEAD')) -cne 'refs/heads/main' -or
+            (Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids.logbench) { throw '分支量測資料有誤' }
     }
     Initialize-QueryWorkbench
     [IO.File]::Copy("$root/lisp/benchmark-git-window.el","$lib/benchmark-git-window.el")

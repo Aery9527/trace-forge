@@ -283,7 +283,8 @@
       (add-hook 'window-setup-hook #'traceforge-launch--prompt 90)
       (add-hook 'window-setup-hook #'traceforge-launch--services 91))
   (error
-   (when (fboundp 'traceforge-workbench-stop) (traceforge-workbench-stop))
+   (when (fboundp 'traceforge-workbench-rollback-start)
+     (traceforge-workbench-rollback-start))
    (delete-other-windows)
    (switch-to-buffer (get-buffer-create "*TraceForge*"))
    (insert "TraceForge 初始化失敗\n\n" (error-message-string failure))

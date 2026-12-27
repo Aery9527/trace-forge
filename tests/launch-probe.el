@@ -572,6 +572,10 @@
                        :initialGc traceforge-test-initial-gc :gcThreshold gc-cons-threshold
                        :trust traceforge-test-trust :lsp (traceforge-test-lsp)
                        :go (traceforge-test-go) :core (traceforge-test-core) :tools (traceforge-test-tool-state)
+                       :rolledBack (and (eq (bound-and-true-p traceforge-test-rollback) 'cleaned)
+                                        (not (traceforge-workbench-editor-window))
+                                        (not (memq 'traceforge-test-veto
+                                                   (default-value 'traceforge-workbench-stop-query-functions))))
                        :windows (length (window-list nil 'no-minibuffer))
                        :appearance style :navigation (traceforge-test-navigation)
                        :path (traceforge-test-find-in-path)

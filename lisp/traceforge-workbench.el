@@ -11,6 +11,8 @@
 
 (defvar traceforge-workbench-test-name-function nil "在 Python 檔或 Go 測試檔依游標取得測試名稱的無引數函式。")
 (defvar traceforge-workbench-move-hook nil "搜尋命令完成文件定位後呼叫，不接收參數。")
+(defvar traceforge-workbench-stop-query-functions nil
+  "停用前依序檢查的全域無參數函式清單。任一函式回傳 nil 即取消停用。")
 (defvar traceforge-workbench-stop-hook nil "工作台開始停用時，逐一呼叫不接收參數的清理函式。")
 
 (defvar traceforge-workbench-bar-hook nil "輸入列顯示中，切換文件或結束時接收新文件或 nil。")
@@ -37,6 +39,7 @@
 (defvar traceforge-workbench--buffers nil "只屬於這個工作台的工具緩衝區。")
 (defvar traceforge-workbench--installed nil "由工作台成功註冊的動作識別碼。")
 (defvar traceforge-workbench--previous nil "啟用前的布局和工具列設定。")
+(defvar traceforge-workbench--querying-stop nil "詢問期間拒絕再次停用或撤回啟動。")
 (defvar traceforge-workbench--stopping nil "停用期間防止重入。")
 (defvar traceforge-workbench--scale 1.0 "每個 96 DPI 邏輯像素對應的實體像素。")
 (defvar-local traceforge-workbench--saved nil "工作台接管前的緩衝區顯示設定。")
@@ -1662,14 +1665,39 @@
             (traceforge-workbench--welcome)
             (traceforge-workbench--show-project))
           (setq complete t))
-      (unless complete (traceforge-workbench-stop)))))
+      (unless complete (traceforge-workbench-rollback-start)))))
 
+(defun traceforge-workbench--can-stop-p ()
+  "只允許已建立版面且尚未開始詢問或清理的工作台進入停用流程。"
+  (and traceforge-workbench--previous
+       (not traceforge-workbench--querying-stop)
+       (not traceforge-workbench--stopping)))
+
+(defun traceforge-workbench-rollback-start ()
+  "只供撤回未完成的啟動，略過停用詢問，完成清理才回傳 t。"
+  (when (traceforge-workbench--can-stop-p)
+    (traceforge-workbench--teardown)
+    t))
+
+(defun traceforge-workbench--query-stop ()
+  "依序詢問所有模組。任一模組拒絕、取消或出錯即保留工作台。"
+  (let ((traceforge-workbench--querying-stop t))
+    (seq-every-p
+     (lambda (check)
+       (condition-case failure
+           (funcall check)
+         ((error quit)
+          (message "工作台停用檢查失敗  %s  %s"
+                   (if (symbolp check) check "匿名函式") (error-message-string failure))
+          nil)))
+     (default-value 'traceforge-workbench-stop-query-functions))))
 
 (defun traceforge-workbench-stop ()
-  "通知模組後卸下工作台，還原原視窗和操作方式，保留所有檔案。"
+  "各模組同意後卸下工作台並還原版面，完成清理才回傳 t。"
   (interactive)
-  (when (and traceforge-workbench--previous (not traceforge-workbench--stopping))
-    (traceforge-workbench--teardown)))
+  (when (and (traceforge-workbench--can-stop-p) (traceforge-workbench--query-stop))
+    (traceforge-workbench--teardown)
+    t))
 
 (defun traceforge-workbench--notify-stop (receiver)
   "通知 RECEIVER 並回傳 nil，讓其他模組不受錯誤或取消影響。"

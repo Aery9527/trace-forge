@@ -1070,6 +1070,38 @@ Test-LaunchCase '工作台建立到一半失敗時在主視窗顯示原因' {
         [IO.File]::WriteAllText($module, $source)
     }
 }
+Test-LaunchCase '啟動中斷時略過停用詢問並移除已登記的檢查' {
+    $module = Join-Path $temp 'lisp/traceforge-find.el'
+    $source = [IO.File]::ReadAllText($module)
+    try {
+        $fail = @'
+(defvar traceforge-test-rollback nil)
+(defun traceforge-test-veto ()
+  (setq traceforge-test-rollback 'asked)
+  nil)
+(defun traceforge-test-cleanup ()
+  (when (eq traceforge-test-rollback 'ready)
+    (setq traceforge-test-rollback 'cleaned))
+  ;; 區域值為 nil 時，remove-hook 會改動區域值。從沒有區域綁定的緩衝區移除全域檢查。
+  (with-temp-buffer
+    (remove-hook 'traceforge-workbench-stop-query-functions #'traceforge-test-veto)))
+(defun traceforge-find-mode (_)
+  (setq traceforge-test-rollback 'ready)
+  (add-hook 'traceforge-workbench-stop-query-functions #'traceforge-test-veto)
+  (add-hook 'traceforge-workbench-stop-hook #'traceforge-test-cleanup)
+  (setq-local traceforge-workbench-stop-query-functions nil)
+  (error "測試啟動撤回"))
+'@
+        [IO.File]::AppendAllText($module, [Environment]::NewLine + $fail)
+        $view = Read-LaunchWindow $fromFile
+        if ($view.text -notmatch '初始化失敗' -or $view.text -notmatch '測試啟動撤回' -or
+            $view.windows -ne 1 -or !$view.rolledBack) {
+            throw "工作台未正確撤回 $($view.text)"
+        }
+    } finally {
+        [IO.File]::WriteAllText($module, $source)
+    }
+}
 Test-LaunchCase '檔內尋找啟用失敗時顯示原因' {
     $module = Join-Path $temp 'lisp/traceforge-find.el'
     $source = [IO.File]::ReadAllText($module)

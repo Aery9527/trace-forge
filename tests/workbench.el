@@ -2125,20 +2125,21 @@
 (ert-deftest tf-workbench-stop-retry ()
   "動作卸下後還原文件失敗，重試可還原版面、保留修改並再次啟動。"
   (tf-workspace t
-    (let ((file (current-buffer)) (failure '(error "測試還原失敗")) (calls 0)
-          (id "NextTab") registered)
+    (let* ((file (current-buffer)) (failure '(error "測試還原失敗")) (calls 0)
+           (queries 0) (traceforge-workbench-stop-query-functions (list (lambda () (cl-incf queries))))
+           (id "NextTab") registered)
       (insert "保留")
       (unwind-protect
           (tf-wb-on-stop (list (lambda () (cl-incf calls)))
             (cl-letf (((symbol-function 'traceforge-workbench--restore-file)
                        (lambda (_) (signal (car failure) (cdr failure)))))
               (should (equal failure (should-error (traceforge-workbench-stop)))))
-            (should (= 1 calls))
+            (should (= 1 calls queries))
             (should-not (traceforge-actions-find "M-1"))
             (traceforge-actions-register id (lambda () (interactive) 'replacement) nil)
             (setq registered t)
             (traceforge-workbench-stop)
-            (should (= 2 calls))
+            (should (= 2 calls queries))
             (should (assoc id (traceforge-actions-catalog)))
             (should (eq 'replacement (traceforge-actions-execute id)))
             (traceforge-actions-unregister id)
@@ -4519,6 +4520,98 @@
         (should (eq original (window-buffer edit)))
         (should (equal (traceforge-workbench-tabs) (list original)))
         (should-not (get-buffer-window (if (eq side 'left) rhs lhs)))))))
+
+(ert-deftest tf-workbench-stop-query-veto ()
+  "拒絕時保留工具、預覽、文件和焦點。區域值不能略過全域檢查。"
+  (tf-wb-bottom
+    (tf-wb-preview
+      (insert "修改")
+      (tf-wb-register-bottom)
+      (traceforge-workbench-show-bottom tf-wb-bottom-id main preview)
+      (traceforge-workbench-show-preview "預覽" lhs rhs release)
+      (let* ((focus (selected-window))
+             (layout (current-window-configuration))
+             (tools (traceforge-workbench-tools))
+             events allow
+             (traceforge-workbench-stop-query-functions
+              (list (lambda () (push 'first events) t)
+                    (lambda () (push 'check events) allow)
+                    (lambda () (push 'last events) t))))
+        (tf-wb-on-stop (list (lambda () (push 'cleanup events)))
+          (setq-local traceforge-workbench-stop-query-functions nil)
+          (should-not (traceforge-workbench-stop))
+          (should (equal events '(check first)))
+          (should (eq focus (selected-window)))
+          (should (compare-window-configurations layout (current-window-configuration)))
+          (should (equal tools (traceforge-workbench-tools)))
+          (should (get-buffer-window main))
+          (should (traceforge-actions-find "M-1"))
+          (should (zerop released))
+          (tf-wb-preview-layout edit lhs rhs)
+          (should (buffer-modified-p original))
+          (should (equal (with-current-buffer original (buffer-string)) "修改甲"))
+          (setq allow t events nil)
+          (should (eq t (traceforge-workbench-stop)))
+          (should-not (traceforge-workbench-stop))
+          (should (equal events '(cleanup last check first)))
+          (should (= released 1)))))))
+
+(ert-deftest tf-workbench-stop-query-reentry ()
+  "詢問與清理期間拒絕再入，未啟動時不詢問。"
+  (tf-workspace t
+    (let* (events nested
+           (callback (lambda ()
+                       (push traceforge-workbench--stopping events)
+                       (when (< (length events) 4)
+                         (push (traceforge-workbench-stop) nested)
+                         (push (traceforge-workbench-rollback-start) nested))
+                       t))
+           (traceforge-workbench-stop-query-functions (list callback)))
+      (tf-wb-on-stop (list callback)
+        (should (traceforge-workbench-stop))
+        (should-not (traceforge-workbench-stop))
+        (should-not (traceforge-workbench-rollback-start))
+        (should (equal events '(t nil)))
+        (should (equal nested '(nil nil nil nil)))))))
+
+(ert-deftest tf-workbench-stop-query-failure ()
+  "錯誤與取消都中止詢問，指出函式與原因，之後仍可停用。"
+  (tf-workspace t
+    (let ((file (current-buffer)) events)
+      (tf-wb-on-stop (list (lambda () (push 'cleanup events)))
+        (dolist (case (list (cons #'tf-wb-stop-error tf-wb-stop-error)
+                            (cons #'tf-wb-stop-quit (error-message-string '(quit)))))
+          (let ((start (with-current-buffer (messages-buffer) (point-max)))
+                (traceforge-workbench-stop-query-functions
+                 (list (car case) (lambda () (push 'later events)))))
+            (should-not (traceforge-workbench-stop))
+            (should-not events)
+            (should (eq file (window-buffer (traceforge-workbench-editor-window))))
+            (let ((text (with-current-buffer (messages-buffer)
+                          (buffer-substring-no-properties start (point-max)))))
+              (should (string-search (symbol-name (car case)) text))
+              (should (string-search (cdr case) text)))))
+        (should (traceforge-workbench-stop))
+        (should (equal events '(cleanup)))))))
+
+(ert-deftest tf-workbench-stop-query-rollback ()
+  "撤回失敗的啟動不詢問。途中若已停止，保留原始錯誤且不重複清理。"
+  (tf-workspace t
+    (let ((file (current-buffer)) (failure '(error "測試初始化失敗")))
+      (traceforge-workbench-stop)
+      (dolist (early '(nil t))
+        (let* (events
+               (traceforge-workbench-stop-query-functions
+                (list (lambda () (push 'query events) early))))
+          (tf-wb-on-stop (list (lambda () (push 'cleanup events)))
+            (cl-letf (((symbol-function 'traceforge-workbench--make-tree)
+                       (lambda ()
+                         (when early (traceforge-workbench-stop))
+                         (signal (car failure) (cdr failure)))))
+              (should (equal failure (should-error (traceforge-workbench-start root file)))))
+            (should-not (traceforge-workbench-editor-window))
+            (should (one-window-p t))
+            (should (equal events (if early '(cleanup query) '(cleanup))))))))))
 
 (ert-deftest tf-workbench-preview-stop ()
   (tf-workspace t

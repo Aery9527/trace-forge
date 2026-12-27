@@ -341,6 +341,36 @@
       (should (tf-branches-has "refs/heads/main"))
       (should-not (tf-branches-has "first")))))
 
+(ert-deftest tf-branches-truncation ()
+  (tf-br
+    (let ((before (and standard-display-table (copy-sequence standard-display-table))))
+      (tf-branches-open)
+      (let (tables)
+        (dolist (buffer (list traceforge-git-branches--input traceforge-git-branches--list traceforge-git-branches--footer))
+          (with-current-buffer buffer
+            (should (local-variable-p 'buffer-display-table))
+            (should (char-table-p buffer-display-table))
+            (should (eq (char-table-subtype buffer-display-table) 'display-table))
+            (should (eq (display-table-slot buffer-display-table 'truncation) ?\s))
+            (should-not (memq buffer-display-table tables))
+            (push buffer-display-table tables))))
+      (traceforge-git-branches-close)
+      (should (equal before standard-display-table)))))
+
+(ert-deftest tf-branches-highlight ()
+  (tf-br
+    (tf-branches-open)
+    (tf-branches-done (tf-branches-sample))
+    (dolist (selected '(0 1))
+      (when (= selected 1) (execute-kbd-macro (kbd "<down>")))
+      (with-current-buffer traceforge-git-branches--list
+        (dolist (name '("main" "first"))
+          (let ((face (when (equal name (nth selected '("main" "first"))) 'highlight)))
+            (goto-char (point-min))
+            (search-forward name)
+            (should (eq (get-text-property (1- (point)) 'face) face))
+            (should (eq (get-text-property (point) 'face) face))))))))
+
 (defun tf-branches-run ()
   "在原生視窗執行分支彈窗測試。"
   (prefer-coding-system 'utf-8)

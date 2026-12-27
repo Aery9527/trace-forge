@@ -86,8 +86,8 @@
             (cl-decf capacity)))
         (let* ((name (traceforge-git-branches--name ref))
                (label (concat (if (eq ref traceforge-git-branches--current) "     ✓   " "          ") name))
-               (face (when (= i traceforge-git-branches--index) 'region)))
-          (insert (propertize (concat label (propertize " " 'display '(space :align-to right)))
+               (face (when (= i traceforge-git-branches--index) 'highlight)))
+          (insert (propertize (concat label (propertize " " 'display `(space :align-to (- right (,(traceforge-popup-px 1))))))
                               'traceforge-git-branches-index i 'face face 'mouse-face 'highlight
                               'help-echo (traceforge-git-ref-name ref)))
           (insert "\n")))
@@ -270,6 +270,8 @@
                   (lambda (&rest _)
                     (overlay-put hint 'after-string (when (zerop (buffer-size)) label)))
                   nil t)))
+    (setq-local buffer-display-table (make-display-table))
+    (set-display-table-slot buffer-display-table 'truncation ?\s)
     (face-remap-add-relative 'default '(:family "Segoe UI" :height 100 :box nil) 'mode-line)))
 
 (defun traceforge-git-branches-close ()

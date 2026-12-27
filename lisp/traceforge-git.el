@@ -220,14 +220,9 @@
      (right (traceforge-git--step 1)))))
 
 (defun traceforge-git--marks-load ()
-  "首次收到非空清單時，從安裝位置載入勾選功能。"
-  (let ((file (expand-file-name "traceforge-git-marks.el" traceforge-git-directory))
-        (native-comp-jit-compilation nil))
-    (unless (file-regular-p file) (user-error "找不到勾選模組 %s" file))
-    (require 'traceforge-git-marks file)
-    (unless (file-equal-p file (symbol-file 'traceforge-git-marks-add 'defun))
-      (user-error "勾選模組來源不符 %s" file))
-    (traceforge-git-marks-create)))
+  "首次收到非空清單時，由查詢模組核對並載入勾選功能。"
+  (traceforge-git-query-load traceforge-git-directory 'traceforge-git-marks 'traceforge-git-marks-add)
+  (traceforge-git-marks-create))
 
 (defconst traceforge-git--boxes
   ;; 三種符號若各自回落到不同字型，部分勾選會撐高整列。

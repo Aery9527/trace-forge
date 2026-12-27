@@ -557,16 +557,55 @@
        job nil (traceforge-git-query--failure (traceforge-git-job-phase job) bytes code)))
      (t (traceforge-git-query--advance job bytes)))))
 
+(defvar traceforge-git-cache-directory nil "啟動時已核對的 Git 快取絕對目錄，nil 表示使用安裝端原始碼。")
+
+(defun traceforge-git-query--bytes (file)
+  "讀取 FILE 原始位元組，不轉換編碼與換行。"
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(defun traceforge-git-query--cached (source feature)
+  "核對 FEATURE 的快取副本與 SOURCE，傳回位元組碼路徑。"
+  (let* ((name (concat (symbol-name feature) ".el"))
+         (copy (expand-file-name name traceforge-git-cache-directory))
+         (compiled (concat copy "c")))
+    (unless (and (file-regular-p compiled) (file-readable-p compiled)
+                 (equal (traceforge-git-query--bytes copy)
+                        (traceforge-git-query--bytes (expand-file-name name source))))
+      (error "快取失效 %s" name))
+    compiled))
+
+(defun traceforge-git-query--require (feature entry file)
+  "從 FILE 載入 FEATURE，核對 ENTRY 的來源，包含已載入的模組。"
+  (unless (file-regular-p file) (user-error "找不到模組 %s" file))
+  (unless (featurep feature) (require feature file))
+  (let ((origin (symbol-file entry 'defun)))
+    (unless (and origin (file-equal-p file origin))
+      (user-error "模組來源不符 %s" file))))
+
 (defun traceforge-git-query-load (source feature entry)
-  "從 SOURCE 載入 FEATURE，確認入口 ENTRY 來自同一個檔案。"
+  "依 SOURCE 與快取設定載入 FEATURE，核對入口 ENTRY 的來源。"
   (unless (and (stringp source) (file-name-absolute-p source))
     (user-error "未指定 Git 模組來源目錄"))
-  (let* ((native-comp-jit-compilation nil)
-         (file (expand-file-name (concat (symbol-name feature) ".el") source)))
-    (unless (file-regular-p file) (user-error "找不到模組 %s" file))
-    (require feature file)
-    (unless (file-equal-p file (symbol-file entry 'defun))
-      (user-error "模組來源不符 %s" file))))
+  (let ((native-comp-jit-compilation nil))
+    (if (and traceforge-git-cache-directory
+             (memq feature '(traceforge-git-marks traceforge-git-content traceforge-git-command traceforge-git-submit)))
+        (condition-case err
+            (progn
+              (unless (file-name-absolute-p traceforge-git-cache-directory)
+                (error "Git 快取目錄必須是絕對路徑"))
+              (traceforge-git-query--require 'traceforge-git-query 'traceforge-git-query-load
+                                            (traceforge-git-query--cached source 'traceforge-git-query))
+              ;; 先檢查兩份檔案，再載入依賴，避免從預設路徑取得其他版本。
+              (let ((target (traceforge-git-query--cached source feature)))
+                (unless (eq feature 'traceforge-git-marks)
+                  (traceforge-git-query--require 'traceforge-git-marks 'traceforge-git-marks-add
+                                                (traceforge-git-query--cached source 'traceforge-git-marks)))
+                (traceforge-git-query--require feature entry target)))
+          (error (user-error "%s。請重新啟動 TraceForge" (error-message-string err))))
+      (traceforge-git-query--require feature entry (expand-file-name (concat (symbol-name feature) ".el") source)))))
 
 (defun traceforge-git-query--oid (oid)
   "核對並複製完整的版本識別碼 OID。"

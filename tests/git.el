@@ -1565,7 +1565,7 @@
   (tf-git
     (tf-git-key "M-0")
     (let ((traceforge-git-directory root)) (tf-git-deliver (tf-git-list)))
-    (should (string-search "勾選模組" (buffer-string)))
+    (should (string-search "traceforge-git-marks.el" (buffer-string)))
     (should-not traceforge-git--head)
     (should-not (or traceforge-git--marks traceforge-git--pending
                     traceforge-git--timer traceforge-git--watch))

@@ -265,6 +265,17 @@ if ($Compile) {
         Invoke-QueryEmacs @('--batch','--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile',"$lib/traceforge-git-submit.el","$lib/traceforge-git.el")
         if (![IO.File]::Exists("$lib/traceforge-git.elc")) { throw '未編譯 Commit 工具窗' }
         if (![IO.File]::Exists("$lib/traceforge-git-submit.elc")) { throw '未編譯提交流程' }
+        $cache = [IO.Directory]::CreateDirectory("$lab/快取 [A]").FullName
+        $sources = foreach ($unit in 'query','marks','content','command','submit') {
+            $file = "traceforge-git-$unit.el"
+            [IO.File]::Copy("$lib/$file", "$cache/$file")
+            "$cache/$file"
+        }
+        Invoke-QueryEmacs (@('--batch','-L',$cache,'--eval','(setq byte-compile-error-on-warn t)','-f','batch-byte-compile') + $sources)
+        $checks = @('-l',"$cache/traceforge-git-query.elc",'-l',"$PSScriptRoot/git-query.el",
+                    '-l',"$PSScriptRoot/git-panel-submit.el",'-l',"$PSScriptRoot/git-cache.el")
+        Invoke-QueryEmacs ($checks + @('--eval','(setq tf-gq-selector "^tf-cold-")'))
+        Invoke-QueryEmacs $checks
     }
 }
 $options = @('-l',"$PSScriptRoot/git-query.el")

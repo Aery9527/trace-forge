@@ -109,6 +109,8 @@
                                        (with-current-buffer traceforge-git--draft
                                          (eq (key-binding [C-return]) #'traceforge-git--commit))
                                        (not (featurep 'traceforge-git-submit)))
+                          :add-key (traceforge-test-action-key "ChangesView.AddUnversioned" (if custom "C-k C-a" "C-M-a"))
+                          :old-add (traceforge-test-action-key "ChangesView.AddUnversioned" "C-M-a")
                           :key (traceforge-test-action-key "Refresh" (if custom "C-k C-u" "C-<f5>"))
                           :old (traceforge-test-action-key "Refresh" "C-<f5>")
                           :console (featurep 'traceforge-run-console)

@@ -298,7 +298,7 @@ flowchart TB
 
 ## 加入版本控制的目標
 
-本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 在 `META-INF/plugin.xml` 將 `ChangesView.AddUnversioned` 綁定 Ctrl+Alt+A。IDEA 與 GoLand 的 Windows copy 沒有覆寫這項設定。四款產品的預設鍵位表也把這個鍵指派給 `Diff.ApplyRightSide`。兩者須依焦點區分。
+本機四款產品 2026.3.2 的 `platform-vcs-plugin.jar` 在 `META-INF/plugin.xml` 的 `ChangesViewPopupMenu` 中將 `ChangesView.AddUnversioned` 綁定 Ctrl+Alt+A。四款產品的 `messages/ActionsBundle.properties` 都使用 Add to VCS 作為動作名稱。IDEA 與 GoLand 的 Windows copy 沒有覆寫這項設定。四款產品的預設鍵位表也把這個鍵指派給 `Diff.ApplyRightSide`。兩者須依焦點區分。
 
 靜態核對四款產品的 `ScheduleForAdditionAction.Manager`，加入前呼叫 `saveAllDocuments`，非模態時在背景處理。`GitCheckinEnvironment.scheduleUnversionedFilesForAddition` 透過 `GitFileUtils.addFiles` 呼叫 Git。下列操作是 TraceForge 的目標，實際焦點、勾選及加入後的畫面待並排驗收。
 

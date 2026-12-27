@@ -419,7 +419,8 @@ function Assert-CommitEntry($View, [switch]$Custom) {
     Assert-SamePath $state.source (Join-Path $temp 'lisp/traceforge-git.el')
     Assert-SamePath $state.query (Join-Path $temp 'lisp/traceforge-git-query.el')
     if ($script:gitCase) { Assert-SamePath $state.draft (Join-Path $temp 'lisp/traceforge-git-message.el') }
-    if ($script:gitCase -and (!$state.panel -or !$state.submit -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
+    if ($script:gitCase -and (!$state.panel -or !$state.submit -or !$state.'add-key' -or
+        [bool]$state.'old-add' -eq [bool]$Custom -or !$state.key -or [bool]$state.old -eq [bool]$Custom)) {
         throw "Commit 切換或按鍵不符 $state"
     }
 }
@@ -435,8 +436,8 @@ Test-LaunchCase '預覽可開啟 Commit，不載入執行主控台' {
         }
     } finally { $script:gitCase = $null }
 }
-Test-LaunchCase '信任後沒有 Git 仍可開啟 Commit 並還原兩個個人鍵位' {
-    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateCommitToolWindow","C-k C-y"],["Refresh","C-k C-u"]]]]]}'
+Test-LaunchCase '信任後沒有 Git 仍可開啟 Commit 並還原個人鍵位' {
+    $data = '{"version":1,"appearance":{"theme":"Islands Dark","scheme":"Darcula-Aery","font":"Consolas","size":10},"keymap":["個人",[["個人",[],[["ActivateCommitToolWindow","C-k C-y"],["Refresh","C-k C-u"],["ChangesView.AddUnversioned","C-k C-a"]]]]]}'
     try {
         Set-LaunchChoice $workspace 'trusted'
         [void][IO.Directory]::CreateDirectory("$workspace/.git")

@@ -3,7 +3,7 @@
 
 $submitCases = 'success','first','reject','lock','merge','again','pre','post','fake','panel','panel-pre'
 
-$addCases = 'add-first','add-many','add-lock','add-merge','add-stale','add-dir','add-link','add-partial','add-filter','add-rename'
+$addCases = 'add-panel','add-first','add-many','add-lock','add-merge','add-stale','add-dir','add-link','add-partial','add-filter','add-rename'
 
 function New-AddFixtures {
     foreach ($case in $addCases) {
@@ -55,7 +55,7 @@ function Test-AddFixtures {
         if ($case -eq 'add-rename' -and (Invoke-QueryGit @('diff','--cached','--no-renames','--name-only','--diff-filter=D')) -cne 'old') {
             throw '暫存刪除未保留'
         }
-        if ($case -in 'add-first','add-many','add-partial','add-rename') {
+        if ($case -in 'add-panel','add-first','add-many','add-partial','add-rename') {
             if ((Invoke-QueryGit @('show',':want')) -cne 'want') { throw "加入內容錯誤 $case" }
             $expected += 'want'
         }

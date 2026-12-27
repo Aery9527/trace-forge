@@ -94,7 +94,7 @@
 (defun tf-content-bench--mixed (size)
   "用 SIZE 筆原勾選，核對加入前準備與加入後的更名合併。"
   (let* ((gc-cons-threshold (* 32 1024 1024))
-         (marks (traceforge-git-marks-create t))
+         (marks (traceforge-git-marks-create))
          (pairs (/ (* size 3) 10))
          before after names prep rebuild clear select)
     (if (= size 1)

@@ -131,7 +131,7 @@
 
 (defun tf-gc-checked (&rest rows)
   "建立包含未追蹤勾選的 ROWS。"
-  (let ((marks (traceforge-git-marks-create t)))
+  (let ((marks (traceforge-git-marks-create)))
     (dolist (row rows)
       (traceforge-git-marks-add marks row nil)
       (traceforge-git-marks-toggle marks row))

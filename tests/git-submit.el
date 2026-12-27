@@ -598,20 +598,14 @@
       (should (length= (tf-gq-result) 1))
       (should (length= tf-gs-results 1)))))
 
-(defun tf-gs-mix-check (&rest paths)
-  "建立允許未追蹤檔案的集合，只勾選 PATHS。"
-  (setq tf-gs-marks (traceforge-git-marks-create t))
-  (dolist (row tf-gs-rows) (traceforge-git-marks-add tf-gs-marks row nil))
-  (apply #'tf-gs-check paths))
-
 (ert-deftest tf-gs-mix-real ()
   "在真實儲存庫驗證新增、混合、兩種更名、掛鉤拒絕與空訊息。"
   (dolist (case '("mix-new" "mix-edit" "mix-rename" "mix-block" "mix-deny" "mix-empty"))
     (tf-gs-with case
       (pcase case
-        ("mix-rename" (tf-gs-mix-check "old" "want"))
-        ((or "mix-edit" "mix-deny") (tf-gs-mix-check "edit" "want"))
-        (_ (tf-gs-mix-check "want")))
+        ("mix-rename" (tf-gs-check "old" "want"))
+        ((or "mix-edit" "mix-deny") (tf-gs-check "edit" "want"))
+        (_ (tf-gs-check "want")))
       (when (equal case "mix-empty") (setq tf-gs-message " "))
       (let* ((job (tf-gs-start))
              (success (member case '("mix-new" "mix-edit" "mix-rename")))
@@ -637,7 +631,9 @@
   "用模擬狀態啟動純新增提交，允許覆寫階段與 CALLBACK。"
   (let ((action tf-gs-action))
     (setq tf-gs-rows (list (make-traceforge-git-entry :path "want" :xy "??")))
-    (tf-gs-mix-check "want")
+    (setq tf-gs-marks (traceforge-git-marks-create))
+    (traceforge-git-marks-add tf-gs-marks (car tf-gs-rows) nil)
+    (tf-gs-check "want")
     (setq tf-gs-action
           (lambda (phase)
             (or (and action (funcall action phase))
@@ -678,6 +674,53 @@
           (should-not (plist-get result :truncated))
           (should (equal (reverse tf-gs-stages)
                          '(root status inspect check add root recheck inspect trial commit root recheck))))))))
+
+(ert-deftest tf-gs-mix-cancel-next ()
+  "重查不能中斷，只能取消加入後尚未開始的提交。"
+  (dolist (case '(cancel revoke failed unknown blocked final))
+    (tf-gs-fake
+      (let (accepted duplicate)
+        (setq tf-gs-action
+              (lambda (phase)
+                (when (and (eq phase 'recheck)
+                           (if (eq case 'final) (memq 'commit tf-gs-stages) (not (memq 'commit tf-gs-stages))))
+                  (setq accepted (traceforge-git-submit-cancel traceforge-git-submit--current)
+                        duplicate (traceforge-git-submit-cancel traceforge-git-submit--current))
+                  (pcase case
+                    ('failed (tf-gs-add-status "? want\0"))
+                    ('unknown '(1))
+                    ('blocked (tf-gs-add-status (concat (tf-gs-added "A.") "? WANT\0")))
+                    ('revoke 'hold)))))
+        (let ((job (tf-gs-mix)))
+          (when (eq case 'revoke)
+            (tf-gq-wait (lambda () (memq 'recheck tf-gs-stages)))
+            (setq tf-gq-token nil)
+            (run-hooks 'traceforge-trust-ui-session-hook))
+          (let ((result (tf-gs-result job (pcase case ('cancel 'cancelled) ('final 'committed)
+                                             ((or 'unknown 'revoke) 'unknown) (_ 'failed)))))
+            (should (eq accepted (not (eq case 'final))))
+            (should (eq accepted duplicate))
+            (unless (eq case 'final)
+              (should (= 1 (cl-count 'inspect tf-gs-stages)))
+              (should-not (memq 'trial tf-gs-stages))
+              (should-not (memq 'commit tf-gs-stages)))
+            (when (memq case '(unknown revoke))
+              (should (eq 'add (plist-get result :unknown-source)))
+              (should-not (plist-member result :marks))
+              (should-not (plist-member result :head)))
+            (when (eq case 'cancel)
+              (should (plist-get result :staged))
+              (should (equal tf-gs-head (plist-get result :head)))
+              (setq tf-gs-marks (plist-get result :marks))
+              (should (equal (plist-get result :rows) (traceforge-git-marks-selected tf-gs-marks)))
+              (setq tf-gs-stages nil tf-gs-results nil
+                    tf-gs-action (lambda (phase)
+                                   (pcase phase
+                                     ('status (tf-gs-add-status (tf-gs-added "A.")))
+                                     ('trial (list 0 (tf-gs-bytes "A  want\0")))
+                                     ('recheck (tf-gs-add-status "")))))
+              (tf-gs-result (tf-gs-start) 'committed)
+              (should-not (memq 'add tf-gs-stages)))))))))
 
 (ert-deftest tf-gs-mix-cut ()
   "加入後取消、撤權、出現鎖或試跑範圍不符，不得正式提交。"

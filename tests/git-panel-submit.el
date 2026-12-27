@@ -66,6 +66,30 @@
                                        (traceforge-git-marks-selected traceforge-git--marks))))
       (should (equal "修正\n\n#12" (traceforge-git-message-text traceforge-git--draft))))))
 
+(ert-deftest tf-panel-mixed-retry ()
+  "勾選新檔與修改，掛鉤只拒絕第一次提交，不改勾選直接重試。"
+  (tf-panel-with "mix-panel"
+    (let ((head traceforge-git--head))
+      (execute-kbd-macro [end])
+      (should (equal "want" (traceforge-git-entry-path (traceforge-git--item))))
+      (execute-kbd-macro (kbd "SPC"))
+      (execute-kbd-macro [C-return])
+      (tf-panel-wait)
+      (should (equal head traceforge-git--head))
+      (should (string-search "Git 提交失敗，結束碼 1。檔案已加入暫存區" traceforge-git--hint))
+      (should-not (string-search "提交失敗。Git" traceforge-git--hint))
+      (with-current-buffer traceforge-git--output (should (string-search "rejected" (buffer-string))))
+      (should (equal "修正\n\n#12" (traceforge-git-message-text traceforge-git--draft)))
+      (let ((rows (traceforge-git-marks-selected traceforge-git--marks)))
+        (should (equal '("edit" "want") (mapcar #'traceforge-git-entry-path rows)))
+        (should (equal "A." (traceforge-git-entry-xy (cadr rows)))))
+      (execute-kbd-macro [C-return])
+      (tf-panel-wait)
+      (should-not (equal head traceforge-git--head))
+      (should (string-search "已提交" traceforge-git--hint))
+      (should (traceforge-git-message-blank-p traceforge-git--draft))
+      (should (zerop (traceforge-git-marks-count traceforge-git--marks))))))
+
 (ert-deftest tf-panel-reject ()
   "提交掛鉤拒絕時顯示失敗，保留勾選和草稿。"
   (tf-panel-with "reject"

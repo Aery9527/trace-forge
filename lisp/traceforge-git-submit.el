@@ -21,7 +21,7 @@
 (cl-defstruct traceforge-git-send
   "一次加入或提交的輸入副本、目前階段與待交付的結果。"
   root token source program before marks message selected callback reservation
-  (phase 'status) (step 0) staged timer query starting pending owner flags content files paths
+  (phase 'status) (step 0) staged cancel-next timer query starting pending owner flags content files paths
   (size 0) parts (output "") truncated head rows success reason revoked)
 
 (defvar traceforge-git-submit--current nil)
@@ -158,11 +158,13 @@
     (setf (traceforge-git-send-files job) nil
           (traceforge-git-send-paths job) nil)
     (traceforge-git-submit--authorize job)
-    (setf (traceforge-git-send-marks job) (traceforge-git-content-added before rows)
-          (traceforge-git-send-content job)
-          (traceforge-git-content-prepare (traceforge-git-send-marks job) rows
-                                          (traceforge-git-send-message job)))
-    (traceforge-git-submit--launch job 'inspect)))
+    (setf (traceforge-git-send-marks job) (traceforge-git-content-added before rows))
+    (if (traceforge-git-send-cancel-next job)
+        (traceforge-git-submit--finish job 'cancelled "已取消提交")
+      (setf (traceforge-git-send-content job)
+            (traceforge-git-content-prepare (traceforge-git-send-marks job) rows
+                                            (traceforge-git-send-message job)))
+      (traceforge-git-submit--launch job 'inspect))))
 
 (defun traceforge-git-submit--added (job problem)
   "即使 JOB 失敗也可能已有部分寫入，依重查與 PROBLEM 回報。"
@@ -209,11 +211,15 @@
       (_ (traceforge-git-submit--finish job 'failed traceforge-git-submit--trust)))))
 
 (defun traceforge-git-submit-cancel (job)
-  "只取消仍在寫入前的 JOB。"
-  (when (and (memq (traceforge-git-submit-phase job) '(status inspect check trial diagnose))
-             (not (traceforge-git-send-pending job)))
-    (traceforge-git-submit--finish job 'cancelled (if (traceforge-git-send-marks job) "已取消提交" "已取消加入"))
-    t))
+  "取消 JOB 的寫入前作業，加入結果重查中則只取消後續提交。"
+  (when-let* ((phase (traceforge-git-submit-phase job))
+              ((not (traceforge-git-send-pending job))))
+    (cond
+     ((memq phase '(status inspect check trial diagnose))
+      (traceforge-git-submit--finish job 'cancelled (if (traceforge-git-send-marks job) "已取消提交" "已取消加入"))
+      t)
+     ((and (eq phase 'recheck) (traceforge-git-send-selected job) (traceforge-git-send-marks job))
+      (setf (traceforge-git-send-cancel-next job) t)))))
 
 (defun traceforge-git-submit--guard (job action)
   "只在 JOB 仍有效時執行 ACTION，將錯誤交給目前階段處理。"
@@ -415,7 +421,7 @@
 
 (defun traceforge-git-submit--copy (marks)
   "保留 MARKS 已勾選的路徑、原名及狀態副本。"
-  (let ((copy (traceforge-git-marks-create t)))
+  (let ((copy (traceforge-git-marks-create)))
     (dolist (row (traceforge-git-marks-selected marks))
       (traceforge-git-marks-add copy (traceforge-git-submit--copy-entry row) nil))
     (dolist (group '(changes untracked))

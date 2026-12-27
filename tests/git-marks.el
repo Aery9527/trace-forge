@@ -14,7 +14,7 @@
     marks))
 
 (ert-deftest tf-gm-supported ()
-  (dolist (xy '(".M" "M." "MM" "A." "AM" ".D" "D." "R." "RM"))
+  (dolist (xy '("??" ".M" "M." "MM" "A." "AM" ".D" "D." "R." "RM"))
     (let* ((row (tf-gm-row xy "新" (and (string-prefix-p "R" xy) "原")))
            (marks (tf-gm-list (list row))))
       (should-not (traceforge-git-marks-reason row))
@@ -27,7 +27,7 @@
       (should (zerop (traceforge-git-marks-count marks))))))
 
 (ert-deftest tf-gm-disabled ()
-  (dolist (row (append (mapcar #'tf-gm-row '("??" "UU" "DD" "UD" "AU" "AA" "UA" "DU"
+  (dolist (row (append (mapcar #'tf-gm-row '("UU" "DD" "UD" "AU" "AA" "UA" "DU"
                                              "AD" "MD" "RD" "T." ".T" "C." "R." "RM" ".."))
                        (list (tf-gm-row ".M" "檔" nil "子模組")
                              (tf-gm-row "M." "檔" nil "符號連結"))))
@@ -41,7 +41,7 @@
 
 (ert-deftest tf-gm-group ()
   (let* ((a (tf-gm-row ".M" "a")) (b (tf-gm-row "RM" "b" "c"))
-         (marks (tf-gm-list (list a b (tf-gm-row "??" "d") (tf-gm-row "UU" "e")))))
+         (marks (tf-gm-list (list a b (tf-gm-row "??" "d/") (tf-gm-row "UU" "e")))))
     (should (eq 'disabled (traceforge-git-marks-state marks 'untracked)))
     (should-error (traceforge-git-marks-toggle marks 'untracked) :type 'user-error)
     (should-error (traceforge-git-marks-toggle marks (tf-gm-row ".M" "other")) :type 'user-error)
@@ -76,7 +76,7 @@
 
 (ert-deftest tf-gm-independent ()
   "分組各自計數，切換一組不影響另一組，順序仍依原清單。"
-  (let* ((marks (traceforge-git-marks-create t))
+  (let* ((marks (traceforge-git-marks-create))
          (a (tf-gm-row "??" "a")) (b (tf-gm-row ".M" "b"))
          (c (tf-gm-row "??" "c")) (d (tf-gm-row "A." "d"))
          (rows (list a b c d)))
@@ -98,15 +98,14 @@
     (should (eq 'none (traceforge-git-marks-state marks 'untracked)))))
 
 (ert-deftest tf-gm-untracked ()
-  "未追蹤項要明確開放，限制、空路徑、目錄與帶原名的列不可勾選。"
-  (let ((marks (traceforge-git-marks-create t)) (row (tf-gm-row "??" "ok")))
+  "未追蹤項預設開放，限制、空路徑、目錄與帶原名的列不可勾選。"
+  (let ((marks (traceforge-git-marks-create)) (row (tf-gm-row "??" "ok")))
     (should (eq 'untracked (traceforge-git-marks-kind row)))
-    (should (stringp (traceforge-git-marks-reason row)))
-    (should-not (traceforge-git-marks-reason row t))
+    (should-not (traceforge-git-marks-reason row))
     (dolist (bad (list (tf-gm-row "??" "bad" nil "連結") (tf-gm-row "??" "nested/")
                        (tf-gm-row "??" "") (tf-gm-row "??" "x\0y") (tf-gm-row "??" "x" "old")))
       (traceforge-git-marks-add marks bad nil)
-      (should (stringp (traceforge-git-marks-reason bad t)))
+      (should (stringp (traceforge-git-marks-reason bad)))
       (should-error (traceforge-git-marks-toggle marks bad) :type 'user-error))
     (should (eq 'disabled (traceforge-git-marks-state marks 'untracked)))
     (traceforge-git-marks-add marks row nil)
@@ -116,7 +115,7 @@
 
 (ert-deftest tf-gm-untracked-refresh ()
   "路徑區分大小寫，外部加入後不跨組沿用。"
-  (let ((before (traceforge-git-marks-create t)) (after (traceforge-git-marks-create t))
+  (let ((before (traceforge-git-marks-create)) (after (traceforge-git-marks-create))
         (same (tf-gm-row "??" "same")))
     (dolist (name '("same" "moved" "upper" "blocked"))
       (traceforge-git-marks-add before (tf-gm-row "??" name) nil))

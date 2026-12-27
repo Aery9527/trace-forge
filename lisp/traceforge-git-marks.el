@@ -7,9 +7,9 @@
   (available (make-hash-table :test #'equal))
   (checked (make-hash-table :test #'equal)))
 
-(cl-defstruct (traceforge-git-marks (:constructor traceforge-git-marks-create (&optional include-new)))
-  "清單順序與兩組獨立勾選。INCLUDE-NEW 開放未追蹤檔案。"
-  include-new reverse-keys
+(cl-defstruct (traceforge-git-marks (:constructor traceforge-git-marks-create ()))
+  "清單順序與兩組獨立勾選。"
+  reverse-keys
   (changes (make-traceforge-git-group))
   (untracked (make-traceforge-git-group)))
 
@@ -22,16 +22,15 @@
     ((or ".D" "D.") 'delete)
     ((or "R." "RM") (and (traceforge-git-entry-original row) 'rename))))
 
-(defun traceforge-git-marks-reason (row &optional include-new)
-  "取得 ROW 不可勾選的原因。INCLUDE-NEW 非空時接受有效的未追蹤檔案。"
+(defun traceforge-git-marks-reason (row)
+  "取得 ROW 不可勾選的原因。"
   (or (traceforge-git-entry-limited row)
       (pcase (traceforge-git-marks-kind row)
         ('untracked
          (let ((path (traceforge-git-entry-path row)))
-           (cond ((not include-new) "尚未支援勾選未追蹤檔案")
-                 ((or (traceforge-git-entry-original row) (not (stringp path))
-                      (string-empty-p path) (string-search "\0" path) (string-suffix-p "/" path))
-                  "未追蹤路徑無效"))))
+           (when (or (traceforge-git-entry-original row) (not (stringp path))
+                     (string-empty-p path) (string-search "\0" path) (string-suffix-p "/" path))
+             "未追蹤路徑無效")))
         ('nil
          (if (member (traceforge-git-entry-xy row) '("DD" "AU" "UD" "UA" "DU" "AA" "UU"))
              "請先解決合併衝突"
@@ -51,13 +50,13 @@
 
 (defun traceforge-git-marks-retained-p (before row)
   "依 BEFORE 判斷最新 ROW 能否沿用勾選，包含未追蹤列。"
-  (unless (traceforge-git-marks-reason row t)
+  (unless (traceforge-git-marks-reason row)
     (let ((key (traceforge-git-marks--key row)))
       (gethash key (traceforge-git-group-checked (traceforge-git-marks--group before key))))))
 
 (defun traceforge-git-marks-add (marks row before)
   "將可勾選的 ROW 加入 MARKS，沿用 BEFORE 中相符的勾選。"
-  (unless (traceforge-git-marks-reason row (traceforge-git-marks-include-new marks))
+  (unless (traceforge-git-marks-reason row)
     (let* ((key (traceforge-git-marks--key row))
            (group (traceforge-git-marks--group marks key))
            (available (traceforge-git-group-available group)))
@@ -104,7 +103,7 @@
     (cond
      ((eq state 'disabled)
       (user-error "%s" (or (and (traceforge-git-entry-p item)
-                                (traceforge-git-marks-reason item (traceforge-git-marks-include-new marks)))
+                                (traceforge-git-marks-reason item))
                            "沒有可勾選的項目")))
      ((memq item '(changes untracked))
       (if (eq state 'all) (clrhash checked)

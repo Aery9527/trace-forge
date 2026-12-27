@@ -1,7 +1,7 @@
 # code-mereology-leaf: lisp/sd-leaf-git-submit.md
 # 只由 git-query.ps1 -Submit 載入。所有提交只在本次隔離的儲存庫進行。
 
-$mixCases = 'mix-new','mix-edit','mix-block','mix-rename','mix-deny','mix-empty'
+$mixCases = 'mix-new','mix-edit','mix-block','mix-rename','mix-deny','mix-empty','mix-panel'
 $submitCases = 'success','first','reject','lock','merge','again','pre','post','fake','panel','panel-pre'
 $submitCases += $mixCases
 
@@ -119,6 +119,15 @@ git -c core.quotepath=false diff --cached --name-only -- '*.txt' > .git/checked
             {$_ -in 'reject','mix-deny'} {
                 [IO.File]::WriteAllText("$repo/.git/hooks/pre-commit","#!/bin/sh`necho rejected >&2`nexit 1`n")
             }
+            'mix-panel' {
+                [IO.File]::WriteAllText("$repo/.git/hooks/pre-commit",@'
+#!/bin/sh
+test -f .git/rejected && exit 0
+touch .git/rejected
+echo rejected >&2
+exit 1
+'@.Replace("`r",""))
+            }
             'lock' { [IO.File]::WriteAllText("$repo/.git/index.lock","foreign") }
             'merge' { [IO.File]::WriteAllText("$repo/.git/MERGE_HEAD",$oids[$name] + "`n") }
             'again' {
@@ -147,7 +156,7 @@ function Test-SubmitFixtures {
     foreach ($name in $submitCases) {
         $repo = "$lab/$name"
         $changed = (Invoke-QueryGit @('rev-parse','HEAD')) -cne $oids[$name]
-        if ($changed -ne ($name -in 'success','first','post','panel','mix-new','mix-edit','mix-rename')) { throw "HEAD 不符 $name" }
+        if ($changed -ne ($name -in 'success','first','post','panel','mix-new','mix-panel','mix-edit','mix-rename')) { throw "HEAD 不符 $name" }
         if ((Invoke-QueryGit @('show',':keep')) -cne 'staged') { throw "未勾選的暫存被更動 $name" }
         if ($changed) {
             if ((Invoke-QueryGit @('log','-1','--format=%B')) -cne "修正`n`n#12") { throw "提交訊息不符 $name" }
@@ -173,7 +182,7 @@ function Test-SubmitFixtures {
                 $paths = Invoke-QueryGit @('diff-tree','--no-commit-id','-r','--no-renames','--name-only','HEAD')
                 $expected = switch ($name) {
                     'mix-new' { 'want' }
-                    'mix-edit' { "edit`nwant" }
+                    {$_ -in 'mix-edit','mix-panel'} { "edit`nwant" }
                     'mix-rename' { "old`nwant" }
                 }
                 if ($paths.Replace("`r",'') -cne $expected -or

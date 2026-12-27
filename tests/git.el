@@ -1486,7 +1486,7 @@
   (tf-git
     (tf-git-key "M-0")
     (tf-git-deliver (list (tf-git-row "one") (tf-git-row "two" "MM")
-                          (tf-git-row "locked" "UU") (tf-git-row "new" "??")))
+                          (tf-git-row "locked" "UU") (tf-git-row "nested/" "??")))
     (should (equal (tf-git-box) "☐"))
     (tf-git-key "SPC")
     (should (equal (tf-git-box) "☑"))
@@ -1512,7 +1512,7 @@
     (tf-git-key "<down>")
     (should-error (tf-git-key "SPC") :type 'user-error)
     (tf-git-key "<down>")
-    (should (string-search "尚未支援" (get-text-property (point) 'help-echo)))
+    (should (string-search "未追蹤路徑無效" (get-text-property (point) 'help-echo)))
     (should (memq 'shadow (get-text-property 0 'face (tf-git-box))))
     (should-error (tf-git-key "SPC") :type 'user-error)
     (tf-git-key "<home>")
@@ -2458,6 +2458,218 @@
             (funcall tf-git-confirm t)
             (should (= tf-git-saves 2))
             (funcall tf-git-reply '(:outcome cancelled))))))))
+
+(ert-deftest tf-git-mix-groups ()
+  "兩組各自切換，重畫所屬標題與檔案，整組包含收合列。"
+  (tf-git-ready
+    (tf-git-key "<end>")
+    (let ((title (line-beginning-position -1)) (last (point)))
+      (should (equal "☐" (tf-git-box title)))
+      (should (equal "☐" (tf-git-box)))
+      (tf-git-key "SPC")
+      (should (equal "▣" (tf-git-box title)))
+      (should (equal "☑" (tf-git-box 1)))
+      (tf-git-mouse 'mouse-1 (+ 2 title))
+      (should (equal "☑" (tf-git-box title)))
+      (should (equal "☑" (tf-git-box (line-beginning-position 0))))
+      (tf-git-mouse 'mouse-1 (+ 2 last))
+      (should (equal "▣" (tf-git-box title)))
+      (tf-git-key "<left>")
+      (tf-git-key "<left>")
+      (should (invisible-p last))
+      (tf-git-key "SPC")
+      (should (equal "☑" (tf-git-box title)))
+      (tf-git-mouse 'mouse-1 3)
+      (should (equal "☐" (tf-git-box 1)))
+      (should (equal "☑" (tf-git-box title)))
+      (should (= 2 (traceforge-git-marks-count traceforge-git--marks)))
+      (tf-git-key "SPC")
+      (tf-git-key "<right>")
+      (should (equal "☐" (tf-git-box last)))
+      (should (zerop (traceforge-git-marks-count traceforge-git--marks))))))
+
+(ert-deftest tf-git-mix-start ()
+  "按鈕與快捷鍵均可啟動純新增或混合提交，正式加入須確認終止。"
+  (dolist (mixed '(nil t))
+    (dolist (button '(nil t))
+      (tf-git-ready
+        (unless mixed (tf-git-key "SPC"))
+        (tf-git-key "<end>")
+        (tf-git-key "SPC")
+        (let ((footer (tf-git-footer)))
+          (should (string-search "暫存區" (get-text-property (string-search "Commit" footer) 'help-echo footer))))
+        (if button (call-interactively (tf-git-command "Commit")) (tf-git-key tf-git-submit-key))
+        (should tf-git-reply)
+        (should (= (if mixed 2 1) (traceforge-git-marks-count traceforge-git--marks)))
+        (setq tf-git-phase 'add)
+        (traceforge-git--progress traceforge-git--sending)
+        (should (string-search "加入中" (tf-git-heading)))
+        (call-interactively (tf-git-command "Terminate…"))
+        (should-not tf-git-stops)
+        (funcall tf-git-confirm t)
+        (should (equal '(terminate) tf-git-stops))
+        (funcall tf-git-reply '(:outcome unknown :unknown-source add))))))
+
+(defun tf-git-checked (rows)
+  "建立已勾選 ROWS 的加入後結果。"
+  (let ((marks (traceforge-git-marks-create)))
+    (dolist (row rows) (traceforge-git-marks-add marks row nil))
+    (traceforge-git-marks-toggle marks 'changes)
+    marks))
+
+(defun tf-git-mix-prompt (source)
+  "結果不明後，核對 SOURCE 對應的輸出和再次送出的確認窗。"
+  (let ((adding (eq source 'add)) asked)
+    (with-current-buffer traceforge-git--output
+      (should (string-search (if adding "加入結果不明，尚未提交" "提交結果不明") (buffer-string))))
+    (cl-letf (((symbol-function 'traceforge-popup-confirm)
+               (lambda (_title prompt spec)
+                 (should (string-search (if adding "暫存區" "提交紀錄") prompt))
+                 (should (eq 'cancel (plist-get spec :default)))
+                 (setq asked t) 'dialog)))
+      (tf-git-key tf-git-submit-key)
+      (should asked)
+      (should (= tf-git-saves 1)))))
+
+(ert-deftest tf-git-mix-retry ()
+  "失敗、取消和不明時，依有無新勾選及新版本重建下一次提交。"
+  (dolist (outcome '(failed cancelled unknown))
+    (dolist (staged '(nil t))
+      (dolist (head '(nil t))
+        (tf-git-ready
+          (tf-git-key "<end>")
+          (tf-git-key "SPC")
+          (with-current-buffer draft (setq buffer-read-only staged))
+          (tf-git-key tf-git-submit-key)
+          (let* ((source (if staged 'commit 'add))
+                 (rows (list (tf-git-row tf-git-name) (tf-git-row "new.txt" (if staged "A." "??")))))
+            (funcall tf-git-reply
+                     (append (list :outcome outcome)
+                             (when (memq outcome '(failed unknown))
+                               (list :reason (if (and staged (eq outcome 'failed))
+                                                 "Git 提交失敗，結束碼 1。檔案已加入暫存區"
+                                               "Git 提交失敗，結束碼 1")))
+                             (when staged (list :staged t :marks (tf-git-checked rows)))
+                             (when head (list :head tf-git-head :rows rows))
+                             (when (eq outcome 'unknown) (list :unknown-source source))))
+            (when (eq outcome 'failed)
+              (with-current-buffer traceforge-git--output
+                (should (equal (buffer-string)
+                               (if staged "Git 提交失敗，結束碼 1。檔案已加入暫存區\n"
+                                 "Git 提交失敗，結束碼 1\n")))))
+            (should (eq staged (buffer-local-value 'buffer-read-only draft)))
+            (should (equal "修正私密稿\n說明" (traceforge-git-message-text draft)))
+            (unless head
+              (when staged
+                (should-not traceforge-git--head)
+                (should (string-search "重新整理" (buffer-string)))
+                (should-error (tf-git-key tf-git-submit-key) :type 'user-error))
+              (tf-git-key tf-git-refresh)
+              (tf-git-deliver rows))
+            (should (equal rows (traceforge-git-marks-selected traceforge-git--marks)))
+            (should-not (string-search "取消 1" (tf-git-heading)))
+            (when (eq outcome 'unknown) (tf-git-mix-prompt source))))))))
+
+(ert-deftest tf-git-mix-refresh ()
+  "繪製被取代或查詢失敗不遺失勾選，撤權或更新完成則不復活。"
+  (dolist (case '(replace failed revoked empty))
+    (tf-git-ready
+      (tf-git-key "<end>")
+      (tf-git-key "SPC")
+      (tf-git-key tf-git-submit-key)
+      (let ((rows (list (tf-git-row tf-git-name) (tf-git-row "new.txt" "A."))))
+        (let ((traceforge-git--budget 0))
+          (funcall tf-git-reply
+                   (append (list :outcome 'unknown :staged t :marks (tf-git-checked rows)
+                                 :unknown-source 'commit)
+                           (when (eq case 'replace) (list :head tf-git-head :rows rows)))))
+        (pcase case
+          ('replace (should traceforge-git--pending))
+          ('failed
+           (tf-git-key tf-git-refresh)
+           (funcall (car tf-git-jobs) nil "測試逾時"))
+          ('revoked
+           (setq tf-git-token nil)
+           (run-hooks 'traceforge-trust-ui-session-hook)
+           (setq tf-git-token (list t)))
+          ('empty
+           (tf-git-key tf-git-refresh)
+           (tf-git-deliver nil)
+           (should (string-search "取消 2" (tf-git-heading)))))
+        (tf-git-key tf-git-refresh)
+        (tf-git-deliver rows)
+        (should (equal (unless (memq case '(revoked empty)) rows)
+                       (traceforge-git-marks-selected traceforge-git--marks)))
+        (should-not (string-search "取消" (tf-git-heading)))))))
+
+(ert-deftest tf-git-mix-interrupt ()
+  "確認終止加入時已進入下一階段，應取消後續提交，若已在寫入則另問。"
+  (dolist (phase '(recheck inspect trial diagnose commit))
+    (tf-git-ready
+      (tf-git-key "<end>")
+      (tf-git-key "SPC")
+      (tf-git-key tf-git-submit-key)
+      (let (titles)
+        (cl-letf (((symbol-function 'traceforge-popup-confirm)
+                   (lambda (title _prompt spec)
+                     (push title titles)
+                     (should (eq 'cancel (plist-get spec :default)))
+                     (setq tf-git-confirm (plist-get spec :callback))
+                     (list 'dialog))))
+          (setq tf-git-phase 'add)
+          (traceforge-git--interrupt)
+          (should (equal titles '("終止加入")))
+          (setq tf-git-phase phase)
+          (funcall tf-git-confirm t)
+          (if (eq phase 'commit)
+              (progn
+                (should-not tf-git-stops)
+                (should (equal titles '("終止提交" "終止加入")))
+                (funcall tf-git-confirm t)
+                (should (equal tf-git-stops '(terminate))))
+            (should (equal tf-git-stops '(cancel))))
+          (funcall tf-git-reply '(:outcome cancelled)))))))
+
+(ert-deftest tf-git-mix-rename ()
+  "確認舊檔才能沿用合併後的更名，否則明示取消一筆。"
+  (dolist (old '(nil t))
+    (tf-git-ready
+      (tf-git-key tf-git-refresh)
+      (tf-git-deliver (list (tf-git-row "old" "D.") (tf-git-row "new.txt" "??")))
+      (tf-git-key "<home>")
+      (when old (tf-git-key "SPC"))
+      (tf-git-key "<end>")
+      (tf-git-key "SPC")
+      (tf-git-key tf-git-submit-key)
+      (let ((rows (list (make-traceforge-git-entry :path "new.txt" :original "old" :xy "R."))))
+        (funcall tf-git-reply (list :outcome 'failed :head tf-git-head :rows rows
+                                    :staged t :marks (and old (tf-git-checked rows))))
+        (should (equal (and old rows) (traceforge-git-marks-selected traceforge-git--marks)))
+        (if old (should-not (string-search "取消" (tf-git-heading)))
+          (should (string-search "取消 1" (tf-git-heading))))))))
+
+(ert-deftest tf-git-mix-withdraw ()
+  "撤權後不得沿用已加入的勾選。"
+  (tf-git-ready
+    (tf-git-key "<end>")
+    (tf-git-key "SPC")
+    (tf-git-key tf-git-submit-key)
+    (setq tf-git-token nil)
+    (let ((rows (list (tf-git-row tf-git-name) (tf-git-row "new.txt" "A."))))
+      (funcall tf-git-reply (list :outcome 'failed :staged t :marks (tf-git-checked rows)
+                                  :head tf-git-head :rows rows)))
+    (should-not traceforge-git--marks)
+    (should-not traceforge-git--head)))
+
+(ert-deftest tf-git-mix-add-only ()
+  "單獨加入不自動沿用跨組勾選。"
+  (tf-git-add-ready
+    (tf-git-key "SPC")
+    (tf-git-key "C-M-a")
+    (funcall tf-git-reply (list :outcome 'added :head tf-git-head
+                                :rows (list (tf-git-row tf-git-name) (tf-git-row "new.txt" "A."))))
+    (should (string-search "取消 1" (tf-git-heading)))
+    (should (equal (list (tf-git-row tf-git-name)) (traceforge-git-marks-selected traceforge-git--marks)))))
 
 (defun tf-git-run ()
   "在隔離的原生工作台驗證 Commit。"

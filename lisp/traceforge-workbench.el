@@ -401,11 +401,21 @@
   "取得本次專案根目錄，未啟動時為 nil。"
   (copy-sequence traceforge-workbench--root))
 
+(defun traceforge-workbench--selected-node ()
+  "只取得目前聚焦的 Project 節點。"
+  (when (and (eq (selected-window) traceforge-workbench--project)
+             (eq (window-buffer) traceforge-workbench--tree))
+    (with-current-buffer traceforge-workbench--tree (traceforge-workbench--node))))
+
+(defun traceforge-workbench-selected-file ()
+  "回傳聚焦的 Project 檔案節點路徑副本，其他情況回傳 nil。"
+  (when-let* ((node (traceforge-workbench--selected-node))
+              ((not (widget-get node :folder))))
+    (copy-sequence (widget-get node :path))))
+
 (defun traceforge-workbench-selected-directory ()
   "取得聚焦的 Project 節點所對應的目錄，沒有選取時回傳 nil。"
-  (when-let* (((eq (selected-window) traceforge-workbench--project))
-              ((eq (window-buffer) traceforge-workbench--tree))
-              (node (with-current-buffer traceforge-workbench--tree (traceforge-workbench--node)))
+  (when-let* ((node (traceforge-workbench--selected-node))
               (path (widget-get node :path)))
     (copy-sequence (if (widget-get node :folder)
                        (file-name-as-directory path)

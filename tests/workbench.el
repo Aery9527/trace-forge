@@ -653,6 +653,35 @@
       (should-not (assoc id (traceforge-actions-catalog)))
       (should-not (traceforge-actions-find key)))))
 
+(ert-deftest tf-workbench-selected-file ()
+  "只讀取有焦點的檔案節點，不開檔，保留過期節點的名稱。"
+  (tf-workspace nil
+    (should-not (traceforge-workbench-selected-file))
+    (tf-wb-key "<down>")
+    (should-not (traceforge-workbench-selected-file))
+    (tf-wb-key "<right>")
+    (tf-wb-key "<down>")
+    (let ((before (point)) (tree (buffer-string)) (win (selected-window)))
+      (with-temp-buffer
+        (let ((path (traceforge-workbench-selected-file)))
+          (should (equal path other))
+          (aset path 0 ?!)))
+      (delete-file other)
+      (should (equal other (traceforge-workbench-selected-file)))
+      (should (eq win (selected-window)))
+      (should (= (point) before))
+      (should (equal (buffer-string) tree))
+      (should-not (traceforge-workbench-tabs)))
+    (tf-wb-key "<down>")
+    (should (equal first (traceforge-workbench-selected-file)))
+    (tf-wb-key "<escape>")
+    (with-current-buffer traceforge-workbench--tree
+      (should-not (traceforge-workbench-selected-file)))
+    (tf-wb-key "M-1")
+    (goto-char (point-max))
+    (should-not (traceforge-workbench-selected-file)))
+  (should-not (traceforge-workbench-selected-file)))
+
 (ert-deftest tf-workbench-selected-directory ()
   "根、子目錄與兩個同名檔案依自己的節點決定目錄，查詢不開檔或展開。"
   (tf-workspace nil

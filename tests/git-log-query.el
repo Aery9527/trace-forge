@@ -310,8 +310,15 @@
                    (push (plist-get config :arguments) stages)
                    (funcall prepare config source))))
         (tf-gqd-get oid)
-        (should (length= stages 2))
-        (should (member "--show-toplevel" (cadr stages)))
+        (should (length= stages 4))
+        (should (member "--show-toplevel" (nth 3 stages)))
+        (should (equal (last (nth 1 stages) 3) (list "cat-file" "commit" oid)))
+        (dolist (flag '("diff-tree" "-r" "--raw" "-z" "--no-commit-id" "--no-abbrev"
+                        "--no-ext-diff" "--no-textconv" "--ignore-submodules=none" "--no-color"
+                        "--no-relative" "-O" "NUL" "--find-renames=50%" "-l1000"))
+          (should (member flag (car stages))))
+        (should (equal (last (car stages) 4) (list "--root" "--end-of-options" oid "--")))
+        (setq stages (cddr stages))
         (dolist (flag '("--no-optional-locks" "--no-lazy-fetch" "--no-replace-objects" "log"
                         "--no-use-mailmap" "--no-decorate" "--no-color" "--no-show-signature"
                         "--no-notes" "--no-patch" "--encoding=UTF-8" "-z" "--max-count=1" "--no-walk"
@@ -327,8 +334,16 @@
 
 (defun tf-gqd-replay (bytes &optional failure)
   "用 BYTES 模擬回覆，必要時核對 FAILURE。"
-  (cl-letf (((symbol-function 'traceforge-run-console-start) (tf-gq-fake (list bytes) 0)))
-    (tf-gqd-get tf-gq-empty failure)))
+  (cl-letf (((symbol-function 'traceforge-run-console-start)
+             (lambda (request callback)
+               (let ((data (pcase (traceforge-git-job-phase traceforge-git-query--current)
+                             ('parents (concat "tree " tf-gq-empty "\n\n"))
+                             ('changes "")
+                             (_ bytes))))
+                 (funcall (tf-gq-fake (list data) 0) request callback)))))
+    (let ((result (tf-gqd-get tf-gq-empty failure)))
+      (unless failure (should-not (traceforge-git-details-changes-error result)))
+      result)))
 
 (ert-deftest tf-gq-details-controls ()
   (tf-gq-with "refs"

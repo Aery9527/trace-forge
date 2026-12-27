@@ -30,6 +30,8 @@
 (defun tf-gql-check-details (mode id data)
   "核對 MODE 的版本 ID 與查詢結果 DATA。"
   (should (equal (traceforge-git-details-oid data) id))
+  (should-not (traceforge-git-details-changes-error data))
+  (should-not (traceforge-git-details-changes data))
   (should (eq (traceforge-git-details-truncated data) (eq mode 'ascii)))
   (should (equal (traceforge-git-details-message data)
                  (pcase mode ('details "message") ('ascii (make-string 16000 ?x))
@@ -62,7 +64,12 @@
              end
              (callback (lambda (result why) (setq end (float-time)) (tf-gq-reply result why)))
              start parsed sync data collections pause)
-        (cl-letf (((symbol-function 'traceforge-run-console-start) (if parts (tf-gq-fake parts 0) console))
+        (cl-letf (((symbol-function 'traceforge-run-console-start) (if parts
+                      (lambda (request cb)
+                        (let ((output (unless (eq (traceforge-git-job-phase traceforge-git-query--current) 'changes)
+                                        parts)))
+                          (funcall (tf-gq-fake output 0) request cb)))
+                    console))
                   ((symbol-function parser)
                    (tf-gql-perf-watch parse (lambda (ms) (setq parsed ms))))
                   ((symbol-function 'traceforge-git-query--done)

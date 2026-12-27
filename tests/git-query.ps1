@@ -277,6 +277,48 @@ if ($LogBenchmark) {
 }
 
 if (!$Benchmark -and !$Submit) {
+    $repo = New-QueryRepo 'changes'
+    foreach ($file in 'delete','edit','mode','type','old','exact','link','same') {
+        [IO.File]::WriteAllText("$repo/$file",$file)
+    }
+    [IO.File]::WriteAllText("$repo/old",((1..12) -join "`n"))
+    $null = Invoke-QueryGit @('add','.')
+    $null = Invoke-QueryGit @('commit','-qm',"start`n`nparent 123")
+    $base = $oids['initialFiles'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $blob = Invoke-QueryGit @('rev-parse','HEAD:link')
+    $null = Invoke-QueryGit @('update-index','--add','--cacheinfo',"160000,$base,module")
+    $null = Invoke-QueryGit @('commit','-qm','submodule')
+    $parent = $oids['withModule'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $null = Invoke-QueryGit @('mv','old','新 名')
+    $null = Invoke-QueryGit @('mv','exact','renamed')
+    $null = Invoke-QueryGit @('rm','-q','delete')
+    [IO.File]::AppendAllText("$repo/新 名","`nextra")
+    [IO.File]::WriteAllBytes("$repo/edit",[byte[]](0,255))
+    [IO.File]::WriteAllText("$repo/add",'added')
+    [IO.File]::WriteAllText("$repo/copy",'same')
+    [IO.File]::WriteAllText("$repo/same",'changed')
+    $null = Invoke-QueryGit @('add','add','copy','same','edit','新 名')
+    $null = Invoke-QueryGit @('update-index','--add','--cacheinfo',"120000,$blob,type")
+    $null = Invoke-QueryGit @('update-index','--add','--cacheinfo',"160000,$parent,module")
+    $null = Invoke-QueryGit @('update-index','--chmod=+x','mode','renamed')
+    $null = Invoke-QueryGit @('commit','-qm','changes')
+    $second = $oids['changes'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $tree = Invoke-QueryGit @('rev-parse','HEAD^{tree}')
+    $oids['mergeFiles'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$parent,'-p',$second,'-m','merge')
+    $oids['emptyFiles'] = Invoke-QueryGit @('commit-tree',$tree,'-p',$second,'-m','empty')
+    foreach ($setting in 'diff.orderFile=nonexistent','diff.renames=copies','diff.relative=true',
+              'diff.external=not-a-program','diff.ignoreSubmodules=all') {
+        $null = Invoke-QueryGit (@('config') + $setting.Split('='))
+    }
+    $repo = New-QueryRepo 'edge' 'sha256'
+    [IO.File]::WriteAllText("$repo/start",'data')
+    $null = Invoke-QueryGit @('add','start')
+    $null = Invoke-QueryGit @('commit','-qm','base')
+    $oids['edgeBase'] = Invoke-QueryGit @('rev-parse','HEAD')
+    $null = Invoke-QueryGit @('mv','start','end')
+    $null = Invoke-QueryGit @('commit','-qm','rename')
+    $oids['edge'] = Invoke-QueryGit @('rev-parse','HEAD')
+    [IO.File]::WriteAllText("$repo/.git/shallow","$($oids['edge'])`n")
     $repo = New-QueryRepo 'history'
     $null = Invoke-QueryGit @('commit','--allow-empty','--allow-empty-message','-qm','')
     $oids['root'] = Invoke-QueryGit @('rev-parse','HEAD')
@@ -456,7 +498,7 @@ $options = @()
 if ($cachedMix) { $options += @('-l',"$lab/scripts/bootstrap.el",'-l',"$PSScriptRoot/git-benchmark-cache.el") }
 $options += @('-l',"$PSScriptRoot/git-query.el")
 if ($Submit -or $SubmitBenchmark) { $options += @('-l',"$PSScriptRoot/git-submit.el") }
-elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el",'-l',"$PSScriptRoot/git-branches-query.el",'-l',"$PSScriptRoot/git-log-query.el") }
+elseif (!$Benchmark) { $options += @('-l',"$PSScriptRoot/git-compare.el",'-l',"$PSScriptRoot/git-branches-query.el",'-l',"$PSScriptRoot/git-log-query.el",'-l',"$PSScriptRoot/git-changes-query.el") }
 if ($SubmitBenchmark) { $options += @('-l',"$root/lisp/benchmark-git-submit.el") }
 elseif ($Benchmark) { $options += @('-l',"$root/lisp/benchmark-git-query.el") }
 if ($PanelBenchmark) { $options += @('-l',"$PSScriptRoot/git.el",'-l',"$root/lisp/benchmark-git.el") }

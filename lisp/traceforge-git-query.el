@@ -172,7 +172,7 @@
   disk base pair files                  ; 比較時的磁碟請求、原始版本、兩側內容及暫存位置。
   callback timer                        ; 交付前先解除回呼及期限。
   reservation notified                  ; 選用的預約識別物件與是否已通知。
-  details                               ; 指定提交的詳情查詢。
+  details                               ; 查詢詳情時起初為 t，之後保存詳情直到變更查詢結束。
   skip                                  ; 歷史查詢略過的筆數，其他查詢為 nil。
   branches                              ; 分支查詢起初為 t，再記錄原始引用名或 detached。
   owner phase                           ; 目前階段的專用緩衝區與命令種類。
@@ -196,7 +196,12 @@
 
 (cl-defstruct traceforge-git-details
   "一筆提交的身分、版本與顯示訊息。"
-  oid parents author email time committer committer-email commit-time message truncated)
+  oid parents author email time committer committer-email commit-time message truncated
+  changes changes-error)
+
+(cl-defstruct traceforge-git-change
+  "提交中的檔案變更。路徑限制與內容比較限制分開判斷。"
+  status path old mode old-mode oid old-oid limited reason)
 
 (cl-defstruct traceforge-git-page
   "固定的歷史起點、本頁提交與下一頁首筆版本。"
@@ -301,6 +306,14 @@
                        (list "--format=%H%x00%P%x00%an%x00%at%x00%s" "--max-count=101"
                              (format "--skip=%d" (traceforge-git-job-skip job))))
                      (list "--end-of-options" (traceforge-git-job-oid job) "--")))
+            ('parents (list "cat-file" "commit" (traceforge-git-job-oid job)))
+            ('changes
+             (let ((parent (car (traceforge-git-details-parents (traceforge-git-job-details job)))))
+               (append '("diff-tree" "-r" "--raw" "-z" "--no-commit-id" "--no-abbrev"
+                         "--no-ext-diff" "--no-textconv" "--ignore-submodules=none" "--no-color"
+                         "--no-relative" "-O" "NUL" "--find-renames=50%" "-l1000")
+                       (if parent (list "--end-of-options" parent) '("--root" "--end-of-options"))
+                       (list (traceforge-git-job-oid job) "--"))))
             ('status '("status" "--branch" "--no-ahead-behind" "--no-show-stash" "--porcelain=v2" "-z"
                        "--untracked-files=all" "--renames" "--ignore-submodules=dirty"))
             ('symbol '("symbolic-ref" "--quiet" "HEAD"))
@@ -396,7 +409,7 @@
       (setf (traceforge-git-job-timer job) nil (traceforge-git-job-callback job) nil
             (traceforge-git-job-scan job) nil (traceforge-git-job-resume job) nil)
       (setf (traceforge-git-job-files job) nil (traceforge-git-job-base job) nil
-            (traceforge-git-job-branches job) nil
+            (traceforge-git-job-branches job) nil (traceforge-git-job-details job) nil
             (traceforge-git-job-disk job) nil (traceforge-git-job-pair job) nil)
       (unwind-protect (traceforge-git-query--release job)
         (when files (traceforge-git-query-cleanup files))
@@ -413,12 +426,16 @@
 
 (defun traceforge-git-query--finish (job result reason)
   "有權交付才通知 JOB 的 RESULT 或 REASON。先釋放資源以允許回呼重入。"
-  (let ((callback (traceforge-git-job-callback job))
-        (scan (unless (traceforge-git-job-branches job) (traceforge-git-job-scan job))))
+  (let* ((callback (traceforge-git-job-callback job))
+         (details (traceforge-git-job-details job))
+         (scan (unless (or details (traceforge-git-job-branches job)) (traceforge-git-job-scan job))))
     (when (and (traceforge-git-query-cancel job) callback)
       (let ((trusted (traceforge-git-query--trusted-p job)))
         (when (or (traceforge-git-job-reservation job) (and trusted (not traceforge-git-query--current)))
           (unless trusted (setq result nil reason traceforge-git-query--trust))
+          (when (and trusted reason (traceforge-git-details-p details))
+            (setf (traceforge-git-details-changes-error details) reason)
+            (setq result details reason nil))
           (when (and scan (not reason))
             (setf (traceforge-git-job-head job) (traceforge-git-scan-head scan)))
           (setf (traceforge-git-job-notified job) t)
@@ -431,6 +448,7 @@
 
 (defconst traceforge-git-query--limits
   '((root 65536 "64 KiB") (symbol 65536 "64 KiB") (status 4194304 "4 MiB") (refs 4194304 "4 MiB")
+    (parents 1048576 "1 MiB") (changes 4194304 "4 MiB")
     (tip 65536 "64 KiB") (log 4194304 "4 MiB") (details 1048576 "1 MiB") (blob 1048576 "1 MiB")
     (disk 1400000 "1,400,000 位元組") (diff 4194304 "4 MiB"))
   "各階段的位元組上限與顯示單位。")
@@ -601,6 +619,77 @@
       (user-error "無法確認目前分支，請重新整理")))
     (traceforge-git-query--finish job (traceforge-git-scan-rows scan) nil)))
 
+(defconst traceforge-git-query--change-header
+  (let ((mode (rx (group (or "000000" "100644" "100755" "120000" "160000")) " "))
+        (id (concat "\\(" traceforge-git-query--id "\\) ")))
+    (concat (rx bos ":") mode mode id id
+            (rx (group (or (in "ADMT") (seq "R" (or "100" (seq "0" (= 2 (in "0-9"))))))) eos))))
+
+(defun traceforge-git-query--change-path (scan)
+  "讀取 SCAN 的下一個路徑，解碼前先核對長度。"
+  (let* ((at (traceforge-git-scan-at scan))
+         (raw (traceforge-git-query--field (traceforge-git-scan-bytes scan) at)))
+    (when (> (length raw) 32768) (user-error "Git 變更路徑超過 32 KiB"))
+    (setf (traceforge-git-scan-at scan) (+ at (length raw) 1))
+    raw))
+
+(defun traceforge-git-query--change (scan width)
+  "從 SCAN 取出一筆變更，兩個物件欄位的寬度均為 WIDTH。"
+  (let* ((at (traceforge-git-scan-at scan))
+         (line (traceforge-git-query--field (traceforge-git-scan-bytes scan) at)))
+    (unless (string-match traceforge-git-query--change-header line)
+      (user-error "%s" traceforge-git-query--invalid))
+    (let* ((before (match-string 1 line)) (after (match-string 2 line))
+           (left (match-string 3 line)) (right (match-string 4 line))
+           (status (substring (match-string 5 line) 0 1))
+           (added (equal status "A")) (deleted (equal status "D")))
+      ;; 支援的模式中，第二位區分一般檔案、符號連結和子模組。
+      (unless (and (length= left width) (length= right width)
+                   (eq added (equal before "000000"))
+                   (eq deleted (equal after "000000"))
+                   (eq added (not (string-match-p "[^0]" left)))
+                   (eq deleted (not (string-match-p "[^0]" right)))
+                   (or added deleted
+                       (eq (equal status "T") (/= (aref before 1) (aref after 1)))))
+        (user-error "%s" traceforge-git-query--invalid))
+      (setf (traceforge-git-scan-at scan) (+ at (length line) 1))
+      (let* ((old (and (equal status "R") (traceforge-git-query--change-path scan)))
+             (new (traceforge-git-query--change-path scan))
+             (original (and old (traceforge-git-query--path old)))
+             (path (traceforge-git-query--path new)))
+        (when (equal old new) (user-error "%s" traceforge-git-query--invalid))
+        (make-traceforge-git-change
+         :status status :path (car path) :old (car original)
+         :old-mode (unless added before) :old-oid (unless added left)
+         :mode (unless deleted after) :oid (unless deleted right)
+         :limited (or (/= (aref before 1) ?0) (/= (aref after 1) ?0))
+         :reason (or (cdr path) (cdr original)))))))
+
+(defun traceforge-git-query--changes-batch (scan width)
+  "依物件寬度 WIDTH 解析 SCAN 的一批變更，只在完成時還原順序。"
+  (let ((case-fold-search nil)
+        (deadline (+ (float-time) traceforge-git-query--budget))
+        (size (length (traceforge-git-scan-bytes scan)))
+        (more t))
+    (while (and more (< (traceforge-git-scan-at scan) size))
+      (when (> (cl-incf (traceforge-git-scan-count scan)) traceforge-git-query--max-rows)
+        (user-error "Git 變更超過 %d 筆" traceforge-git-query--max-rows))
+      (push (traceforge-git-query--change scan width) (traceforge-git-scan-rows scan))
+      (setq more (< (float-time) deadline)))
+    (when (= (traceforge-git-scan-at scan) size)
+      (setf (traceforge-git-scan-rows scan) (nreverse (traceforge-git-scan-rows scan)))
+      t)))
+
+(defun traceforge-git-query--initial (oid bytes)
+  "檢查 OID 的原始提交 BYTES，避免將淺層歷史的邊界視為初始提交。"
+  (let ((case-fold-search nil)
+        (end (string-search "\n\n" bytes)))
+    (unless (and end (string-match (concat (rx bos "tree ") traceforge-git-query--id "\n") bytes)
+                 (= (match-end 0) (+ 6 (length oid))))
+      (user-error "Git 提交標頭格式錯誤"))
+    (when-let* ((parent (string-search "\nparent " bytes)) ((< parent end)))
+      (user-error "淺層歷史缺少父版本"))))
+
 (defun traceforge-git-query--resume (job)
   "處理 JOB 的一批變更，若未完成則交回事件迴圈。"
   (when (eq job traceforge-git-query--current)
@@ -609,13 +698,18 @@
       (condition-case err
           (let* ((scan (traceforge-git-job-scan job))
                  (branches (traceforge-git-job-branches job))
-                 (done (if branches (traceforge-git-query--refs-batch scan branches)
-                         (traceforge-git-query--batch scan))))
+                 (details (traceforge-git-job-details job))
+                 (done (cond (branches (traceforge-git-query--refs-batch scan branches))
+                             (details (traceforge-git-query--changes-batch scan (length (traceforge-git-job-oid job))))
+                             (t (traceforge-git-query--batch scan)))))
             (cond
              ((not done)
               (setf (traceforge-git-job-resume job)
                     (run-at-time 0.001 nil #'traceforge-git-query--resume job)))
              (branches (traceforge-git-query--finish job done nil))
+             (details
+              (setf (traceforge-git-details-changes details) (traceforge-git-scan-rows scan))
+              (traceforge-git-query--finish job details nil))
              (t
               (let ((head (traceforge-git-scan-head scan)))
                 (if (or (member (cdr head) '("(NULL)" "(unknown)"))
@@ -768,7 +862,15 @@
                                                 ((traceforge-git-job-details job) 'details)
                                                 ((traceforge-git-job-branches job) 'symbol)
                                                 (oid 'blob) (disk 'disk) (t 'status))))
-      ('details (traceforge-git-query--finish job (traceforge-git-query--details oid bytes) nil))
+      ('details
+       (let ((data (traceforge-git-query--details oid bytes)))
+         (setf (traceforge-git-job-details job) data)
+         (traceforge-git-query--release job)
+         (traceforge-git-query--launch job (if (traceforge-git-details-parents data) 'changes 'parents))))
+      ('parents
+       (traceforge-git-query--initial oid bytes)
+       (traceforge-git-query--release job)
+       (traceforge-git-query--launch job 'changes))
       ('log (traceforge-git-query--finish
              job (traceforge-git-query--log-page oid (traceforge-git-job-skip job) bytes) nil))
       ('blob
@@ -778,7 +880,7 @@
       ('disk (traceforge-git-query--disk job bytes))
       ('diff (traceforge-git-query--finish
               job (traceforge-git-patch-parse (traceforge-git-job-pair job) bytes) nil))
-      ((or 'status 'refs)
+      ((or 'status 'refs 'changes)
        (traceforge-git-query--release job)
        (when (eq job traceforge-git-query--current)
          (setf (traceforge-git-job-scan job) (make-traceforge-git-scan :bytes bytes))

@@ -1,0 +1,326 @@
+;;; traceforge-git-log.el --- Git 歷史清單 -*- lexical-binding: t; -*-
+(require 'traceforge-actions)
+(require 'traceforge-git-query)
+(require 'traceforge-trust)
+(require 'traceforge-trust-ui)
+(require 'traceforge-workbench)
+
+(defvar traceforge-git-log--buffer nil "歷史清單的專屬緩衝區。")
+(defvar traceforge-git-log--source nil "工作台 Lisp 來源目錄。")
+(defvar traceforge-git-log--root nil "工作台根目錄。")
+(defvar traceforge-git-log--token nil "開啟時取得的信任識別。")
+(defvar traceforge-git-log--oid nil "指定的版本，nil 代表重新整理時查詢 HEAD。")
+(defvar traceforge-git-log--label nil "只用於標頭的名稱。")
+(defvar traceforge-git-log--start nil "第一頁使用的完整提交版本。")
+(defvar traceforge-git-log--next nil "下一頁首筆的版本。")
+(defvar traceforge-git-log--count 0 "目前已載入筆數。")
+(defvar traceforge-git-log--footer 1 "清單操作列的起點。")
+(defvar traceforge-git-log--selection nil "選取列的標記。")
+(defvar traceforge-git-log--request nil "當前歷史清單要求，第一項為 first 或 more。")
+(defvar traceforge-git-log--job nil "本清單啟動的查詢。")
+(defvar traceforge-git-log--timer nil "等候、偵測取代或交付計時器。")
+(defvar traceforge-git-log--scroll-timer nil "捲動結束後確認是否翻頁的排程。")
+(defvar traceforge-git-log--paused nil "收合中暫緩的操作。")
+(defvar traceforge-git-log--retry nil "有錯誤時只接受手動重試。")
+(defvar traceforge-git-log--notice nil "載入狀態或失敗原因。")
+(defvar traceforge-git-log--hint nil "目前重新整理的鍵位提示。")
+
+(defun traceforge-git-log--select (position)
+  "移至 POSITION 的提交並標記整列。"
+  (goto-char (min position (1- traceforge-git-log--footer)))
+  (beginning-of-line)
+  (move-overlay traceforge-git-log--selection (point) (1+ (line-end-position))))
+
+(defun traceforge-git-log--column (text width stop)
+  "將 TEXT 截至 WIDTH 格，讓下一欄對齊 STOP。"
+  ;; 零寬字元可能使前綴不足以決定截斷位置，此時仍量完整欄位。
+  (let* ((prefix (and (> (length text) (* 2 width)) (substring text 0 (* 2 width))))
+         (value (if (and prefix (> (string-width prefix) width)) prefix text))
+         (label (truncate-string-to-width value width nil nil "…"))
+         (gap (make-string (- (+ width 2) (string-width label)) ?\s)))
+    (concat label (propertize gap 'display (list 'space :align-to stop)))))
+
+(defun traceforge-git-log--insert (row)
+  "在目前位置插入一列提交 ROW。"
+  (let* ((subject (traceforge-git-revision-subject row))
+         (author (traceforge-git-revision-author row))
+         (stamp (traceforge-git-revision-time row))
+         (date (and stamp (ignore-errors (format-time-string "%Y-%m-%d %H:%M" stamp))))
+         (hint (concat subject "\n" author "    " date "\n" (traceforge-git-revision-oid row))))
+    (insert (propertize
+             (concat "  " (traceforge-git-log--column (if (string-empty-p subject) "（無主旨）" subject) 64 68)
+                     (traceforge-git-log--column author 22 92) (or date "") "\n")
+             'traceforge-git-log-row row
+             'help-echo (propertize hint 'help-echo-inhibit-substitution t)))))
+
+(defun traceforge-git-log--button (text command &optional hint)
+  "在操作列插入 TEXT，點擊時執行 COMMAND，提示 HINT。"
+  (insert (propertize text 'traceforge-git-log-action command 'mouse-face 'highlight
+                      'pointer 'hand 'face 'link 'help-echo (or hint text)) "    "))
+
+(defun traceforge-git-log--status ()
+  "只更新操作列，不移動選取。"
+  (let ((inhibit-read-only t))
+    (save-excursion
+      (delete-region traceforge-git-log--footer (point-max))
+      (goto-char traceforge-git-log--footer)
+      (insert "  ")
+      (when traceforge-git-log--token
+        (traceforge-git-log--button "重新整理" #'traceforge-git-log--refresh traceforge-git-log--hint)
+        (when (and traceforge-git-log--next (not (eq traceforge-git-log--retry 'first)))
+          (traceforge-git-log--button "載入更多" #'traceforge-git-log--more))
+        (when (> traceforge-git-log--count 0) (insert (format "%d 筆    " traceforge-git-log--count))))
+      (when traceforge-git-log--notice (insert (propertize traceforge-git-log--notice 'face (if traceforge-git-log--retry 'error 'shadow)))))
+    (set-buffer-modified-p nil)))
+
+(defun traceforge-git-log--clear ()
+  "清除所有提交與選取。"
+  (let ((inhibit-read-only t))
+    (delete-overlay traceforge-git-log--selection)
+    (erase-buffer)
+    (setq traceforge-git-log--start nil traceforge-git-log--next nil traceforge-git-log--count 0 traceforge-git-log--footer (point-min) traceforge-git-log--retry nil)))
+
+(defun traceforge-git-log--render (page more)
+  "顯示 PAGE。MORE 非空時只附加新列，保留原有視窗位置。"
+  (let* ((inhibit-read-only t)
+         (rows (traceforge-git-page-rows page))
+         (old (and (not more) (overlay-start traceforge-git-log--selection)
+                   (get-text-property (overlay-start traceforge-git-log--selection) 'traceforge-git-log-row)))
+         (wanted (and old (traceforge-git-revision-oid old)))
+         selected)
+    (unless more (traceforge-git-log--clear))
+    (save-excursion
+      (delete-region traceforge-git-log--footer (point-max))
+      (goto-char traceforge-git-log--footer)
+      (dolist (row rows)
+        (when (equal wanted (traceforge-git-revision-oid row)) (setq selected (point)))
+        (traceforge-git-log--insert row))
+      (setq traceforge-git-log--footer (point) traceforge-git-log--start (traceforge-git-page-start page)
+            traceforge-git-log--next (traceforge-git-page-next page))
+      (cl-incf traceforge-git-log--count (length rows)))
+    (unless more
+      (traceforge-git-log--select (or selected (point-min)))
+      (dolist (window (get-buffer-window-list (current-buffer) nil t))
+        (set-window-point window (point))))))
+
+(defun traceforge-git-log--stop ()
+  "清除排程，只取消清單自己的查詢。"
+  (let ((job traceforge-git-log--job))
+    (setq traceforge-git-log--request nil traceforge-git-log--job nil traceforge-git-log--paused nil)
+    (when traceforge-git-log--timer (cancel-timer traceforge-git-log--timer) (setq traceforge-git-log--timer nil))
+    (when traceforge-git-log--scroll-timer (cancel-timer traceforge-git-log--scroll-timer) (setq traceforge-git-log--scroll-timer nil))
+    (when (and job (traceforge-git-query-active-p job)) (traceforge-git-query-cancel job))))
+
+(defun traceforge-git-log--authorized ()
+  "核對開窗時的授權。失效時保留窗格並清空資料。"
+  (when (buffer-live-p traceforge-git-log--buffer)
+    (condition-case err
+        (progn (traceforge-git-query-authorize traceforge-git-log--root traceforge-git-log--token) t)
+      (error
+       (traceforge-git-log--stop)
+       (with-current-buffer traceforge-git-log--buffer
+         (traceforge-git-log--clear)
+         (setq traceforge-git-log--token nil traceforge-git-log--oid nil traceforge-git-log--label nil traceforge-git-log--notice (error-message-string err))
+         (traceforge-git-log--status)
+         (force-mode-line-update))
+       nil))))
+
+(defun traceforge-git-log--deliver (request page reason)
+  "核對 REQUEST 後顯示 PAGE 或 REASON。"
+  (when (and (eq request traceforge-git-log--request) (traceforge-git-log--authorized))
+    (let* ((kind (car request)) (more (eq kind 'more))
+           (rows (and page (traceforge-git-page-rows page))))
+      (traceforge-git-log--stop)
+      (with-current-buffer traceforge-git-log--buffer
+        (cond
+         (reason (setq traceforge-git-log--retry kind traceforge-git-log--notice reason))
+         ((or (not rows)
+              (and more (not (and (equal traceforge-git-log--start (traceforge-git-page-start page))
+                                  (equal traceforge-git-log--next (traceforge-git-revision-oid (car rows)))))))
+          (setq traceforge-git-log--retry 'first traceforge-git-log--notice "歷史無法接續，請重新整理"))
+         (t
+          (setq traceforge-git-log--notice nil traceforge-git-log--retry nil)
+          (traceforge-git-log--render page more)))
+        (traceforge-git-log--status)))))
+
+(defun traceforge-git-log--receive (request page reason)
+  "保留 REQUEST 的 PAGE 和 REASON，另行排程更新畫面。"
+  (when (eq request traceforge-git-log--request)
+    (cancel-timer traceforge-git-log--timer)
+    (setq traceforge-git-log--job nil traceforge-git-log--timer (run-at-time 0 nil #'traceforge-git-log--deliver request page reason))))
+
+(defun traceforge-git-log--launch (request)
+  "從第一頁或已讀取的位置啟動 REQUEST。"
+  (let ((more (eq (car request) 'more)) delivered)
+    (setq traceforge-git-log--notice "正在載入歷史…")
+    (traceforge-git-log--status)
+    (condition-case err
+        (let ((job (traceforge-git-query-log
+                    traceforge-git-log--source
+                    (lambda (page reason)
+                      (setq delivered t)
+                      (traceforge-git-log--receive request page reason))
+                    (if more traceforge-git-log--start traceforge-git-log--oid) (and more traceforge-git-log--count))))
+          (unless delivered
+            (if (eq request traceforge-git-log--request) (setq traceforge-git-log--job job)
+              (when (traceforge-git-query-active-p job) (traceforge-git-query-cancel job)))))
+      (error
+       (when (and (eq request traceforge-git-log--request) (not delivered))
+         (if (traceforge-git-query-busy-p)
+             (progn (setq traceforge-git-log--notice "等候 Git 空閒…") (traceforge-git-log--status))
+           (traceforge-git-log--receive request nil (error-message-string err))))))))
+
+(defun traceforge-git-log--poll (request)
+  "等候可啟動的位置，或偵測 REQUEST 已被取代。"
+  (when (and (eq request traceforge-git-log--request) (traceforge-git-log--authorized))
+    (with-current-buffer traceforge-git-log--buffer
+      (cond
+       (traceforge-git-log--job
+        (unless (traceforge-git-query-active-p traceforge-git-log--job)
+          (traceforge-git-log--receive request nil "歷史查詢已中止")))
+       ((not (get-buffer-window traceforge-git-log--buffer t))
+        (traceforge-git-log--stop)
+        (setq traceforge-git-log--paused (car request)))
+       ((not (traceforge-git-query-busy-p)) (traceforge-git-log--launch request))
+       ((not (equal traceforge-git-log--notice "等候 Git 空閒…"))
+        (setq traceforge-git-log--notice "等候 Git 空閒…")
+        (traceforge-git-log--status))))))
+
+(defun traceforge-git-log--begin (kind)
+  "建立新的 KIND 要求。"
+  (traceforge-git-log--stop)
+  (setq traceforge-git-log--request (list kind) traceforge-git-log--notice "正在載入歷史…")
+  (traceforge-git-log--status)
+  (setq traceforge-git-log--timer (run-at-time 0 0.1 #'traceforge-git-log--poll traceforge-git-log--request)))
+
+(defun traceforge-git-log--refresh ()
+  "保留目前清單直到新首頁備妥。"
+  (interactive)
+  (when (traceforge-git-log--authorized) (traceforge-git-log--begin 'first)))
+
+(defun traceforge-git-log--more ()
+  "接續歷史，一次只載入一頁。"
+  (interactive)
+  (when (and traceforge-git-log--next (not traceforge-git-log--request) (not (eq traceforge-git-log--retry 'first)) (traceforge-git-log--authorized))
+    (traceforge-git-log--begin 'more)))
+
+(defun traceforge-git-log--tail (buffer window)
+  "確認 WINDOW 仍顯示 BUFFER 尾端後才讀取下一頁。"
+  (setq traceforge-git-log--scroll-timer nil)
+  (when (and (eq buffer traceforge-git-log--buffer) (window-live-p window) (eq buffer (window-buffer window))
+             traceforge-git-log--next (not traceforge-git-log--retry) (not traceforge-git-log--request)
+             (pos-visible-in-window-p (1- traceforge-git-log--footer) window t))
+    (with-current-buffer buffer (traceforge-git-log--more))))
+
+(defun traceforge-git-log--scroll (window &optional _start)
+  "在 WINDOW 捲動後安排一次尾端檢查。"
+  (when (and traceforge-git-log--next (not traceforge-git-log--request) (not traceforge-git-log--retry) (not traceforge-git-log--scroll-timer))
+    (setq traceforge-git-log--scroll-timer (run-at-time 0 nil #'traceforge-git-log--tail traceforge-git-log--buffer window))))
+
+(defun traceforge-git-log--move (where)
+  "移至 WHERE 指定的相對位置或清單首尾。"
+  (when (> traceforge-git-log--count 0)
+    (goto-char (overlay-start traceforge-git-log--selection))
+    (let ((height (max 1 (1- (window-body-height)))))
+      (pcase where
+        ('first (goto-char (point-min)))
+        ('last (goto-char (1- traceforge-git-log--footer)))
+        (_ (forward-line (pcase where ('prior (- height)) ('next height) (_ where)))))
+      (traceforge-git-log--select (point))
+      (when (= (1+ (line-end-position)) traceforge-git-log--footer) (traceforge-git-log--scroll (selected-window))))))
+
+(defun traceforge-git-log--click (event)
+  "選取 EVENT 指向的提交或執行操作列按鈕。"
+  (interactive "e")
+  (let* ((at (event-end event)) (window (posn-window at)) (pos (posn-point at)))
+    (when (and (window-live-p window) (eq traceforge-git-log--buffer (window-buffer window)) (integerp pos))
+      (select-window window)
+      (if-let* ((action (get-text-property pos 'traceforge-git-log-action)))
+          (funcall action)
+        (when (< pos traceforge-git-log--footer) (traceforge-git-log--select pos))))))
+
+(defun traceforge-git-log--keys ()
+  "依目前方案重建清單鍵位，不啟用 Commit 動作。"
+  (when (buffer-live-p traceforge-git-log--buffer)
+    (with-current-buffer traceforge-git-log--buffer
+      (let ((map (make-sparse-keymap))
+            (keys (and (assoc "Refresh" (traceforge-actions-catalog)) (traceforge-actions-keys "Refresh"))))
+        (pcase-dolist (`(,event . ,target) '(([up] . -1) ([down] . 1) ([prior] . prior)
+                                             ([next] . next) ([home] . first) ([end] . last)))
+          (define-key map event (lambda () (interactive) (traceforge-git-log--move target))))
+        (define-key map [down-mouse-1] #'ignore)
+        (define-key map [drag-mouse-1] #'ignore)
+        (dolist (key '([mouse-1] [double-mouse-1] [triple-mouse-1]))
+          (define-key map key #'traceforge-git-log--click))
+        (define-key map [escape] #'traceforge-workbench-focus)
+        (dolist (key keys) (define-key map (kbd key) #'traceforge-git-log--refresh))
+        (setq traceforge-git-log--hint (concat "重新整理" (and keys (concat "  " (mapconcat #'traceforge-actions-key-name keys " / ")))))
+        (use-local-map map)
+        (traceforge-git-log--status)))))
+
+(defun traceforge-git-log--detach ()
+  "解除清單監聽和狀態，不遞迴關閉緩衝區。"
+  (when (eq (current-buffer) traceforge-git-log--buffer)
+    (setq traceforge-git-log--buffer nil)
+    (traceforge-git-log--stop)
+    (remove-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
+    (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
+    (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
+    (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
+    (remove-hook 'window-scroll-functions #'traceforge-git-log--scroll t)
+    (remove-hook 'kill-buffer-hook #'traceforge-git-log--detach t)
+    (remove-hook 'change-major-mode-hook #'traceforge-git-log--detach t)
+    (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach t)
+    (delete-overlay traceforge-git-log--selection)
+    (setq traceforge-git-log--root nil traceforge-git-log--token nil traceforge-git-log--source nil traceforge-git-log--oid nil traceforge-git-log--label nil
+          traceforge-git-log--selection nil traceforge-git-log--next nil traceforge-git-log--start nil traceforge-git-log--count 0 traceforge-git-log--footer 1
+          traceforge-git-log--notice nil traceforge-git-log--retry nil traceforge-git-log--hint nil)))
+
+(defun traceforge-git-log-reset ()
+  "停止歷史查詢並清除緩衝區。"
+  (when (buffer-live-p traceforge-git-log--buffer)
+    (with-current-buffer traceforge-git-log--buffer
+      (traceforge-git-log--detach)
+      (unless buffer-file-name (kill-buffer (current-buffer))))))
+
+(defun traceforge-git-log--create ()
+  "建立唯讀清單並監聽授權及鍵位更新。"
+  (setq traceforge-git-log--buffer (generate-new-buffer "*TraceForge Git Log*"))
+  (with-current-buffer traceforge-git-log--buffer
+    (special-mode)
+    (buffer-disable-undo)
+    (setq-local truncate-lines t cursor-type nil bidi-paragraph-direction 'left-to-right
+                header-line-format '("  Log    " traceforge-git-log--label))
+    (setq traceforge-git-log--selection (make-overlay (point-min) (point-min)))
+    (overlay-put traceforge-git-log--selection 'face '(:inherit highlight :extend t))
+    (setq-local buffer-display-table (make-display-table))
+    (set-display-table-slot buffer-display-table 'truncation ?\s)
+    (add-hook 'kill-buffer-hook #'traceforge-git-log--detach nil t)
+    (add-hook 'change-major-mode-hook #'traceforge-git-log--detach nil t)
+    (add-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach nil t)
+    (add-hook 'window-scroll-functions #'traceforge-git-log--scroll nil t)
+    (add-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
+    (add-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
+    (add-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
+    (add-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
+    (traceforge-git-log--keys)))
+
+(defun traceforge-git-log-open (source &optional oid label)
+  "回傳從 SOURCE 查詢 OID 的唯讀歷史清單，LABEL 僅供顯示。"
+  (let ((root (traceforge-workbench-root)) (token (traceforge-trust-ui-session))
+        (name (or label "HEAD")))
+    (unless (buffer-live-p traceforge-git-log--buffer) (traceforge-git-log--create))
+    (with-current-buffer traceforge-git-log--buffer
+      (unless (and (equal root traceforge-git-log--root) (eq token traceforge-git-log--token) (equal source traceforge-git-log--source)
+                   (equal oid traceforge-git-log--oid) (equal name traceforge-git-log--label))
+        (traceforge-git-log--stop)
+        (traceforge-git-log--clear)
+        (setq traceforge-git-log--root root traceforge-git-log--token token traceforge-git-log--source source traceforge-git-log--oid oid traceforge-git-log--label name)
+        (force-mode-line-update))
+      (when (and (traceforge-git-log--authorized) (not traceforge-git-log--request))
+        (cond (traceforge-git-log--paused (traceforge-git-log--begin traceforge-git-log--paused))
+              ((not traceforge-git-log--start) (traceforge-git-log--begin 'first)))))
+    traceforge-git-log--buffer))
+
+(provide 'traceforge-git-log)
+;;; traceforge-git-log.el ends here

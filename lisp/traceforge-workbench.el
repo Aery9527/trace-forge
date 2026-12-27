@@ -2060,44 +2060,76 @@
   (and traceforge-workbench--bottom-id
        (cl-every (lambda (pane) (traceforge-workbench--bottom-uses-p (cdr pane))) traceforge-workbench--bottom-panes)))
 
-(defun traceforge-workbench--check-bottom (id main right)
-  "確認 ID 已登記，MAIN 與 RIGHT 只能是各自獨立的專用內容。"
+(define-error 'traceforge-workbench-space "視窗空間不足，請先放大視窗" 'user-error)
+(define-error 'traceforge-workbench-height "視窗高度不足，請先放大視窗" 'traceforge-workbench-space)
+
+(defun traceforge-workbench--check-bottom (id main right below share)
+  "確認 ID、主欄 MAIN、右欄 RIGHT、右下欄 BELOW 及寬度比例 SHARE。"
   (unless (and (traceforge-workbench-editor-window) (assoc id traceforge-workbench--bottom-entries)
                (eq 'global (cdr (assoc id (traceforge-actions-catalog)))))
     (user-error "找不到下方工具 %s" id))
-  (when (eq main right) (user-error "下方窗格需要不同的緩衝區"))
-  (dolist (buffer (if right (list main right) (list main)))
+  (when (and (or below share) (not right)) (user-error "下方工具需要右欄"))
+  (when (and share (not (and (numberp share) (< 0 share 1)))) (user-error "下方工具比例無效"))
+  (when (or (eq main right) (and below (memq below (list main right))))
+    (user-error "下方窗格需要不同的緩衝區"))
+  (dolist (buffer (cons main (delq nil (list right below))))
     (unless (and (traceforge-workbench--panel-p buffer)
                  (not (traceforge-workbench--side-uses-p buffer)))
       (user-error "下方工具需要專用的非檔案緩衝區"))))
 
-(defun traceforge-workbench--new-bottom ()
-  "保留編輯空間，從兩側入口之間的整個主區分出下方工具窗。"
+(defun traceforge-workbench--bottom-height (area)
+  "計算 AREA 的下方工具初始高度，為編輯區保留三行。"
   (traceforge-workbench--measure-notice)
-  (let* ((editor traceforge-workbench--editor)
-         (frame (window-frame editor))
-         (area (window-main-window frame))
-         (lines (* 3 (frame-char-height frame)))
+  (let* ((lines (* 3 (frame-char-height (window-frame area))))
          (height (max (+ (traceforge-workbench--px 42) lines)
                       (round (* 0.35 (window-pixel-height area))))))
-    (when (< (window-body-height editor t) (+ height lines))
-      (user-error "視窗高度不足，請先放大視窗"))
-    (split-window area (- height) 'below t)))
+    (when (< (window-body-height traceforge-workbench--editor t) (+ height lines))
+      (signal 'traceforge-workbench-height nil))
+    height))
 
-(defun traceforge-workbench--bottom-windows (right)
-  "先完成 RIGHT 所需分割，失敗時移除本次建立的空窗格。"
+(defun traceforge-workbench--bottom-size (size share first second)
+  "在 SIZE 內依 SHARE 分配第一窗格，兩邊至少保留 FIRST 及 SECOND 像素。"
+  (when (< size (+ first second))
+    (signal 'traceforge-workbench-space nil))
+  (max first (min (round (* size share)) (- size second))))
+
+(defun traceforge-workbench--bottom-lines (buffer)
+  "計算 BUFFER 預留三行內容及標題所需的標準行數。"
+  (with-current-buffer buffer
+    (+ 3 (if tab-line-format 1 0) (if header-line-format 1 0))))
+
+(defun traceforge-workbench--bottom-windows (id right below share)
+  "為 ID 分配主欄及 RIGHT、BELOW。SHARE 只在建立左右分割或換工具時生效。"
   (let* ((window-combination-limit t)
          (window-resize-pixelwise t)
-         (left (or (caar traceforge-workbench--bottom-panes) (traceforge-workbench--new-bottom)))
-         (second (caadr traceforge-workbench--bottom-panes))
+         (frame (window-frame traceforge-workbench--editor))
+         (area (window-main-window frame))
+         (panes traceforge-workbench--bottom-panes)
+         (left (caar panes)) (top (caadr panes)) (low (car (nth 2 panes)))
+         (height (if left (window-pixel-height left) (traceforge-workbench--bottom-height area)))
+         (same (and top (equal id traceforge-workbench--bottom-id)))
+         (width (if left (+ (window-pixel-width left) (if top (window-pixel-width top) 0))
+                  (window-pixel-width area)))
+         (unit (frame-char-width frame))
+         (target (when (and right (not same))
+                   (if (or below share)
+                       (traceforge-workbench--bottom-size width (or share 0.5) (* 50 unit) (* 24 unit))
+                     (/ width 2))))
+         (upper (when (and below (not low))
+                  (traceforge-workbench--bottom-size
+                   height 0.7 (* (frame-char-height frame) (traceforge-workbench--bottom-lines right))
+                   (* (frame-char-height frame) (traceforge-workbench--bottom-lines below)))))
+         (previous (current-window-configuration frame))
          ready)
     (unwind-protect
         (progn
-          (when (and right (not second))
-            (setq second (split-window left nil 'right t)))
-          (setq ready (if right (list left second) (list left))))
-      (unless (or ready traceforge-workbench--bottom-panes)
-        (delete-window left)))))
+          (unless left (setq left (split-window area (- height) 'below t)))
+          (when (and right (not top)) (setq top (split-window left target 'right t)))
+          (when upper (setq low (split-window top upper 'below t)))
+          (when (and target (/= target (window-pixel-width left)))
+            (window-resize left (- target (window-pixel-width left)) t nil t))
+          (setq ready (cond (below (list left top low)) (right (list left top)) (t (list left)))))
+      (unless ready (set-window-configuration previous)))))
 
 (defun traceforge-workbench--bottom-killed ()
   "下方任一面板消失時一併收合其餘面板。"
@@ -2127,23 +2159,26 @@
     (add-hook 'kill-buffer-hook #'traceforge-workbench--bottom-killed nil t))
   (cons window buffer))
 
-(defun traceforge-workbench-show-bottom (id main &optional right)
-  "在下方顯示 ID 的 MAIN 與選用的 RIGHT，聚焦並回傳主窗格。省略 RIGHT 時使用單欄。"
-  (traceforge-workbench--check-bottom id main right)
+(defun traceforge-workbench-show-bottom (id main &optional right below share)
+  "顯示 ID 的 MAIN 及選用的 RIGHT 與 BELOW，聚焦並回傳主窗格。
+SHARE 為主欄初始寬度比例。BELOW 顯示在 RIGHT 下方。"
+  (traceforge-workbench--check-bottom id main right below share)
   (unless (traceforge-workbench--bottom-valid-p) (traceforge-workbench--release-bottom nil))
-  (let ((windows (traceforge-workbench--bottom-windows right)))
+  (let ((windows (traceforge-workbench--bottom-windows id right below share)))
     (traceforge-workbench--release-bottom windows)
-    (setq traceforge-workbench--bottom-panes (cl-mapcar #'traceforge-workbench--place-bottom windows (list main right))
+    (setq traceforge-workbench--bottom-panes (cl-mapcar #'traceforge-workbench--place-bottom windows (list main right below))
           traceforge-workbench--bottom-id (copy-sequence id))
     (select-window (car windows))))
 
-(defun traceforge-workbench-toggle-bottom (id main &optional right)
+(defun traceforge-workbench-toggle-bottom (id main &optional right below share)
   "切換 ID 對應的工具，回傳主窗格或 nil。
-顯示 MAIN 時若省略 RIGHT 則使用單欄。收合只依工具與焦點判斷，不取用候選內容。"
+顯示 MAIN 時選用 RIGHT、BELOW 和 SHARE。收合只依工具與焦點判斷，不取用候選內容。"
   (if (and (equal id traceforge-workbench--bottom-id) (traceforge-workbench--bottom-valid-p)
            (assq (selected-window) traceforge-workbench--bottom-panes))
       (traceforge-workbench-hide-bottom id)
-    (traceforge-workbench-show-bottom id main right)))
+    (if (or below share)
+        (traceforge-workbench-show-bottom id main right below share)
+      (traceforge-workbench-show-bottom id main right))))
 
 (defun traceforge-workbench-hide-bottom (id)
   "收合 ID 對應的工具，保留其入口。"

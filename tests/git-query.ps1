@@ -13,6 +13,7 @@ param(
     [switch]$LogBranchBenchmark,
     [switch]$InspectorBenchmark,
     [switch]$HistoryDiffBenchmark,
+    [switch]$FileHistoryBenchmark,
     [switch]$PanelBenchmark,
     [switch]$DiffBenchmark,
     [switch]$Submit,
@@ -22,8 +23,8 @@ param(
     [switch]$Compile
 )
 $ErrorActionPreference = 'Stop'
-if (([int]$HistoryDiffBenchmark.IsPresent + [int]$InspectorBenchmark.IsPresent + [int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
-if ($LogBranchBenchmark -or $InspectorBenchmark -or $HistoryDiffBenchmark) { $LogWindowBenchmark = $true }
+if (([int]$FileHistoryBenchmark.IsPresent + [int]$HistoryDiffBenchmark.IsPresent + [int]$InspectorBenchmark.IsPresent + [int]$LogBranchBenchmark.IsPresent + [int]$LogWindowBenchmark.IsPresent + [int]$LogBenchmark.IsPresent + [int]$BranchesBenchmark.IsPresent + [int]$PanelBenchmark.IsPresent + [int]$Benchmark.IsPresent + [int]$DiffBenchmark.IsPresent + [int]$SubmitBenchmark.IsPresent + [int]$AddBenchmark.IsPresent + [int]$MixedBenchmark.IsPresent) -gt 1) { throw '請只指定一種量測' }
+if ($LogBranchBenchmark -or $InspectorBenchmark -or $HistoryDiffBenchmark -or $FileHistoryBenchmark) { $LogWindowBenchmark = $true }
 $bulk = $AddBenchmark -or $MixedBenchmark
 if ($bulk) { $SubmitBenchmark = $true }
 if ($LogWindowBenchmark -or $BranchesBenchmark -or $PanelBenchmark -or $DiffBenchmark -or $SubmitBenchmark) { $Benchmark = $true }
@@ -33,7 +34,7 @@ if ($Benchmark -and $Compile -and !$cachedMix) { throw '只有混合提交量測
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $emacs = "$EmacsHome/bin/emacs.exe"
 $tools = @($Git,$emacs)
-if (!$InspectorBenchmark -and !$HistoryDiffBenchmark) { $tools += $Python }
+if (!$InspectorBenchmark -and !$HistoryDiffBenchmark -and !$FileHistoryBenchmark) { $tools += $Python }
 foreach ($tool in $tools) {
     if (![IO.Path]::IsPathFullyQualified($tool) -or ![IO.File]::Exists($tool)) {
         throw "找不到測試工具 $tool"
@@ -189,6 +190,40 @@ function Write-DiffFixture([switch]$Changed) {
         foreach ($n in 99,9899) { $lines[$n] = $lines[$n].Replace('測試資料','變更資料') }
     }
     [IO.File]::WriteAllText("$repo/edit", ($lines -join "`n") + "`n")
+}
+
+if ($FileHistoryBenchmark) {
+    $repo = New-QueryRepo 'file-bench'
+    $data = [Text.StringBuilder]::new("blob`nmark :1`ndata 1`nx`n")
+    for ($i = 1; $i -le 10000; $i++) {
+        $stamp = 1700000000 + $i
+        $length = $i.ToString().Length
+        $null = $data.Append("commit refs/heads/main`ncommitter TraceForge <test@example.invalid> $stamp +0000`ndata $length`n$i`n")
+        if ($i -eq 1) {
+            $null = $data.Append("M 100644 :1 src/app/lib/sparse`n")
+            for ($j = 0; $j -lt 1000; $j++) {
+                $null = $data.Append(("M 100644 :1 src/app/{0:D2}/{1:D4}.txt`n" -f ($j % 50),$j))
+            }
+        }
+        if ($i -eq 5001) {
+            $null = $data.Append("R src/app/lib/old src/app/lib/frequent`n")
+        } else {
+            $name = if ($i % 10 -ne 1) { 'other' } elseif ($i -lt 5001) { 'old' } else { 'frequent' }
+            $null = $data.Append("M 100644 inline src/app/lib/$name`ndata $length`n$i`n")
+        }
+        $null = $data.Append("`n")
+    }
+    Invoke-LogImport @('fast-import','--quiet','--date-format=raw') $data.ToString()
+    if ((Invoke-QueryGit @('rev-list','--count','HEAD')) -ne '10000') { throw '提交筆數有誤' }
+    $oids = @{}
+    foreach ($n in 1,991,8991,9001,9991,10000) {
+        $oids["step$n"] = Invoke-QueryGit @('rev-parse',"HEAD~$(10000 - $n)")
+    }
+    Initialize-QueryWorkbench
+    [IO.File]::Copy("$root/lisp/benchmark-git-file-history.el","$lib/benchmark-git-file-history.el")
+    Invoke-QueryEmacs @('-l',"$lab/scripts/bootstrap.el",'-l',"$lib/benchmark-git-file-history.el")
+    if (![IO.File]::Exists("$lab/result.log")) { throw '缺少檔案歷史量測結果' }
+    return
 }
 
 if ($HistoryDiffBenchmark) {

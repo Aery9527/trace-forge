@@ -2846,7 +2846,7 @@
                    (when (eq feature 'traceforge-git-log) (push entry calls))
                    (funcall original src feature entry))))
         (tf-git-key "M-9"))
-      (dolist (entry '(traceforge-git-log-open traceforge-git-log-reset traceforge-git-log-refresh-head))
+      (dolist (entry '(traceforge-git-log-open traceforge-git-log-reset traceforge-git-log-refresh-current))
         (should (memq entry calls))))
     (let ((log (current-buffer)) (active (tf-git-tab-face "Log")) (inactive (tf-git-tab-face "Output")) pane)
       (should-not (equal active inactive))

@@ -9,7 +9,7 @@
 (require 'traceforge-git-query)
 (require 'traceforge-editing)
 
-(declare-function traceforge-git-log-open "traceforge-git-log" (source &optional oid label header))
+(declare-function traceforge-git-log-open "traceforge-git-log" (source &optional target header))
 (declare-function traceforge-git-branches-open "traceforge-git-branches" (source))
 (declare-function traceforge-git-message-text "traceforge-git-message" (draft))
 (declare-function traceforge-git-message-clear "traceforge-git-message" (draft))
@@ -968,11 +968,11 @@
   (condition-case err
       (progn
         (traceforge-git-query-authorize traceforge-git--root (traceforge-trust-ui-session))
-        (dolist (entry '(traceforge-git-log-open traceforge-git-log-reset traceforge-git-log-refresh-head))
+        (dolist (entry '(traceforge-git-log-open traceforge-git-log-reset traceforge-git-log-refresh-current))
           (traceforge-git-query-load traceforge-git-directory 'traceforge-git-log entry))
         (setq traceforge-git--reset-log (symbol-function 'traceforge-git-log-reset)
-              traceforge-git--refresh-log (symbol-function 'traceforge-git-log-refresh-head))
-        (traceforge-git-log-open traceforge-git-directory nil nil (traceforge-git--tabs 'log)))
+              traceforge-git--refresh-log (symbol-function 'traceforge-git-log-refresh-current))
+        (traceforge-git-log-open traceforge-git-directory nil (traceforge-git--tabs 'log)))
     (error (traceforge-git--log-error (error-message-string err)))))
 
 (defun traceforge-git--display-tab (tab &optional remember)

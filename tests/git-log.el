@@ -326,6 +326,75 @@
     (tf-log-reply (tf-log-page 20 2))
     (should (string-search "0020" (tf-log-selected)))))
 
+(ert-deftest tf-log-rerun ()
+  "同鍵時優先重新整理，解除或離開時仍可使用全域動作。"
+  (tf-log-case
+    (let ((runs 0) (toggles 0))
+      (unwind-protect
+          (progn
+            (traceforge-actions-register "Rerun" (lambda () (interactive) (cl-incf runs)) '(:keys ("C-<f5>")))
+            (traceforge-actions-register "ActivateVersionControlToolWindow"
+                                         (lambda () (interactive) (cl-incf toggles)) '(:keys ("M-9")))
+            (tf-log-open)
+            (tf-log-wait-start)
+            (tf-log-reply (tf-log-page 1 3))
+            (execute-kbd-macro (kbd "M-9"))
+            (should (= 1 toggles))
+            (execute-kbd-macro (kbd "C-<f5>"))
+            (should (zerop runs))
+            (tf-log-wait-start)
+            (tf-log-reply (tf-log-page 2 3))
+            (traceforge-actions-copy "重查")
+            (traceforge-actions-bind "Refresh" '("C-<f8>"))
+            (execute-kbd-macro (kbd "C-<f5>"))
+            (should (= 1 runs))
+            (traceforge-actions-bind "Rerun" '("C-<f8>"))
+            (execute-kbd-macro (kbd "C-<f8>"))
+            (should (= 1 runs))
+            (tf-log-wait-start)
+            (tf-log-reply (tf-log-page 3 3))
+            (traceforge-actions-bind "Refresh" nil)
+            (execute-kbd-macro (kbd "C-<f8>"))
+            (should (= 2 runs))
+            (traceforge-actions-reset "Rerun")
+            (traceforge-actions-reset "Refresh")
+            (traceforge-actions-mode -1)
+            (traceforge-actions-mode 1)
+            (should (= 1 (cl-count 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists))))
+            (execute-kbd-macro (kbd "C-<f5>"))
+            (should (= 2 runs))
+            (tf-log-wait-start)
+            (tf-log-reply (tf-log-page 4 3))
+            (should (length= calls 4))
+            (switch-to-buffer (get-buffer-create "*scratch*"))
+            (execute-kbd-macro (kbd "C-<f5>"))
+            (should (= 3 runs)))
+        (traceforge-actions-unregister "ActivateVersionControlToolWindow")
+        (traceforge-actions-unregister "Rerun")))))
+
+(ert-deftest tf-log-keys-detach ()
+  "重設、切換模式與另存後移除優先鍵位。"
+  (tf-log-case
+    (traceforge-actions-register "Rerun" #'forward-char '(:keys ("C-<f5>")))
+    (unwind-protect
+        (let ((before (copy-sequence (default-value 'emulation-mode-map-alists)))
+              (hooks (copy-sequence (bound-and-true-p traceforge-actions-mode-hook))))
+          (dolist (action '(reset mode save))
+            (tf-log-open)
+            (should (eq (key-binding (kbd "C-<f5>")) #'traceforge-git-log--refresh))
+            (pcase action
+              ('reset (traceforge-git-log-reset))
+              ('mode (fundamental-mode))
+              ('save (set-visited-file-name (make-temp-name (expand-file-name "tf-log-" temporary-file-directory)) t)))
+            (should (equal before (default-value 'emulation-mode-map-alists)))
+            (should (equal hooks (bound-and-true-p traceforge-actions-mode-hook)))
+            (when (buffer-live-p log-buffer)
+              (with-current-buffer log-buffer
+                (should (eq (key-binding (kbd "C-<f5>")) #'forward-char))
+                (set-buffer-modified-p nil)
+                (kill-buffer)))))
+      (traceforge-actions-unregister "Rerun"))))
+
 (ert-deftest tf-log-keys ()
   (tf-log-case
     (tf-log-open)

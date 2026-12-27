@@ -71,7 +71,7 @@ flowchart TD
 | --- | --- | --- |
 | Run | Shift+F10 | `start` 使用上次成功啟動的檔案與測試選擇，沒有紀錄時取中央編輯區檔案及游標。 |
 | RunClass | Ctrl+Shift+F10 | `current` 只在編輯區使用，執行目前檔案或依游標選取 Go 測試或 unittest。 |
-| Rerun | Ctrl+F5 | `rerun` 在 Find 內交由 Find 處理。其他位置只重跑現有執行分頁，無分頁時不可重跑。 |
+| Rerun | Ctrl+F5 | 使用預設鍵時，Commit 清單與 Git 的 Log 分頁優先執行 Refresh。`rerun` 在 Find 內交由 Find 處理，其餘位置只重跑現有執行分頁，無分頁時不可重跑。 |
 | RerunTests | Alt+Shift+R | `rerun-tests` 只重跑目前的測試分頁，沿用原本的整檔、類別或單項選擇。 |
 | Stop | Ctrl+F2 | `stop` 優先取消 Maven 準備或 Gradle 執行確認，否則停止正在執行的程序，保留輸出。 |
 | ActivateRunToolWindow | Alt+4 | `toggle` 顯示並聚焦，已聚焦則收合。沒有結果時顯示操作提示。 |

@@ -2814,6 +2814,27 @@
   (let ((line (format-mode-line header-line-format)))
     (get-text-property (string-search name line) 'face line)))
 
+(ert-deftest tf-git-log-key-scope ()
+  "分支彈窗關閉後仍可重新整理，停用後恢復全域鍵。"
+  (tf-git
+    (traceforge-actions-register "Rerun" #'forward-char '(:keys ("C-<f5>")))
+    (unwind-protect
+        (let ((before (copy-sequence (default-value 'emulation-mode-map-alists))))
+          (cl-letf (((symbol-function 'traceforge-git-query-busy-p) (lambda () t)))
+            (tf-git-key "M-9")
+            (should-not (eq (key-binding (kbd tf-git-submit-key)) #'traceforge-git--commit))
+            (let ((maps (copy-sequence (default-value 'emulation-mode-map-alists))))
+              (tf-git-key "C-~")
+              (should (eq (selected-frame) traceforge-git-branches--frame))
+              (execute-kbd-macro (kbd "<escape>"))
+              (should (eq (current-buffer) traceforge-git-log--buffer))
+              (should (equal maps (default-value 'emulation-mode-map-alists)))
+              (should (eq (key-binding (kbd "C-<f5>")) #'traceforge-git-log--refresh)))
+            (traceforge-git-mode -1)
+            (should (equal before (default-value 'emulation-mode-map-alists)))
+            (should (eq (key-binding (kbd "C-<f5>")) #'forward-char))))
+      (traceforge-actions-unregister "Rerun"))))
+
 (ert-deftest tf-git-log-tabs ()
   (tf-git-ready
     (should (assoc "Vcs.Show.Log" (traceforge-actions-catalog)))

@@ -694,7 +694,7 @@ pwsh -NoProfile -File .\tests\run-console.ps1 -ToolWindow -Compile
 | --- | --- | --- |
 | Run Current File | Ctrl+Shift+F10 | 執行目前的 Python 腳本、[Python 測試](#執行-python-unittest)、Go 套件、[Go 測試](#執行-go-測試)、純 Java 或已載入的 Maven、Gradle 主類別。也可按右鍵選 Run 'hello'、Run 'go build server' 或 Run 'Main'。 |
 | Run | Shift+F10 | 沿用上次成功啟動的檔案與執行方式。第一次依中央編輯區的檔案與游標判斷。主選單位置為 Run → Run。 |
-| Rerun | Ctrl+F5 | 在 Find 內處理重查，其他位置重跑現有分頁。略過停止舊程序的詢問。Maven 準備成功才停止舊程序。Gradle 取得許可並完成預檢後，先停止舊程序再建置。 |
+| Rerun | Ctrl+F5 | 預設按鍵在 Commit 清單與 Git 的 Log 分頁優先重新整理，在 Find 內重查，編輯區則重跑現有分頁。略過停止舊程序的詢問。Maven 準備成功才停止舊程序。Gradle 取得許可並完成預檢後，先停止舊程序再建置。 |
 | Rerun Tests | Alt+Shift+R | 只重跑目前測試分頁原先選取的單項、類別或整檔。沒有測試分頁時提示原因。 |
 | Stop | Ctrl+F2 | 等待 Gradle 執行確認或準備 Maven 執行時，先取消確認或準備。再按一次才停止舊程序。沒有準備工作時，直接停止程序及其子程序，保留輸出。 |
 | Run Tool Window | Alt+4 | 開啟並聚焦，已聚焦時收合。也可選 View → Tool Windows → Run。 |

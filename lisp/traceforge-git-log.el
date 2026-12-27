@@ -5,6 +5,7 @@
 (require 'traceforge-trust-ui)
 (require 'traceforge-workbench)
 
+(defvar-local traceforge-git-log--maps nil "只在歷史清單優先使用的重新整理鍵位。")
 (defvar traceforge-git-log--buffer nil "歷史清單的專屬緩衝區。")
 (defvar traceforge-git-log--source nil "工作台 Lisp 來源目錄。")
 (defvar traceforge-git-log--root nil "工作台根目錄。")
@@ -253,7 +254,11 @@
         (dolist (key '([mouse-1] [double-mouse-1] [triple-mouse-1]))
           (define-key map key #'traceforge-git-log--click))
         (define-key map [escape] #'traceforge-workbench-focus)
-        (dolist (key keys) (define-key map (kbd key) #'traceforge-git-log--refresh))
+        (setq traceforge-git-log--maps
+              (when keys
+                (let ((refresh (make-sparse-keymap)))
+                  (dolist (key keys) (define-key refresh (kbd key) #'traceforge-git-log--refresh))
+                  (list (cons t refresh)))))
         (setq traceforge-git-log--hint (concat "重新整理" (and keys (concat "  " (mapconcat #'traceforge-actions-key-name keys " / ")))))
         (use-local-map map)
         (traceforge-git-log--status)))))
@@ -262,7 +267,11 @@
   "解除清單監聽和狀態，不遞迴關閉緩衝區。"
   (when (eq (current-buffer) traceforge-git-log--buffer)
     (setq traceforge-git-log--buffer nil)
+    (kill-local-variable 'traceforge-git-log--maps)
+    (setq-default emulation-mode-map-alists
+                  (remq 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists)))
     (traceforge-git-log--stop)
+    (remove-hook 'traceforge-actions-mode-hook #'traceforge-git-log--prioritize)
     (remove-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
     (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
     (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
@@ -283,6 +292,13 @@
       (traceforge-git-log--detach)
       (unless buffer-file-name (kill-buffer (current-buffer))))))
 
+(defun traceforge-git-log--prioritize (&optional opening)
+  "初次開啟 OPENING 或重新啟用鍵位層時，讓歷史清單優先處理重新整理。"
+  (when (or opening traceforge-actions-mode)
+    (setq-default emulation-mode-map-alists
+                  (cons 'traceforge-git-log--maps
+                        (remq 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists))))))
+
 (defun traceforge-git-log--create ()
   "建立唯讀清單並監聽授權及鍵位更新。"
   (setq traceforge-git-log--buffer (generate-new-buffer "*TraceForge Git Log*"))
@@ -298,6 +314,9 @@
     (add-hook 'change-major-mode-hook #'traceforge-git-log--detach nil t)
     (add-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach nil t)
     (add-hook 'window-scroll-functions #'traceforge-git-log--scroll nil t)
+    ;; 全域動作也使用優先鍵位表。只在清單給這個符號局部值，其他緩衝區維持原鍵位。
+    (traceforge-git-log--prioritize t)
+    (add-hook 'traceforge-actions-mode-hook #'traceforge-git-log--prioritize)
     (add-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
     (add-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
     (add-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)

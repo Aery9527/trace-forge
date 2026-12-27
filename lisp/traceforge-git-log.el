@@ -10,7 +10,8 @@
 (defvar traceforge-git-log--source nil "工作台 Lisp 來源目錄。")
 (defvar traceforge-git-log--root nil "工作台根目錄。")
 (defvar traceforge-git-log--token nil "開啟時取得的信任識別。")
-(defvar traceforge-git-log--branch nil "分支的完整引用名，nil 代表 HEAD。")
+(defvar traceforge-git-log--branch nil "選用的分支完整引用名。")
+(defvar traceforge-git-log--file nil "選用的單一檔案相對路徑，與分支互斥。")
 (defvar traceforge-git-log--header nil "呼叫端提供的分頁標頭。")
 (defvar traceforge-git-log--start nil "第一頁使用的完整提交版本。")
 (defvar traceforge-git-log--next nil "下一頁首筆的版本。")
@@ -28,15 +29,26 @@
 
 (defvar traceforge-git-log-selection-hook nil "通知接收者目前所選的版本號，清空時傳入 nil。")
 
-(defun traceforge-git-log-selected-oid ()
-  "回傳目前選取的完整版本號副本，未選取時回傳 nil。"
+(defun traceforge-git-log--selected-row ()
+  "取得反白列，與游標所在位置無關。"
   (when (and (buffer-live-p traceforge-git-log--buffer) (> traceforge-git-log--count 0))
     (with-current-buffer traceforge-git-log--buffer
       (save-restriction
         (widen)
-        (when-let* ((pos (overlay-start traceforge-git-log--selection))
-                    (row (get-text-property pos 'traceforge-git-log-row)))
-          (substring-no-properties (traceforge-git-revision-oid row)))))))
+        (when-let* ((pos (overlay-start traceforge-git-log--selection)))
+          (get-text-property pos 'traceforge-git-log-row))))))
+
+(defun traceforge-git-log-selected-oid ()
+  "回傳目前選取的完整版本號副本，未選取時回傳 nil。"
+  (when-let* ((row (traceforge-git-log--selected-row)))
+    (substring-no-properties (traceforge-git-revision-oid row))))
+
+(defun traceforge-git-log-selected-path ()
+  "回傳反白列當時的檔名副本，無檔案目標或無可用名稱時回傳 nil。"
+  (when-let* ((_ traceforge-git-log--file)
+              (row (traceforge-git-log--selected-row))
+              (path (traceforge-git-revision-path row)))
+    (substring-no-properties path)))
 
 (defvar traceforge-git-log--generation 0 "重入時辨識已過期的選取通知。")
 
@@ -161,7 +173,8 @@
        (let ((selected (traceforge-git-log-selected-oid)))
          (with-current-buffer traceforge-git-log--buffer
            (traceforge-git-log--clear)
-           (setq traceforge-git-log--token nil traceforge-git-log--branch nil traceforge-git-log--notice (error-message-string err))
+           (setq traceforge-git-log--token nil traceforge-git-log--branch nil traceforge-git-log--file nil
+                 traceforge-git-log--notice (error-message-string err))
            (traceforge-git-log--status)
            (traceforge-git-log--title))
          (when selected (traceforge-git-log--notify)))
@@ -192,7 +205,7 @@
   (when (and (eq request traceforge-git-log--request) (traceforge-git-log--authorized))
     (with-current-buffer traceforge-git-log--buffer
       (cond
-       ((and traceforge-git-log--branch (not (get-buffer-window (current-buffer) t)))
+       ((and (or traceforge-git-log--branch traceforge-git-log--file) (not (get-buffer-window (current-buffer) t)))
         (traceforge-git-log--pause request))
        ((and (eq (car request) 'resolve) (not reason))
         (traceforge-git-log--resolved request result))
@@ -201,19 +214,26 @@
 (defun traceforge-git-log--page (request page reason)
   "交付 REQUEST 的 PAGE 或 REASON，接續頁須符合固定起點。"
   (let* ((more (eq (car request) 'more))
+         (selected (traceforge-git-log-selected-oid))
          (rows (and (not reason) page (traceforge-git-page-rows page))))
     (traceforge-git-log--stop)
     (cond
      (reason (setq traceforge-git-log--retry (if more 'more 'first) traceforge-git-log--notice reason))
+     ((and traceforge-git-log--file (not more) page (not rows))
+      (traceforge-git-log--clear)
+      (setq traceforge-git-log--start (traceforge-git-page-start page)
+            traceforge-git-log--notice "此檔案沒有提交歷史"))
      ((or (not rows)
           (and more (not (and (equal traceforge-git-log--start (traceforge-git-page-start page))
                               (equal traceforge-git-log--next (traceforge-git-revision-oid (car rows)))))))
       (setq traceforge-git-log--retry 'first traceforge-git-log--notice "歷史無法接續，請重新整理"))
      (t
-      (setq traceforge-git-log--notice nil traceforge-git-log--retry nil)
+      (setq traceforge-git-log--notice (when (traceforge-git-page-truncated page) "只列最近 1,000 筆")
+            traceforge-git-log--retry nil)
       (traceforge-git-log--render page more)))
     (traceforge-git-log--status)
-    (when (and rows (not more)) (traceforge-git-log--notify))))
+    (when (and (not more) (or rows (and selected (zerop traceforge-git-log--count))))
+      (traceforge-git-log--notify))))
 
 (defun traceforge-git-log--receive (request page reason)
   "保留 REQUEST 的 PAGE 和 REASON，另行排程更新畫面。"
@@ -233,9 +253,10 @@
                              (traceforge-git-log--receive request result reason))))
                (job (if (eq (car request) 'resolve)
                         (traceforge-git-query-branches traceforge-git-log--source callback)
-                      (traceforge-git-query-log traceforge-git-log--source callback
-                                                (if more traceforge-git-log--start (cdr request))
-                                                (and more traceforge-git-log--count)))))
+                      (apply #'traceforge-git-query-log traceforge-git-log--source callback
+                             (if more traceforge-git-log--start (cdr request))
+                             (and more traceforge-git-log--count)
+                             (when traceforge-git-log--file (list traceforge-git-log--file))))))
           (unless delivered
             (if (eq request traceforge-git-log--request) (setq traceforge-git-log--job job)
               (when (traceforge-git-query-active-p job) (traceforge-git-query-cancel job)))))
@@ -250,7 +271,7 @@
   (when (and (eq request traceforge-git-log--request) (traceforge-git-log--authorized))
     (with-current-buffer traceforge-git-log--buffer
       (cond
-       ((and traceforge-git-log--branch (not (get-buffer-window traceforge-git-log--buffer t)))
+       ((and (or traceforge-git-log--branch traceforge-git-log--file) (not (get-buffer-window traceforge-git-log--buffer t)))
         (traceforge-git-log--pause request))
        (traceforge-git-log--job
         (unless (traceforge-git-query-active-p traceforge-git-log--job)
@@ -415,7 +436,8 @@
       (remove-hook 'change-major-mode-hook #'traceforge-git-log--detach t)
       (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach t)
       (delete-overlay traceforge-git-log--selection)
-      (setq traceforge-git-log--root nil traceforge-git-log--token nil traceforge-git-log--source nil traceforge-git-log--branch nil traceforge-git-log--header nil
+      (setq traceforge-git-log--root nil traceforge-git-log--token nil traceforge-git-log--source nil
+            traceforge-git-log--branch nil traceforge-git-log--file nil traceforge-git-log--header nil
             traceforge-git-log--selection nil traceforge-git-log--next nil traceforge-git-log--start nil traceforge-git-log--count 0 traceforge-git-log--footer 1
             traceforge-git-log--notice nil traceforge-git-log--retry nil traceforge-git-log--hint nil)
       (when selected (traceforge-git-log--notify)))))
@@ -471,25 +493,31 @@
         (setq traceforge-git-log--paused 'first)))))
 
 (defun traceforge-git-log--head ()
-  "移除分支篩選，從目前的 HEAD 重新載入。"
+  "移除分支與檔案篩選，從目前的 HEAD 重新載入。"
   (interactive)
-  (when (and traceforge-git-log--branch (traceforge-git-log--authorized))
+  (when (and (or traceforge-git-log--branch traceforge-git-log--file) (traceforge-git-log--authorized))
     (traceforge-git-log-open traceforge-git-log--source 'head traceforge-git-log--header)))
+
+(defun traceforge-git-log--label ()
+  "以字面值顯示目標，提示保留完整名稱。"
+  (let* ((file (and traceforge-git-log--file (traceforge-git-query-display-path traceforge-git-log--file)))
+         (name (or file traceforge-git-log--branch))
+         (text (cond (file (concat "檔案  " file))
+                     (name (substring name (length (if (string-prefix-p "refs/heads/" name)
+                                                       "refs/heads/" "refs/remotes/")))))))
+    (if (not name) "HEAD"
+      (propertize (string-replace "%" "%%" text)
+                  'help-echo (propertize name 'help-echo-inhibit-substitution t)))))
 
 (defun traceforge-git-log--title ()
   "在分頁標頭後顯示目前的查詢目標。"
   (setq-local header-line-format
               (list (or traceforge-git-log--header "  Log    ")
-                    (when traceforge-git-log--branch
+                    (when (or traceforge-git-log--branch traceforge-git-log--file)
                       (propertize "顯示 HEAD    " 'pointer 'hand 'mouse-face 'highlight 'face 'link
                                   'keymap (define-keymap "<header-line> <down-mouse-1>" #'ignore
                                                          "<header-line> <mouse-1>" #'traceforge-git-log--head)))
-                    (if (not traceforge-git-log--branch) "HEAD"
-                      (let ((short (substring traceforge-git-log--branch
-                                              (if (string-prefix-p "refs/heads/" traceforge-git-log--branch)
-                                                  (length "refs/heads/") (length "refs/remotes/")))))
-                        (propertize (replace-regexp-in-string "%" "%%" short t t)
-                                    'help-echo (propertize traceforge-git-log--branch 'help-echo-inhibit-substitution t))))))
+                    (traceforge-git-log--label)))
   (force-mode-line-update))
 
 (defun traceforge-git-log--validate (ref)
@@ -505,24 +533,29 @@
 
 (defun traceforge-git-log-open (source &optional target header)
   "回傳從 SOURCE 查詢的歷史清單，HEADER 是分頁標頭。
-TARGET 可為 head、分支物件或 nil。省略時沿用目前的目標。"
-  (when (and target (not (eq target 'head))) (traceforge-git-log--validate target))
+TARGET 可為 head、分支物件、(file . 相對檔名) 或 nil。省略時沿用目前的目標。"
+  (cond
+   ((eq (car-safe target) 'file)
+    (unless (traceforge-git-query-valid-path-p (cdr target)) (user-error "Git 歷史路徑無效")))
+   ((and target (not (eq target 'head))) (traceforge-git-log--validate target)))
   (let* ((root (traceforge-workbench-root)) (token (traceforge-trust-ui-session))
          (same (and (equal root traceforge-git-log--root) (eq token traceforge-git-log--token)
                     (equal source traceforge-git-log--source)))
          (ref (and (traceforge-git-ref-p target) target))
+         (file (cond ((eq (car-safe target) 'file) (substring-no-properties (cdr target)))
+                     ((and same (not target)) traceforge-git-log--file)))
          (branch (cond (ref (substring-no-properties (traceforge-git-ref-name ref)))
                        ((and same (not target)) traceforge-git-log--branch)))
          (oid (and ref (substring-no-properties (traceforge-git-ref-oid ref))))
          cleared)
     (unless (buffer-live-p traceforge-git-log--buffer) (traceforge-git-log--create))
     (with-current-buffer traceforge-git-log--buffer
-      (unless (and same (equal branch traceforge-git-log--branch))
+      (unless (and same (equal branch traceforge-git-log--branch) (equal file traceforge-git-log--file))
         (setq cleared (traceforge-git-log-selected-oid))
         (traceforge-git-log--stop)
         (traceforge-git-log--clear)
         (setq traceforge-git-log--root root traceforge-git-log--token token
-              traceforge-git-log--source source traceforge-git-log--branch branch))
+              traceforge-git-log--source source traceforge-git-log--branch branch traceforge-git-log--file file))
       (setq traceforge-git-log--header header)
       (traceforge-git-log--title)
       (when (traceforge-git-log--authorized)

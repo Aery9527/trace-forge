@@ -61,6 +61,11 @@
      ((string-suffix-p "/" name) (cons name "目錄"))
      (t (list name)))))
 
+(defun traceforge-git-query-valid-path-p (path)
+  "判定 PATH 是否為符合 Windows 路徑規則的 UTF-8 相對檔名。"
+  (and (stringp path) (not (string-empty-p path))
+       (equal (list path) (traceforge-git-query--path (encode-coding-string path 'utf-8-unix)))))
+
 (defun traceforge-git-query--verify (oid bytes)
   "依完整 OID 核對未經任何轉換的 BYTES。"
   (let* ((algorithm (if (length= oid 40) 'sha1 'sha256))
@@ -1055,9 +1060,7 @@
         (path (traceforge-git-entry-path entry)))
     (when (traceforge-git-entry-limited entry)
       (user-error "%s" (traceforge-git-entry-limited entry)))
-    (unless (and (stringp path) (not (string-empty-p path))
-                 (equal (list path) (traceforge-git-query--path (encode-coding-string path 'utf-8-unix))))
-      (user-error "Git 比較路徑無效"))
+    (unless (traceforge-git-query-valid-path-p path) (user-error "Git 比較路徑無效"))
     (when oid (setf (traceforge-git-job-oid job) (traceforge-git-query--oid oid)))
     (traceforge-git-query-load source 'traceforge-git-patch 'traceforge-git-patch-prepare)
     (traceforge-git-query-load source 'traceforge-git-files 'traceforge-git-files-disk)
@@ -1147,9 +1150,7 @@
   (let ((case-fold-search nil))
     (when oid (setq oid (traceforge-git-query--oid oid))))
   (when path
-    (unless (and (stringp path) (not (string-empty-p path))
-                 (equal (list path) (traceforge-git-query--path (encode-coding-string path 'utf-8-unix))))
-      (user-error "Git 歷史路徑無效"))
+    (unless (traceforge-git-query-valid-path-p path) (user-error "Git 歷史路徑無效"))
     (when (and skip (or (> skip 900) (not (zerop (% skip 100)))))
       (user-error "Git 檔案歷史分頁位置無效"))
     (setq path (substring-no-properties path)))

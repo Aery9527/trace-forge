@@ -31,17 +31,20 @@
   (when (member (traceforge-git-entry-xy row) '("DD" "AU" "UD" "UA" "DU" "AA" "UU"))
     (user-error "請先解決合併衝突 %s" (traceforge-git-entry-path row))))
 
-(defun traceforge-git-content--refresh (before rows)
-  "依最新 ROWS 重建 BEFORE 的勾選，不能只提交仍有效的部分。"
+(defun traceforge-git-content--refresh (before rows &optional stage)
+  "從 ROWS 找出符合 BEFORE 的列，只在 STAGE 時允許未追蹤檔案。"
   (when (zerop (traceforge-git-marks-count before)) (user-error "請先勾選檔案"))
-  (let ((marks (traceforge-git-marks-create)))
+  (let (selected)
     (dolist (row rows)
       (traceforge-git-content--check-conflict row)
-      (traceforge-git-marks-add marks row before))
-    (let ((selected (traceforge-git-marks-selected marks)))
-      (unless (= (traceforge-git-marks-count before) (length selected))
-        (traceforge-git-content--missing before selected))
-      selected)))
+      (when (traceforge-git-marks-retained-p before row)
+        (when (and (not stage) (equal "??" (traceforge-git-entry-xy row)))
+          (user-error "請先加入版本控制 %s" (traceforge-git-entry-path row)))
+        (push row selected)))
+    ;; 相符筆數足夠仍可能重複，由後續完整路徑核對拒絕。
+    (when (< (length selected) (traceforge-git-marks-count before))
+      (traceforge-git-content--missing before selected))
+    (nreverse selected)))
 
 (defun traceforge-git-content--overlap (a b)
   "拒絕同名或互為上下層的 A、B 兩個路徑。"
@@ -107,16 +110,80 @@
              wanted)
     selected))
 
+(defun traceforge-git-content--add-bytes (paths)
+  "將已核對的 PATHS 編碼為只加入本身、排除同名目錄子項的路徑規格。"
+  (encode-coding-string
+   (mapconcat (lambda (path) (concat ":(top,literal)" path "\0:(top,exclude,literal)" path "/\0")) paths "")
+   'utf-8-unix))
+
 (defun traceforge-git-content-add (before rows)
   "重新核對 BEFORE 在 ROWS 中的選取，回傳供 Git 加入的 UTF-8 路徑清單。"
   (save-match-data
     (let* ((case-fold-search nil)
            (selected (traceforge-git-content--match before rows))
            (paths (traceforge-git-content--paths selected rows)))
-      ;; 字面檔名仍可匹配同名目錄下的檔案，須逐一排除其子項。
-      (encode-coding-string
-       (mapconcat (lambda (path) (concat ":(top,literal)" path "\0:(top,exclude,literal)" path "/\0")) paths "")
-       'utf-8-unix))))
+      (traceforge-git-content--add-bytes paths))))
+
+(defun traceforge-git-content-stage (before rows message)
+  "依 BEFORE、ROWS 與 MESSAGE 核對全部勾選，交付未追蹤列和加入資料。"
+  (save-match-data
+    (let* ((case-fold-search nil)
+           (selected (progn (traceforge-git-content--message message)
+                            (traceforge-git-content--refresh before rows t)))
+           (new (seq-filter (lambda (row) (equal "??" (traceforge-git-entry-xy row))) selected)))
+      (unless new (user-error "請先勾選未追蹤檔案"))
+      (traceforge-git-content--paths selected rows)
+      (cons new (traceforge-git-content--add-bytes (mapcar #'traceforge-git-content--untracked new))))))
+
+(defun traceforge-git-content--expected (before)
+  "建立 BEFORE 所有勾選路徑與原名對應的來源列。"
+  (let ((table (make-hash-table :test #'equal :size (traceforge-git-marks-count before))))
+    (dolist (row (traceforge-git-marks-selected before) table)
+      (dolist (path (list (traceforge-git-entry-path row) (traceforge-git-entry-original row)))
+        (when path
+          (when (gethash path table) (user-error "重複勾選 %s" path))
+          (puthash path row table))))))
+
+(defun traceforge-git-content--matches-p (source row deleted)
+  "核對 SOURCE 變成 ROW 時，是否保留原種類或與已勾選的 DELETED 合併。"
+  (let ((kind (traceforge-git-marks-kind row)) (old (traceforge-git-entry-original row)))
+    (if (equal "??" (traceforge-git-entry-xy source))
+        (if old (and (eq kind 'rename) (equal "D." (traceforge-git-entry-xy deleted)))
+          (eq kind 'add))
+      (and (eq kind (traceforge-git-marks-kind source))
+           (equal old (traceforge-git-entry-original source))))))
+
+(defun traceforge-git-content--consume (expected row)
+  "核對 ROW 的每個名稱與種類，從 EXPECTED 取走對應路徑。"
+  (let* ((path (traceforge-git-entry-path row))
+         (old (traceforge-git-entry-original row))
+         (source (gethash path expected))
+         (deleted (and old (gethash old expected))))
+    (unless source (user-error "尚未確認新路徑 %s" path))
+    (when (and old (not deleted)) (user-error "尚未確認原路徑的刪除 %s" old))
+    (when (or (traceforge-git-marks-reason row)
+              (not (equal path (traceforge-git-entry-path source)))
+              (not (traceforge-git-content--matches-p source row deleted)))
+      (user-error "加入後變更不符，請重新確認 %s" path))
+    (remhash path expected)
+    (when old (remhash old expected))))
+
+(defun traceforge-git-content-added (before rows)
+  "從加入後的 ROWS 重建 BEFORE 的提交勾選，不可擴大或縮小路徑範圍。"
+  (let ((expected (traceforge-git-content--expected before))
+        (marks (traceforge-git-marks-create)) selected)
+    (dolist (row rows)
+      (traceforge-git-content--check-conflict row)
+      (when (or (gethash (traceforge-git-entry-path row) expected)
+                (gethash (traceforge-git-entry-original row) expected))
+        (traceforge-git-content--consume expected row)
+        (traceforge-git-marks-add marks row nil)
+        (push row selected)))
+    (maphash (lambda (path _row) (user-error "加入後缺少勾選路徑 %s" path)) expected)
+    (unless selected (user-error "請先勾選檔案"))
+    (traceforge-git-content--paths selected rows)
+    (traceforge-git-marks-toggle marks 'changes)
+    marks))
 
 (defun traceforge-git-content--encode (paths)
   "將 PATHS 轉成逐項指定字面比對、以 NUL 結尾的 UTF-8 路徑規格。"

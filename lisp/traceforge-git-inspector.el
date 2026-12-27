@@ -13,6 +13,8 @@
 (defvar traceforge-git-inspector--toggle nil "切換詳情的互動命令。")
 
 (defvar traceforge-git-inspector--selected nil "呼叫端上次指定的版本。")
+(defvar traceforge-git-inspector--path nil "目前選取的歷史檔名。")
+(defvar traceforge-git-inspector--complete-path nil "完整顯示時指定的歷史檔名。")
 (defvar traceforge-git-inspector--complete nil "已完整顯示的版本。")
 (defvar traceforge-git-inspector--shown nil "畫面內容所屬版本。")
 (defvar traceforge-git-inspector--summary nil "變更總數與比較基準。")
@@ -48,7 +50,7 @@
   "停止共用工作與監聽，不關閉緩衝區。"
   (traceforge-git-inspector--stop)
   (setq traceforge-git-inspector--root nil traceforge-git-inspector--source nil
-        traceforge-git-inspector--token nil traceforge-git-inspector--selected nil)
+        traceforge-git-inspector--token nil traceforge-git-inspector--selected nil traceforge-git-inspector--path nil)
   (unless (or (buffer-live-p traceforge-git-inspector--files) (buffer-live-p traceforge-git-inspector--info))
     (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-inspector-reset))
   (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-inspector--authorized)
@@ -143,7 +145,8 @@
   (setq traceforge-git-inspector--clicked nil
         traceforge-git-inspector--rows [] traceforge-git-inspector--loaded 0
         traceforge-git-inspector--selection nil traceforge-git-inspector--parent nil
-        traceforge-git-inspector--complete nil traceforge-git-inspector--shown oid
+        traceforge-git-inspector--complete nil traceforge-git-inspector--complete-path nil
+        traceforge-git-inspector--shown oid
         traceforge-git-inspector--summary nil)
   (traceforge-git-inspector--replace traceforge-git-inspector--files text)
   (traceforge-git-inspector--replace traceforge-git-inspector--info text)
@@ -170,7 +173,7 @@
         (progn (traceforge-git-query-authorize traceforge-git-inspector--root traceforge-git-inspector--token) t)
       (error
        (traceforge-git-inspector--stop)
-       (setq traceforge-git-inspector--token nil traceforge-git-inspector--selected nil)
+       (setq traceforge-git-inspector--token nil traceforge-git-inspector--selected nil traceforge-git-inspector--path nil)
        (traceforge-git-inspector--notice (error-message-string err))
        nil))))
 
@@ -249,11 +252,16 @@
     (when-let* ((window (get-buffer-window (current-buffer))))
       (set-window-point window (point)))))
 
+(defun traceforge-git-inspector--ready-p ()
+  "完整結果須同時符合目前選取的版本與歷史檔名。"
+  (and traceforge-git-inspector--complete
+       (equal traceforge-git-inspector--selected traceforge-git-inspector--complete)
+       (equal traceforge-git-inspector--path traceforge-git-inspector--complete-path)))
+
 (defun traceforge-git-inspector--check ()
   "拒絕失效、過期及尚未完成的清單，回傳選取索引。"
   (unless (and (traceforge-git-inspector--authorized)
-               traceforge-git-inspector--selection traceforge-git-inspector--complete
-               (equal traceforge-git-inspector--selected traceforge-git-inspector--complete)
+               traceforge-git-inspector--selection (traceforge-git-inspector--ready-p)
                (equal traceforge-git-inspector--shown traceforge-git-inspector--complete))
     (user-error "請先選取已載入的提交變更"))
   (overlay-get traceforge-git-inspector--selection 'index))
@@ -341,19 +349,35 @@
     (cancel-timer traceforge-git-inspector--scroll-timer)
     (setq traceforge-git-inspector--scroll-timer nil)))
 
+(defun traceforge-git-inspector--match (rows path)
+  "找出 ROWS 中唯一符合 PATH 且路徑可辨識的變更。"
+  (when path
+    (let (found)
+      (catch 'duplicate
+        (dolist (item rows)
+          (when (and (not (traceforge-git-change-path-reason item))
+                     (equal (traceforge-git-change-path item) path))
+            (when found (throw 'duplicate nil))
+            (setq found item)))
+        found))))
+
 (defun traceforge-git-inspector--render (data)
   "顯示 DATA。變更查詢失敗時保留詳情，允許同一版本重試。"
-  (let ((reason (traceforge-git-details-changes-error data))
-        (rows (traceforge-git-details-changes data)))
+  (let* ((reason (traceforge-git-details-changes-error data))
+         (rows (traceforge-git-details-changes data))
+         (path (unless reason traceforge-git-inspector--path))
+         (match (traceforge-git-inspector--match rows path)))
     (setq traceforge-git-inspector--shown (traceforge-git-details-oid data)
           traceforge-git-inspector--complete (unless reason traceforge-git-inspector--shown)
+          traceforge-git-inspector--complete-path path
           traceforge-git-inspector--summary
-          (concat (unless reason (format "   %d 個檔案" (length rows)))
+          (concat (when (and path (not match)) "   未列出所查檔案")
+                  (unless reason (format "   %d 個檔案" (length rows)))
                   "   " (traceforge-git-inspector--basis data)))
     (traceforge-git-inspector--replace traceforge-git-inspector--info (traceforge-git-inspector--details data))
     (traceforge-git-inspector--replace traceforge-git-inspector--files (or reason (if rows "" "空提交")))
     (when (and rows (not reason))
-      (setq traceforge-git-inspector--rows (vconcat rows)
+      (setq traceforge-git-inspector--rows (if match (vconcat (list match) (remq match rows)) (vconcat rows))
             traceforge-git-inspector--parent (car (traceforge-git-details-parents data)))
       (traceforge-git-inspector--mark 0))
     (traceforge-git-inspector--title)))
@@ -396,15 +420,16 @@
     (unless (or traceforge-git-inspector--job (traceforge-git-query-busy-p))
       (traceforge-git-inspector--launch request))))
 
-(defun traceforge-git-inspector-select (oid)
-  "開啟後排程顯示 OID，未選取時清空。"
+(defun traceforge-git-inspector-select (oid &optional path)
+  "開啟後排程顯示 OID，優先選取 PATH，未選取版本時清空。"
   (when traceforge-git-inspector--token
-    (unless (equal oid traceforge-git-inspector--selected)
+    (unless (and (equal oid traceforge-git-inspector--selected) (equal path traceforge-git-inspector--path))
       (traceforge-git-inspector--stop)
-      (setq traceforge-git-inspector--selected (copy-sequence oid)))
+      (setq traceforge-git-inspector--selected (copy-sequence oid)
+            traceforge-git-inspector--path (and oid path (substring-no-properties path))))
     (cond
      ((not oid) (traceforge-git-inspector--notice ""))
-     ((equal oid traceforge-git-inspector--complete) (traceforge-git-inspector--title))
+     ((traceforge-git-inspector--ready-p) (traceforge-git-inspector--title))
      ((not (traceforge-git-inspector--visible)) (traceforge-git-inspector-hide))
      ((not traceforge-git-inspector--request)
       (traceforge-git-inspector--title t)

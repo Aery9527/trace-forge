@@ -212,7 +212,7 @@
 
 (cl-defstruct traceforge-git-change
   "提交中的檔案變更。路徑限制與內容比較限制分開判斷。"
-  status path old mode old-mode oid old-oid limited reason)
+  status path old mode old-mode oid old-oid limited reason path-reason)
 
 (cl-defstruct traceforge-git-page
   "固定的歷史起點、本頁提交、下一頁首筆版本與是否已達檔案歷史上限。"
@@ -699,7 +699,7 @@
          :old-mode (unless added before) :old-oid (unless added left)
          :mode (unless deleted after) :oid (unless deleted right)
          :limited (or (/= (aref before 1) ?0) (/= (aref after 1) ?0))
-         :reason (or (cdr path) (cdr original)))))))
+         :reason (or (cdr path) (cdr original)) :path-reason (cdr path))))))
 
 (defun traceforge-git-query--changes-batch (scan width)
   "依物件寬度 WIDTH 解析 SCAN 的一批變更，只在完成時還原順序。"

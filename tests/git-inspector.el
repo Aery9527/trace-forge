@@ -451,6 +451,109 @@
   "取得選取列的原始項目。"
   (nth 2 (traceforge-git-inspector-selection)))
 
+(defmacro tf-ins-file (path)
+  "要求提交 A 的 PATH 並等候查詢。"
+  `(progn (traceforge-git-inspector-select tf-ins-a ,path)
+          (tf-ins-wait (lambda () (functionp active)))))
+
+(ert-deftest tf-ins-file-first ()
+  (tf-ins-case
+    (tf-ins-open)
+    (let* ((data (tf-ins-data tf-ins-a 420)) (rows (traceforge-git-details-changes data))
+           (wanted (nth 398 rows)) (name (copy-sequence "舊檔.txt")))
+      (setf (traceforge-git-change-path wanted) "舊檔.txt")
+      (tf-ins-file name)
+      (aset name 3 ?s)
+      (tf-ins-reply data)
+      (should (eq home (selected-window)))
+      (should (eq (tf-ins-current) wanted))
+      (should (eq (nth 398 rows) wanted))
+      (should (string-prefix-p "  A  舊檔.txt\n" (tf-ins-text files)))
+      (should (string-search "420 個檔案" (tf-ins-header files)))
+      (should-not (string-search "未列出" (tf-ins-header files)))
+      (should (= 200 traceforge-git-inspector--loaded))
+      (should (cl-every #'eq (cdr (append traceforge-git-inspector--rows nil)) (remq wanted rows)))
+      (should (eq (nth 2 (traceforge-git-inspector-adjacent wanted 1)) (car rows))))))
+
+(ert-deftest tf-ins-file-switch ()
+  (tf-ins-case
+    (tf-ins-open)
+    (let* ((data (tf-ins-data tf-ins-a 3)) (rows (traceforge-git-details-changes data)))
+      (tf-ins-file "檔案0002.txt")
+      (tf-ins-reply data)
+      (should (eq (tf-ins-current) (nth 1 rows)))
+      (traceforge-git-inspector-select tf-ins-a "檔案0003.txt")
+      (should-error (tf-ins-current) :type 'user-error)
+      (tf-ins-wait (lambda () (functionp active)))
+      (tf-ins-reply data)
+      (should (eq (tf-ins-current) (nth 2 rows)))
+      (traceforge-git-inspector-adjacent (tf-ins-current) 1)
+      (traceforge-git-inspector-hide)
+      (tf-ins-open)
+      (traceforge-git-inspector-select tf-ins-a "檔案0003.txt")
+      (should (eq (tf-ins-current) (car rows)))
+      (should-not traceforge-git-inspector--request)
+      (should (length= calls 2))
+      (tf-ins-start tf-ins-a)
+      (tf-ins-reply data)
+      (should (eq (tf-ins-current) (car rows)))
+      (should (length= calls 3)))))
+
+(ert-deftest tf-ins-file-late ()
+  (tf-ins-case
+    (tf-ins-open)
+    (tf-ins-file "檔案0001.txt")
+    (let ((old active))
+      (tf-ins-file "檔案0002.txt")
+      (should (memq old cancelled))
+      (funcall old (tf-ins-data tf-ins-a) nil)
+      (tf-ins-reply (tf-ins-data tf-ins-a 2))
+      (should (equal (traceforge-git-change-path (tf-ins-current)) "檔案0002.txt"))
+      (setq allowed nil)
+      (run-hooks 'traceforge-trust-ui-session-hook)
+      (should-error (tf-ins-current) :type 'user-error)
+      (should-not traceforge-git-inspector--path)
+      (should-not traceforge-git-inspector--complete-path))))
+
+(ert-deftest tf-ins-file-rename ()
+  (dolist (name '("aux_impl.c" "�"))
+    (tf-ins-case
+      (tf-ins-open)
+      (let* ((data (tf-ins-data tf-ins-a 3))
+             (rows (traceforge-git-details-changes data))
+             (target (nth 2 rows)))
+        (setf (traceforge-git-change-status target) "R"
+              (traceforge-git-change-old target) "aux.c"
+              (traceforge-git-change-path target) name
+              (traceforge-git-change-reason target) "不支援此 Windows 路徑")
+        (when (equal name "�")
+          (setf (traceforge-git-change-path (nth 1 rows)) "�"
+                (traceforge-git-change-reason (nth 1 rows)) "檔名不是 UTF-8"
+                (traceforge-git-change-path-reason (nth 1 rows)) "檔名不是 UTF-8"))
+        (tf-ins-file name)
+        (tf-ins-reply data)
+        (should (eq target (tf-ins-current)))
+        (should-not (string-search "未列出" (tf-ins-header files)))))))
+
+(ert-deftest tf-ins-file-missing ()
+  (dolist (kind '(missing duplicate restricted empty))
+    (tf-ins-case
+      (tf-ins-open)
+      (let* ((data (tf-ins-data tf-ins-a (if (eq kind 'empty) 0 3)))
+             (rows (traceforge-git-details-changes data)))
+        (pcase kind
+          ('missing (setf (traceforge-git-change-path (nth 1 rows)) "檔案0002.TXT"))
+          ('duplicate (setf (traceforge-git-change-path (nth 2 rows)) "檔案0002.txt"))
+          ('restricted (setf (traceforge-git-change-reason (nth 1 rows)) "檔名不是 UTF-8"
+                             (traceforge-git-change-path-reason (nth 1 rows)) "檔名不是 UTF-8")))
+        (tf-ins-file "檔案0002.txt")
+        (tf-ins-reply data)
+        (should (string-search "未列出所查檔案" (tf-ins-header files)))
+        (should (equal (vconcat rows) traceforge-git-inspector--rows))
+        (if rows (should (eq (tf-ins-current) (car rows)))
+          (should (equal (tf-ins-text files) "空提交"))
+          (should-error (tf-ins-current) :type 'user-error))))))
+
 (ert-deftest tf-ins-select-keys ()
   (tf-ins-rows 401
     (should (eq (selected-window) home))

@@ -87,6 +87,8 @@
                            ":100644 100644 " tf-gq-empty " " tf-gqc-id " M\0" (unibyte-string 254 0))))))
       (should (length= rows 4))
       (should (seq-every-p #'traceforge-git-change-reason rows))
+      (should-not (traceforge-git-change-path-reason (car rows)))
+      (should (seq-every-p #'traceforge-git-change-path-reason (cdr rows)))
       (should-not (seq-some #'traceforge-git-change-limited rows))
       (should (equal (mapcar #'traceforge-git-change-path rows) '("ok" "y\nz" "�" "�")))
       (should (equal (traceforge-git-change-oid (nth 2 rows)) tf-gq-empty))

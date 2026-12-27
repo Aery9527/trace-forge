@@ -147,6 +147,47 @@
     (traceforge-actions-reset "CheckinProject")
     (should (equal (traceforge-actions-keys tf-action-git) '("M-9")))))
 
+(defconst tf-action-branches "Git.Branches")
+
+(ert-deftest tf-actions-git-branches-name ()
+  (tf-with-actions
+    (traceforge-actions-register tf-action-branches #'forward-char '(:keys ("C-~")))
+    (should (equal (traceforge-actions-name tf-action-branches) "Branches…"))
+    (should (equal (traceforge-actions-keys tf-action-branches) '("C-~")))
+    (should (equal (traceforge-actions-find "C-~") (list tf-action-branches)))
+    (should (eq (key-binding (kbd "C-~")) #'forward-char))))
+
+(ert-deftest tf-actions-git-branches-label ()
+  (should (equal (traceforge-actions-key-name "C-~") "Ctrl+Shift+`"))
+  (should (equal (traceforge-actions-key-name "C-k C-~") "Ctrl+K, Ctrl+Shift+`")))
+
+(ert-deftest tf-actions-git-branches-other ()
+  (should (equal (mapcar #'traceforge-actions-key-name '("~" "M-~" "C-M-~" "C-`"))
+                 '("~" "Alt+~" "Ctrl+Alt+~" "Ctrl+`"))))
+
+(ert-deftest tf-actions-git-branches-override ()
+  (dolist (key '("C-~" "C-~ C-d"))
+    (tf-with-actions
+      (traceforge-actions-register "Prev" #'backward-char nil)
+      (traceforge-actions-register tf-action-branches #'forward-char '(:keys ("C-~")))
+      (let ((state (vector "舊方案" (vector (vector "舊方案" (vector (vector "Prev" key)) [])))))
+        (traceforge-actions-restore state)
+        (should (equal state (traceforge-actions-snapshot))))
+      (should (eq (key-binding (kbd key)) #'backward-char))
+      (should-not (traceforge-actions-keys tf-action-branches))
+      (traceforge-actions-bind tf-action-branches '("C-j"))
+      (should-error (traceforge-actions-bind tf-action-branches '("C-~")) :type 'user-error)
+      (should (eq (key-binding (kbd "C-j")) #'forward-char))
+      (traceforge-actions-bind tf-action-branches nil)
+      (traceforge-actions-bind "Prev" nil)
+      (should-not (traceforge-actions-keys tf-action-branches))
+      (traceforge-actions-reset tf-action-branches)
+      (should (eq (key-binding (kbd "C-~")) #'forward-char))
+      (traceforge-actions-reset "Prev")
+      (should-not (traceforge-actions-keys tf-action-branches))
+      (traceforge-actions-unregister "Prev")
+      (should (equal (traceforge-actions-find "C-~") (list tf-action-branches))))))
+
 (defconst tf-action-add "ChangesView.AddUnversioned")
 
 (ert-deftest tf-actions-git-add-occupied ()

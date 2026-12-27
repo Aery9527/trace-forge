@@ -71,6 +71,7 @@
     ("CheckinProject" . "Commit…")
     ("ActivateVersionControlToolWindow" . "Git")
     ("ChangesView.AddUnversioned" . "Add to VCS")
+    ("Git.Branches" . "Branches…")
     ("ActivateProblemsViewToolWindow" . "Problems")
     ("ActivateTerminalToolWindow" . "Terminal")
     ("ActivateRunToolWindow" . "Run Tool Window")
@@ -139,6 +140,8 @@
 
 (defun traceforge-actions--key-text (stroke)
   "將單次 STROKE 換成 Windows 快捷鍵標籤。"
+  ;; Windows 將 Ctrl+Shift+反引號送成 C-~，這裡只換顯示文字。
+  (when (equal stroke "C-~") (setq stroke "C-S-`"))
   (let ((modifiers "") (input stroke) (shift "Shift+"))
     (dolist (pair `(("C-" . "Ctrl+") ("M-" . "Alt+") ("S-" . ,shift)))
       (when (string-prefix-p (car pair) stroke)
@@ -213,7 +216,7 @@
           (append traceforge-actions--builtins traceforge-actions--copies)))
 
 (defconst traceforge-actions--yielding
-  '("CheckinProject" "ActivateVersionControlToolWindow" "ChangesView.AddUnversioned")
+  '("CheckinProject" "ActivateVersionControlToolWindow" "ChangesView.AddUnversioned" "Git.Branches")
   "個人方案和外掛已有的同鍵或前綴可優先於這些動作的預設鍵。")
 
 (defun traceforge-actions--override (id scheme)

@@ -55,9 +55,11 @@ Windows 關窗鍵隨快捷鍵層啟停，不修改 Emacs 全域鍵位表，也�
 
 ## 版本控制預設鍵的相容規則
 
-`CheckinProject` 顯示為 Commit…，`ActivateVersionControlToolWindow` 顯示為 Git，`ChangesView.AddUnversioned` 顯示為 Add to VCS。登記時若提供 Ctrl+K、Alt+9 或 Ctrl+Alt+A 等預設鍵，在每個方案中先依其他已登記動作的實際按鍵決定哪些預設鍵仍可用。按鍵以事件序列比較。每次重建鍵位表時，同一鍵位字串只解析一次，完成後不保留這份對照表。若與同情境或全域的其他動作同鍵，或與任何情境的動作互為嚴格前綴，僅讓出有衝突的預設鍵。例如 Commit 的 Add to VCS 會讓出其他全域動作使用的 Ctrl+Alt+A。編輯區或差異檢視使用相同完整鍵時，仍可分情境共存。尚未登記的動作不占鍵。對方改鍵或解除登記後重新判定。
+`CheckinProject` 顯示為 Commit…，`ActivateVersionControlToolWindow` 顯示為 Git，`ChangesView.AddUnversioned` 顯示為 Add to VCS，`Git.Branches` 顯示為 Branches…。登記時若提供 Ctrl+K、Alt+9、Ctrl+Alt+A 或 Ctrl+Shift+反引號等預設鍵，在每個方案中先依其他已登記動作的實際按鍵決定哪些預設鍵仍可用。按鍵以事件序列比較。每次重建鍵位表時，同一鍵位字串只解析一次，完成後不保留這份對照表。若與同情境或全域的其他動作同鍵，或與任何情境的動作互為嚴格前綴，僅讓出有衝突的預設鍵。例如 Commit 的 Add to VCS 會讓出其他全域動作使用的 Ctrl+Alt+A。編輯區或差異檢視使用相同完整鍵時，仍可分情境共存。尚未登記的動作不占鍵。對方改鍵或解除登記後重新判定。
 
 例如 Ctrl+K 接 Ctrl+D 已占用 Ctrl+K 前綴，Commit… 的 Ctrl+K 就不列入反查與 Settings。目前情境可用該連續鍵時，Ctrl+K 等候下一鍵。只有其他情境使用這個前綴時，Ctrl+K 不執行命令，避免觸發 Emacs 刪除至行尾。若是另一個全域動作獨占 Ctrl+K，就執行該動作。
+
+在本機 Windows 鍵盤配置，Ctrl+Shift+反引號送到 Emacs 時是 `C-~`。這個按鍵在動作搜尋與設定顯示為 Ctrl+Shift+反引號，末尾使用反引號字元。方案仍以 `C-~` 辨識與儲存。單獨輸入 `~` 及 `M-~`、`C-M-~` 等其他組合維持原顯示，不推測實體按鍵。
 
 例如全域動作已使用 Alt+9，還原個人方案時仍由該動作使用。編輯區動作若使用 Alt+9 接 Ctrl+P，也會使 Git 讓出預設鍵。
 

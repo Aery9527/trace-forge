@@ -19,7 +19,12 @@
 (defvar traceforge-git-inspector--job nil "本檢視提出的查詢。")
 (defvar traceforge-git-inspector--timer nil "延遲、輪詢或交付計時器。")
 
-(defvar traceforge-git-inspector--remaining nil "尚未顯示的變更。")
+(defvar traceforge-git-inspector--open nil "開啟所選變更的命令。")
+(defvar traceforge-git-inspector--parent nil "比較基準的版本，初始提交為 nil。")
+(defvar traceforge-git-inspector--rows [] "完整清單，保留每筆變更物件的身分。")
+(defvar traceforge-git-inspector--loaded 0 "已顯示的變更筆數。")
+(defvar traceforge-git-inspector--clicked nil "同一清單內第一擊的變更物件。")
+(defvar traceforge-git-inspector--selection nil "選取列的反白標記與索引。")
 (defvar traceforge-git-inspector--scroll-timer nil "重畫後判斷是否追加的計時器。")
 
 (defun traceforge-git-inspector--headers (title &optional summary)
@@ -59,6 +64,7 @@
     (remove-hook 'change-major-mode-hook #'traceforge-git-inspector--detach t)
     (remove-hook 'window-scroll-functions #'traceforge-git-inspector--scroll t)
     (kill-local-variable 'header-line-format)
+    (kill-local-variable 'cursor-type)
     (use-local-map nil)
     (traceforge-git-inspector--unwatch)
     (traceforge-git-inspector--notice "提交檢視已關閉，請重新開啟 Git Log")))
@@ -69,15 +75,18 @@
     (special-mode)
     (buffer-disable-undo)
     (setq-local truncate-lines truncate truncate-partial-width-windows nil bidi-paragraph-direction 'left-to-right)
-    (when truncate (add-hook 'window-scroll-functions #'traceforge-git-inspector--scroll nil t))
     (use-local-map (define-keymap "<escape>" #'traceforge-workbench-focus))
+    (when truncate
+      (setq-local cursor-type nil)
+      (traceforge-git-inspector--keys)
+      (add-hook 'window-scroll-functions #'traceforge-git-inspector--scroll nil t))
     (add-hook 'kill-buffer-hook #'traceforge-git-inspector--detach nil t)
     (add-hook 'after-set-visited-file-name-hook #'traceforge-git-inspector--detach nil t)
     (add-hook 'change-major-mode-hook #'traceforge-git-inspector--detach nil t)
     (current-buffer)))
 
-(defun traceforge-git-inspector-open (source toggle)
-  "為 SOURCE 準備變更與詳情緩衝區，TOGGLE 用來切換詳情。"
+(defun traceforge-git-inspector-open (source toggle &optional open)
+  "為 SOURCE 準備變更與詳情緩衝區，TOGGLE 用來切換詳情，OPEN 開啟變更。"
   (let ((root (traceforge-workbench-root)) (token (traceforge-trust-ui-session)))
     (unless (and (equal root traceforge-git-inspector--root) (eq token traceforge-git-inspector--token)
                  (equal source traceforge-git-inspector--source))
@@ -94,7 +103,8 @@
     (unless (buffer-live-p traceforge-git-inspector--info)
       (setq traceforge-git-inspector--info (traceforge-git-inspector--create "*TraceForge Git Details*" nil)))
     (setq traceforge-git-inspector--root root traceforge-git-inspector--source source
-          traceforge-git-inspector--token token traceforge-git-inspector--toggle toggle)
+          traceforge-git-inspector--token token traceforge-git-inspector--toggle toggle
+          traceforge-git-inspector--open open)
     (add-hook 'traceforge-trust-changed-hook #'traceforge-git-inspector--authorized)
     (add-hook 'traceforge-trust-ui-session-hook #'traceforge-git-inspector--authorized)
     (add-hook 'traceforge-workbench-stop-hook #'traceforge-git-inspector-reset)
@@ -125,7 +135,11 @@
 (defun traceforge-git-inspector--notice (text &optional oid)
   "清空兩窗並顯示 TEXT。OID 是對應的版本。"
   (traceforge-git-inspector--cancel-scroll)
-  (setq traceforge-git-inspector--remaining nil traceforge-git-inspector--complete nil traceforge-git-inspector--shown oid
+  (when traceforge-git-inspector--selection (delete-overlay traceforge-git-inspector--selection))
+  (setq traceforge-git-inspector--clicked nil
+        traceforge-git-inspector--rows [] traceforge-git-inspector--loaded 0
+        traceforge-git-inspector--selection nil traceforge-git-inspector--parent nil
+        traceforge-git-inspector--complete nil traceforge-git-inspector--shown oid
         traceforge-git-inspector--summary nil)
   (traceforge-git-inspector--replace traceforge-git-inspector--files text)
   (traceforge-git-inspector--replace traceforge-git-inspector--info text)
@@ -190,11 +204,6 @@
      ((traceforge-git-details-changes-error data) "無法確認比較基準")
      (t "初始提交，與空樹比較"))))
 
-(defun traceforge-git-inspector--path (name)
-  "以單行顯示 NAME，不讓控制字元影響後續欄位。"
-  (replace-regexp-in-string
-   (rx (in "\0-\37\177-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f")) "�" name t t))
-
 (defun traceforge-git-inspector--insert (item)
   "插入一筆變更 ITEM，標示路徑和內容限制。"
   (let* ((old (traceforge-git-change-old item))
@@ -202,8 +211,8 @@
          (modes (list before after)) (reason (traceforge-git-change-reason item))
          (status (traceforge-git-change-status item)))
     (insert "  " (propertize status 'face (pcase status ("A" 'success) ("D" 'error) (_ 'font-lock-keyword-face)))
-            "  " (traceforge-git-inspector--path (traceforge-git-change-path item)))
-    (when old (insert "  ← " (traceforge-git-inspector--path old)))
+            "  " (traceforge-git-query-display-path (traceforge-git-change-path item)))
+    (when old (insert "  ← " (traceforge-git-query-display-path old)))
     (when (and before after (not (equal before after))) (insert "  " before " → " after))
     (when (member "120000" modes) (insert "  符號連結"))
     (when (member "160000" modes) (insert "  子模組"))
@@ -216,14 +225,100 @@
     (let ((inhibit-read-only t))
       (save-excursion
         (goto-char (point-max))
-        (cl-loop repeat 200 while traceforge-git-inspector--remaining
-                 do (traceforge-git-inspector--insert (pop traceforge-git-inspector--remaining))))
+        (cl-loop repeat 200 while (< traceforge-git-inspector--loaded (length traceforge-git-inspector--rows))
+                 do (traceforge-git-inspector--insert (aref traceforge-git-inspector--rows traceforge-git-inspector--loaded))
+                 (cl-incf traceforge-git-inspector--loaded)))
       (set-buffer-modified-p nil))))
+
+(defun traceforge-git-inspector--mark (index)
+  "將第 INDEX 筆變更標為選取。必要時追加內容，不切換焦點。"
+  (with-current-buffer traceforge-git-inspector--files
+    (while (>= index traceforge-git-inspector--loaded)
+      (traceforge-git-inspector--append))
+    (goto-char (point-min))
+    (forward-line index)
+    (unless traceforge-git-inspector--selection
+      (setq traceforge-git-inspector--selection (make-overlay (point) (point)))
+      (overlay-put traceforge-git-inspector--selection 'face '(:inherit highlight :extend t)))
+    (overlay-put traceforge-git-inspector--selection 'index index)
+    (move-overlay traceforge-git-inspector--selection (point) (1+ (line-end-position)))
+    (when-let* ((window (get-buffer-window (current-buffer))))
+      (set-window-point window (point)))))
+
+(defun traceforge-git-inspector--check ()
+  "拒絕失效、過期及尚未完成的清單，回傳選取索引。"
+  (unless (and (traceforge-git-inspector--authorized)
+               traceforge-git-inspector--selection traceforge-git-inspector--complete
+               (equal traceforge-git-inspector--selected traceforge-git-inspector--complete)
+               (equal traceforge-git-inspector--shown traceforge-git-inspector--complete))
+    (user-error "請先選取已載入的提交變更"))
+  (overlay-get traceforge-git-inspector--selection 'index))
+
+(defun traceforge-git-inspector-selection ()
+  "回傳目前版本、第一父版本和選取的變更物件。"
+  (let ((index (traceforge-git-inspector--check)))
+    (list traceforge-git-inspector--complete traceforge-git-inspector--parent
+          (aref traceforge-git-inspector--rows index))))
+
+(defun traceforge-git-inspector-adjacent (item step)
+  "從 ITEM 往 STEP 方向選取相鄰可比較的項目，回傳新選取。"
+  (traceforge-git-inspector--check)
+  (unless (memq step '(-1 1)) (user-error "換檔方向無效"))
+  (let* ((rows traceforge-git-inspector--rows) (index (seq-position rows item #'eq)))
+    (unless index (user-error "提交選取已改變"))
+    (cl-loop for i = (+ index step) then (+ i step)
+             while (and (>= i 0) (< i (length rows)))
+             unless (traceforge-git-change-limited (aref rows i))
+             return (progn (traceforge-git-inspector--mark i) (traceforge-git-inspector-selection))
+             finally (user-error "已無其他可比較的檔案"))))
+
+(defun traceforge-git-inspector--move (where)
+  "依 WHERE 在變更清單中逐列或逐頁選取。"
+  (let* ((index (traceforge-git-inspector--check))
+         (page (max 1 (1- (window-body-height))))
+         (next (pcase where
+                 ('first 0)
+                 ('last (1- traceforge-git-inspector--loaded))
+                 ('prior (- index page))
+                 ('next (+ index page))
+                 (_ (+ index where)))))
+    (traceforge-git-inspector--mark (max 0 (min next (1- (length traceforge-git-inspector--rows)))))))
+
+(defun traceforge-git-inspector--click (event)
+  "選取 EVENT 指向的變更，雙擊時呼叫開啟命令。"
+  (interactive "e")
+  (let* ((at (event-end event)) (window (posn-window at)) (pos (posn-point at)))
+    (when (and (window-live-p window) (eq (window-buffer window) traceforge-git-inspector--files))
+      (select-window window)
+      (let ((first traceforge-git-inspector--clicked) (kind (car (event-modifiers (car event)))))
+        (setq traceforge-git-inspector--clicked nil)
+        (when (and (integerp pos) (< pos (point-max)) traceforge-git-inspector--selection)
+          (traceforge-git-inspector--check)
+          (let* ((index (1- (line-number-at-pos pos))) (row (aref traceforge-git-inspector--rows index))
+                 (origin (point)) (partial (cddr (pos-visible-in-window-p pos window t))))
+            (traceforge-git-inspector--mark index)
+            ;; 保留部分可見列的原捲動位置，避免第二擊落在其他檔案。
+            (when partial (goto-char origin))
+            (when (eq kind 'click) (setq traceforge-git-inspector--clicked row))
+            (when (and (eq kind 'double) (eq first row) traceforge-git-inspector--open)
+              (call-interactively traceforge-git-inspector--open))))))))
+
+(defun traceforge-git-inspector--keys ()
+  "在變更清單加入選列與開啟操作。"
+  (let ((map (current-local-map)))
+    (pcase-dolist (`(,key . ,where) '(([up] . -1) ([down] . 1) ([prior] . prior)
+                                      ([next] . next) ([home] . first) ([end] . last)))
+      (define-key map key (lambda () (interactive) (traceforge-git-inspector--move where))))
+    (define-key map [down-mouse-1] #'ignore)
+    (define-key map [drag-mouse-1] #'ignore)
+    (dolist (key '([mouse-1] [double-mouse-1] [triple-mouse-1]))
+      (define-key map key #'traceforge-git-inspector--click))))
 
 (defun traceforge-git-inspector--tail (window)
   "確認 WINDOW 顯示變更末尾後再追加。"
   (setq traceforge-git-inspector--scroll-timer nil)
-  (when (and traceforge-git-inspector--remaining (window-live-p window)
+  (when (and (< traceforge-git-inspector--loaded (length traceforge-git-inspector--rows))
+             (window-live-p window)
              (eq (window-buffer window) traceforge-git-inspector--files)
              (traceforge-git-inspector--authorized))
     (with-current-buffer traceforge-git-inspector--files
@@ -232,7 +327,8 @@
 
 (defun traceforge-git-inspector--scroll (window &optional _start)
   "在 WINDOW 捲動後排程檢查，不在重畫時修改內容。"
-  (when (and traceforge-git-inspector--remaining (not traceforge-git-inspector--scroll-timer))
+  (when (and (< traceforge-git-inspector--loaded (length traceforge-git-inspector--rows))
+             (not traceforge-git-inspector--scroll-timer))
     (setq traceforge-git-inspector--scroll-timer (run-at-time 0 nil #'traceforge-git-inspector--tail window))))
 
 (defun traceforge-git-inspector--cancel-scroll ()
@@ -252,8 +348,10 @@
                   "   " (traceforge-git-inspector--basis data)))
     (traceforge-git-inspector--replace traceforge-git-inspector--info (traceforge-git-inspector--details data))
     (traceforge-git-inspector--replace traceforge-git-inspector--files (or reason (if rows "" "空提交")))
-    (setq traceforge-git-inspector--remaining (unless reason rows))
-    (when traceforge-git-inspector--remaining (traceforge-git-inspector--append))
+    (when (and rows (not reason))
+      (setq traceforge-git-inspector--rows (vconcat rows)
+            traceforge-git-inspector--parent (car (traceforge-git-details-parents data)))
+      (traceforge-git-inspector--mark 0))
     (traceforge-git-inspector--title)))
 
 (defun traceforge-git-inspector--deliver (request data reason)
@@ -319,7 +417,7 @@
   "清理工作與緩衝區。"
   (let ((buffers (list traceforge-git-inspector--files traceforge-git-inspector--info)))
     (setq traceforge-git-inspector--files nil traceforge-git-inspector--info nil
-          traceforge-git-inspector--toggle nil)
+          traceforge-git-inspector--toggle nil traceforge-git-inspector--open nil)
     (traceforge-git-inspector--unwatch)
     (traceforge-git-inspector--notice "")
     (dolist (buf buffers)

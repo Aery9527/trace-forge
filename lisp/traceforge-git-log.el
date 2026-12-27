@@ -26,6 +26,33 @@
 (defvar traceforge-git-log--notice nil "載入狀態或失敗原因。")
 (defvar traceforge-git-log--hint nil "目前重新整理的鍵位提示。")
 
+(defvar traceforge-git-log-selection-hook nil "通知接收者目前所選的版本號，清空時傳入 nil。")
+
+(defun traceforge-git-log-selected-oid ()
+  "回傳目前選取的完整版本號副本，未選取時回傳 nil。"
+  (when (and (buffer-live-p traceforge-git-log--buffer) (> traceforge-git-log--count 0))
+    (with-current-buffer traceforge-git-log--buffer
+      (save-restriction
+        (widen)
+        (when-let* ((pos (overlay-start traceforge-git-log--selection))
+                    (row (get-text-property pos 'traceforge-git-log-row)))
+          (substring-no-properties (traceforge-git-revision-oid row)))))))
+
+(defvar traceforge-git-log--generation 0 "重入時辨識已過期的選取通知。")
+
+(defun traceforge-git-log--notify ()
+  "逐一通知目前選取。接收者觸發新通知時，停止傳遞舊通知。"
+  (let ((generation (cl-incf traceforge-git-log--generation))
+        (oid (traceforge-git-log-selected-oid)))
+    (run-hook-wrapped
+     'traceforge-git-log-selection-hook
+     (lambda (receiver)
+       (condition-case err
+           (save-current-buffer
+             (save-selected-window (funcall receiver (copy-sequence oid))))
+         ((error quit) (message "無法通知歷史選取變更：%s" (error-message-string err))))
+       (/= generation traceforge-git-log--generation)))))
+
 (defun traceforge-git-log--select (position)
   "移至 POSITION 的提交並標記整列。"
   (goto-char (min position (1- traceforge-git-log--footer)))
@@ -131,11 +158,13 @@
         (progn (traceforge-git-query-authorize traceforge-git-log--root traceforge-git-log--token) t)
       (error
        (traceforge-git-log--stop)
-       (with-current-buffer traceforge-git-log--buffer
-         (traceforge-git-log--clear)
-         (setq traceforge-git-log--token nil traceforge-git-log--branch nil traceforge-git-log--notice (error-message-string err))
-         (traceforge-git-log--status)
-         (traceforge-git-log--title))
+       (let ((selected (traceforge-git-log-selected-oid)))
+         (with-current-buffer traceforge-git-log--buffer
+           (traceforge-git-log--clear)
+           (setq traceforge-git-log--token nil traceforge-git-log--branch nil traceforge-git-log--notice (error-message-string err))
+           (traceforge-git-log--status)
+           (traceforge-git-log--title))
+         (when selected (traceforge-git-log--notify)))
        nil))))
 
 (defun traceforge-git-log--pause (request)
@@ -183,7 +212,8 @@
      (t
       (setq traceforge-git-log--notice nil traceforge-git-log--retry nil)
       (traceforge-git-log--render page more)))
-    (traceforge-git-log--status)))
+    (traceforge-git-log--status)
+    (when (and rows (not more)) (traceforge-git-log--notify))))
 
 (defun traceforge-git-log--receive (request page reason)
   "保留 REQUEST 的 PAGE 和 REASON，另行排程更新畫面。"
@@ -265,6 +295,14 @@
   (when (and traceforge-git-log--next (not traceforge-git-log--request) (not traceforge-git-log--retry) (not traceforge-git-log--scroll-timer))
     (setq traceforge-git-log--scroll-timer (run-at-time 0 nil #'traceforge-git-log--tail traceforge-git-log--buffer window))))
 
+(defun traceforge-git-log--choose (pos &optional scroll)
+  "選取 POS 並在版本改變時通知。SCROLL 非空時檢查是否翻頁。"
+  (let ((old (traceforge-git-log-selected-oid)))
+    (traceforge-git-log--select pos)
+    (when (and scroll (= (1+ (line-end-position)) traceforge-git-log--footer))
+      (traceforge-git-log--scroll (selected-window)))
+    (unless (equal old (traceforge-git-log-selected-oid)) (traceforge-git-log--notify))))
+
 (defun traceforge-git-log--move (where)
   "移至 WHERE 指定的相對位置或清單首尾。"
   (when (> traceforge-git-log--count 0)
@@ -274,8 +312,7 @@
         ('first (goto-char (point-min)))
         ('last (goto-char (1- traceforge-git-log--footer)))
         (_ (forward-line (pcase where ('prior (- height)) ('next height) (_ where)))))
-      (traceforge-git-log--select (point))
-      (when (= (1+ (line-end-position)) traceforge-git-log--footer) (traceforge-git-log--scroll (selected-window))))))
+      (traceforge-git-log--choose (point) t))))
 
 (defun traceforge-git-log--click (event)
   "選取 EVENT 指向的提交或執行操作列按鈕。"
@@ -285,7 +322,7 @@
       (select-window window)
       (if-let* ((action (get-text-property pos 'traceforge-git-log-action)))
           (funcall action)
-        (when (< pos traceforge-git-log--footer) (traceforge-git-log--select pos))))))
+        (when (< pos traceforge-git-log--footer) (traceforge-git-log--choose pos))))))
 
 (defun traceforge-git-log--keys ()
   "依目前方案重建清單鍵位，不啟用 Commit 動作。"
@@ -313,38 +350,41 @@
 (defun traceforge-git-log--detach ()
   "解除清單監聽和狀態，不遞迴關閉緩衝區。"
   (when (eq (current-buffer) traceforge-git-log--buffer)
-    (setq traceforge-git-log--buffer nil)
-    (kill-local-variable 'traceforge-git-log--maps)
-    (setq-default emulation-mode-map-alists
-                  (remq 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists)))
-    (traceforge-git-log--stop)
-    (remove-hook 'traceforge-actions-mode-hook #'traceforge-git-log--prioritize)
-    (remove-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
-    (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
-    (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
-    (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
-    (remove-hook 'window-configuration-change-hook #'traceforge-git-log--columns t)
-    ;; 主模式切換後預設會隱藏所有帶 invisible 的字元，先還原專屬清單的文字。
-    (with-silent-modifications
-      (save-restriction
-        (widen)
-        (remove-list-of-text-properties (point-min) (point-max) '(invisible))))
-    (kill-local-variable 'buffer-invisibility-spec)
-    (remove-hook 'window-scroll-functions #'traceforge-git-log--scroll t)
-    (remove-hook 'kill-buffer-hook #'traceforge-git-log--detach t)
-    (remove-hook 'change-major-mode-hook #'traceforge-git-log--detach t)
-    (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach t)
-    (delete-overlay traceforge-git-log--selection)
-    (setq traceforge-git-log--root nil traceforge-git-log--token nil traceforge-git-log--source nil traceforge-git-log--branch nil traceforge-git-log--header nil
-          traceforge-git-log--selection nil traceforge-git-log--next nil traceforge-git-log--start nil traceforge-git-log--count 0 traceforge-git-log--footer 1
-          traceforge-git-log--notice nil traceforge-git-log--retry nil traceforge-git-log--hint nil)))
+    (let ((selected (traceforge-git-log-selected-oid)))
+      (setq traceforge-git-log--buffer nil)
+      (kill-local-variable 'traceforge-git-log--maps)
+      (setq-default emulation-mode-map-alists
+                    (remq 'traceforge-git-log--maps (default-value 'emulation-mode-map-alists)))
+      (traceforge-git-log--stop)
+      (remove-hook 'traceforge-actions-mode-hook #'traceforge-git-log--prioritize)
+      (remove-hook 'traceforge-actions-keymap-hook #'traceforge-git-log--keys)
+      (remove-hook 'traceforge-trust-ui-session-hook #'traceforge-git-log--authorized)
+      (remove-hook 'traceforge-trust-changed-hook #'traceforge-git-log--authorized)
+      (remove-hook 'traceforge-workbench-stop-hook #'traceforge-git-log-reset)
+      (remove-hook 'window-configuration-change-hook #'traceforge-git-log--columns t)
+      ;; 主模式切換後預設會隱藏所有帶 invisible 的字元，先還原專屬清單的文字。
+      (with-silent-modifications
+        (save-restriction
+          (widen)
+          (remove-list-of-text-properties (point-min) (point-max) '(invisible))))
+      (kill-local-variable 'buffer-invisibility-spec)
+      (remove-hook 'window-scroll-functions #'traceforge-git-log--scroll t)
+      (remove-hook 'kill-buffer-hook #'traceforge-git-log--detach t)
+      (remove-hook 'change-major-mode-hook #'traceforge-git-log--detach t)
+      (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-log--detach t)
+      (delete-overlay traceforge-git-log--selection)
+      (setq traceforge-git-log--root nil traceforge-git-log--token nil traceforge-git-log--source nil traceforge-git-log--branch nil traceforge-git-log--header nil
+            traceforge-git-log--selection nil traceforge-git-log--next nil traceforge-git-log--start nil traceforge-git-log--count 0 traceforge-git-log--footer 1
+            traceforge-git-log--notice nil traceforge-git-log--retry nil traceforge-git-log--hint nil)
+      (when selected (traceforge-git-log--notify)))))
 
 (defun traceforge-git-log-reset ()
   "停止歷史查詢並清除緩衝區。"
-  (when (buffer-live-p traceforge-git-log--buffer)
-    (with-current-buffer traceforge-git-log--buffer
-      (traceforge-git-log--detach)
-      (unless buffer-file-name (kill-buffer (current-buffer))))))
+  (let ((buffer traceforge-git-log--buffer))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer (traceforge-git-log--detach))
+      (when (and (buffer-live-p buffer) (not (buffer-file-name buffer)))
+        (kill-buffer buffer)))))
 
 (defun traceforge-git-log--prioritize (&optional opening)
   "初次開啟 OPENING 或重新啟用鍵位層時，讓歷史清單優先處理重新整理。"
@@ -431,10 +471,12 @@ TARGET 可為 head、分支物件或 nil。省略時沿用目前的目標。"
          (ref (and (traceforge-git-ref-p target) target))
          (branch (cond (ref (substring-no-properties (traceforge-git-ref-name ref)))
                        ((and same (not target)) traceforge-git-log--branch)))
-         (oid (and ref (substring-no-properties (traceforge-git-ref-oid ref)))))
+         (oid (and ref (substring-no-properties (traceforge-git-ref-oid ref))))
+         cleared)
     (unless (buffer-live-p traceforge-git-log--buffer) (traceforge-git-log--create))
     (with-current-buffer traceforge-git-log--buffer
       (unless (and same (equal branch traceforge-git-log--branch))
+        (setq cleared (traceforge-git-log-selected-oid))
         (traceforge-git-log--stop)
         (traceforge-git-log--clear)
         (setq traceforge-git-log--root root traceforge-git-log--token token
@@ -449,6 +491,7 @@ TARGET 可為 head、分支物件或 nil。省略時沿用目前的目標。"
          (traceforge-git-log--paused (traceforge-git-log--begin traceforge-git-log--paused))
          ((or (not traceforge-git-log--start) (and oid (eq traceforge-git-log--retry 'first)))
           (traceforge-git-log--begin 'first oid)))))
+    (when cleared (traceforge-git-log--notify))
     traceforge-git-log--buffer))
 
 (provide 'traceforge-git-log)

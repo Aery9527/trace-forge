@@ -295,6 +295,7 @@ flowchart TB
 - 已顯示時，Alt+9 聚焦目前分頁，再按一次收合。加入或提交期間優先顯示 Output，不改分頁記憶。點已顯示的 Git 圖示直接收合。
 - 本機四款產品的 `messages/VcsLogBundle.properties` 將 `Vcs.Log.ShowDetailsAction` 命名為 Show Details。四份 `keymaps/$default.xml` 及 IDEA、GoLand 的 Windows copy 均未列出此動作。工作台不設預設鍵。
 - Log 左側列出歷史，右上顯示所選提交的檔案變更，右下顯示提交詳情。初次分割時，左欄與右上窗格分別以可用寬度與高度的 70% 為目標。Show Details 只切換右下。空間不足時依序只顯示歷史與變更、只顯示歷史。放大後再次開啟 Log 會重試。只顯示歷史與變更時，也可按 Show Details 顯示右下，空間仍不足則提示。
+- 變更清單首列預選。按 Ctrl+D、雙擊同一檔案或執行 Show Diff 開啟唯讀雙欄比較。F7 與 Shift+F7 移動差異區塊，Alt+Shift+→ 與 Alt+Shift+← 切換檔案。預選、雙擊、快捷鍵情境與焦點仍待四款產品並排驗收。
 - 三個窗格都能以 Refresh 更新歷史，以 Esc 回編輯區。任一窗格有焦點時按 Alt+9 收合，加入或提交期間優先顯示 Output。變更採平面清單。合併提交以第一父版本為比較對象。目錄分組、版面和鍵鼠操作仍待與四款產品並排驗收。
 
 ## Git 分支瀏覽目標

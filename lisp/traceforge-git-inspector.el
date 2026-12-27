@@ -1,4 +1,5 @@
 ;;; traceforge-git-inspector.el --- Git 提交變更與詳情 -*- lexical-binding: t; -*-
+(require 'traceforge-actions)
 (require 'traceforge-git-query)
 (require 'traceforge-trust)
 (require 'traceforge-trust-ui)
@@ -57,7 +58,9 @@
   "保留解除管理的文字，清空仍由檢視管理的另一窗。"
   (when (memq (current-buffer) (list traceforge-git-inspector--files traceforge-git-inspector--info))
     (if (eq (current-buffer) traceforge-git-inspector--files)
-        (setq traceforge-git-inspector--files nil)
+        (progn
+          (traceforge-actions-set-tool nil)
+          (setq traceforge-git-inspector--files nil))
       (setq traceforge-git-inspector--info nil))
     (remove-hook 'kill-buffer-hook #'traceforge-git-inspector--detach t)
     (remove-hook 'after-set-visited-file-name-hook #'traceforge-git-inspector--detach t)
@@ -78,6 +81,7 @@
     (use-local-map (define-keymap "<escape>" #'traceforge-workbench-focus))
     (when truncate
       (setq-local cursor-type nil)
+      (traceforge-actions-set-tool 'git-changes)
       (traceforge-git-inspector--keys)
       (add-hook 'window-scroll-functions #'traceforge-git-inspector--scroll nil t))
     (add-hook 'kill-buffer-hook #'traceforge-git-inspector--detach nil t)

@@ -262,6 +262,23 @@
       (tf-ins-start tf-ins-a)
       (should (length= calls 2)))))
 
+(ert-deftest tf-ins-tool ()
+  (require 'traceforge-actions)
+  (let ((traceforge-actions--registry nil) (traceforge-actions--maps nil))
+    (traceforge-actions-register "Diff.ShowDiff" #'ignore '(:context commit :keys ("C-d")))
+    (dolist (how '(mode save))
+      (tf-ins-case
+        (tf-ins-open)
+        (unwind-protect
+            (with-current-buffer files
+              (should (traceforge-actions-available-p "Diff.ShowDiff"))
+              (if (eq how 'mode) (fundamental-mode)
+                (set-visited-file-name (make-temp-name (expand-file-name "tf-ins-" temporary-file-directory)) t))
+              (should-not (traceforge-actions-available-p "Diff.ShowDiff")))
+          (when (buffer-live-p files)
+            (with-current-buffer files (set-buffer-modified-p nil))
+            (kill-buffer files)))))))
+
 (ert-deftest tf-ins-detach ()
   (dolist (side '(files info))
     (dolist (how '(kill mode save))

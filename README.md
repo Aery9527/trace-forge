@@ -1522,6 +1522,26 @@ C:\Users\User\Documents\程式專案\
 
 每一階段分別記錄能操作的項目、測試結果和未驗證差異。先交付共用操作，再按各產品的實際工作流程比對。
 
+### 待辦順序
+
+下表依開發順序排列。既有模組的變更記在同名 `-plan.md`，[主題樹](docs/bd-forest-ide.md)的 `(planned)` 連結指向尚未建立的設計或程式。設計完成後仍須實作與驗收。完成後移除對應的待辦連結，驗收結果更新在[階段狀態](#階段狀態)。
+
+| 順序 | 待完成工作 |
+| --- | --- |
+| 1 | [Git Blame，從行追到提交](lisp/sd-leaf-git-plan.md) |
+| 2 | [工具列分支選擇](lisp/sd-leaf-git-branches-plan.md)、[提交前檢查與 Amend](lisp/sd-leaf-git-submit-plan.md)、[Push](lisp/sd-leaf-git-plan.md)、[Git 查詢、工作樹差異與重畫停頓](lisp/sd-leaf-git-query-plan.md) |
+| 3 | [全域搜尋與最近檔案](lisp/sd-leaf-search-plan.md)、[跨檔搜尋與取代](lisp/sd-leaf-find-in-path-plan.md)、[重新命名](lisp/sd-leaf-rename-plan.md)、[格式化](lisp/sd-leaf-reformat-plan.md) |
+| 4 | [工具鏈與建置](docs/bd-forest-ide/bd-tree-run.md)、[Maven 與 Gradle 同步](lisp/sd-leaf-maven-plan.md)、[JUnit 5](lisp/sd-leaf-run-plan.md)、[pytest](lisp/sd-leaf-test-python-plan.md)、[只重跑失敗測試](lisp/sd-leaf-run-plan.md) |
+| 5 | [終端分頁、分割與還原](lisp/sd-leaf-terminal-plan.md)、[環境診斷](docs/bd-forest-ide/bd-tree-doctor.md)與[語言服務失敗分類](lisp/sd-leaf-service-plan.md) |
+| 6 | [Markdown 與離線 Mermaid 預覽](docs/bd-forest-ide/bd-tree-workbench.md) |
+| 7 | [資料庫工作流程](docs/bd-forest-ide/bd-tree-workbench.md) |
+| 8 | [框架啟動設定](docs/bd-forest-ide/bd-tree-run.md#框架啟動)與 [Run 入口選擇](lisp/sd-leaf-run-plan.md)、[部署](docs/bd-forest-ide/bd-tree-deploy.md) |
+| 9 | [Debug](docs/bd-forest-ide/bd-tree-run.md) 最後實作，涵蓋斷點、變數與工作階段 |
+
+驗收隨各項工作進行。尚待補驗的有 Emacs 30 相容性、冷啟動與大型專案效能、Windows 實體鍵鼠、中文輸入法和焦點。最後依[驗收標準](#驗收標準)逐一比對四款產品的操作、外觀、設定持久化與錯誤恢復。
+
+### 階段狀態
+
 | 階段 | 交付目標 | 狀態 |
 | --- | --- | --- |
 | 1 | 隔離啟動、專案與檔案、繁中路徑 | 已在 Emacs 31.1 原生視窗通過[啟動測試](tests/launch.ps1)。在隔離專案中實測 PATH 含空項目、`.` 與相對目錄時，略過專案內的空白同名檔案，以完整路徑啟動 Emacs，並將 ripgrep 解析為完整路徑。工作台啟動時將記憶體回收門檻設為至少 32 MiB，保留更高的值。版本 `5bb4351` 的小型專案啟動量測涵蓋已有快取和首次編譯，兩者都只載入 26 個核心模組。可用 `git show 9b47d6a:scripts/sd-leaf-launch-perf.md` 查看第 54 至 76 行。[近期啟動量測](scripts/sd-leaf-launch-perf.md)另列分支瀏覽接入前後的對照。另以 `22a13de` 在已信任的 Go 模組開啟一個分頁，工作台就緒 P95 為 1,468 毫秒。從就緒到診斷取樣，最長取樣間隔的 P95 為 126 毫秒，通過 150 毫秒上限，尚未達到 100 毫秒目標。若上層目錄有數萬個項目，連線時處理其他分頁仍可能停頓。UNC、行程建立失敗、Emacs 30、冷啟動與大型專案效能未驗證 |

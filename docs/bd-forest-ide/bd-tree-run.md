@@ -11,6 +11,7 @@
     - [Maven 執行路徑](../../lisp/sd-leaf-maven-paths.md): 核對建置模組、主要來源與執行類別路徑。
     - [Go 執行設定](../../lisp/sd-leaf-run-go.md): 選擇 Go 工具，準備套件建置與啟動資料。
     - [Python 執行設定](../../lisp/sd-leaf-run-python.md): 選擇直譯器並建立目前檔案的執行設定。
+    - [框架啟動設定](../../lisp/sd-leaf-run-framework.md): 從專案設定辨認框架入口，提供可供選擇的本機啟動設定。
     - [Go 測試事件](../../lisp/sd-leaf-test-go-events.md): 解析合併輸出，記錄套件、測試與子測試的狀態及輸出。
     - [Go 測試設定](../../lisp/sd-leaf-test-go.md): 依游標和檔案選取測試，準備執行引數及暫存位置。
     - [unittest 執行腳本](../../scripts/sd-leaf-unittest.md): 執行 Python 標準庫測試並輸出相容的測試事件。
@@ -28,6 +29,7 @@
 ## Table of Contents
 
 - [執行範圍與鍵位](#執行範圍與鍵位)
+- [框架啟動](#框架啟動)
 - [Java 主類別](#java-主類別)
 - [Go 測試](#go-測試)
 - [Python 測試](#python-測試)
@@ -54,6 +56,16 @@
 | EditSource | F4 |
 
 - GoLand 的 `intellij.platform.execution.impl.actions.xml` 登記 RerunTests。測試外掛另登記 RerunFailedTests，英文動作名稱為 Rerun Failed Tests。上述預設鍵表中沒有這個識別子的直接綁定。
+
+[回到目錄](#table-of-contents)
+
+---
+
+## 框架啟動
+
+規劃由 *框架啟動設定* 辨認 Java、Go、Python 專案中的本機啟動入口，交給 *Run 工具窗* 選擇。若同一專案有兩個可啟動服務，使用者應能辨識並選擇其中一個。未辨認到框架時保留原有的語言執行選項。
+
+框架設定沿用既有信任、儲存與建置許可流程。哪些框架可用、如何判定入口及對應的產品操作，須依具體專案分別核對。
 
 [回到目錄](#table-of-contents)
 
@@ -126,6 +138,7 @@ flowchart TB
     accTitle: 執行與測試的資料流
     accDescr: 依選取建立執行設定，經必要建置啟動程序，再把結果送回主控台或測試樹。
     Context["editor.#lt;selection#gt;"] -->|判斷目標| Config["run.#lt;configuration#gt;"]
+    Framework["project.#lt;framework#gt;"] -.->|規劃：可選啟動入口| Config
     Config -->|需要建置| Build["build.#lt;project#gt;"]
     Build -->|可執行的產物| Job["process.#lt;session#gt;"]
     Config -->|直接執行| Job
